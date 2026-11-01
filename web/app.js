@@ -47,7 +47,9 @@ marked.setOptions({ gfm: true, breaks: true });
 function rich(src) {
   const div = document.createElement('div');
   div.className = 'rich';
-  div.innerHTML = DOMPurify.sanitize(marked.parse(String(src || '')), { ADD_ATTR: ['dir', 'start'], FORBID_TAGS: ['style', 'form', 'input'] });
+  // Agent text is untrusted: no data-* attributes and no controls, so it can never reach the app's click actions.
+  div.innerHTML = DOMPurify.sanitize(marked.parse(String(src || '')), { ADD_ATTR: ['dir', 'start'], ALLOW_DATA_ATTR: false,
+    FORBID_TAGS: ['style', 'form', 'input', 'button', 'select', 'textarea'], FORBID_ATTR: ['id', 'name'] });
   div.querySelectorAll('p,li,h1,h2,h3,h4,h5,h6,blockquote,td,th,dt,dd,ol,ul').forEach((el) => el.setAttribute('dir', dirOf(el.textContent)));
   div.querySelectorAll('table').forEach((t) => { t.setAttribute('dir', dirOf(t.textContent)); const w = document.createElement('div'); w.className = 'tbl'; t.replaceWith(w); w.appendChild(t); });
   div.querySelectorAll('pre,code').forEach((c) => c.setAttribute('dir', 'ltr'));
@@ -584,7 +586,7 @@ function keepDraft() { if ($('box')) S.draft = $('box').value; }
 // ---------------------------------------------------------------- events
 document.addEventListener('click', async (ev) => {
   const t = ev.target.closest('button, a');
-  if (!t) return;
+  if (!t || t.closest('.rich')) return;     // inside rendered agent text only ordinary link navigation happens
   const d = t.dataset;
   if (d.sid) return openSession(d.sid);
   if (d.example) { S.draft = d.example; renderComposer(); previewRoute(); $('box').focus(); return; }

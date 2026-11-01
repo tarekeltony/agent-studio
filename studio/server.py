@@ -22,7 +22,8 @@ from .adapters import CallSpec, load_adapter
 from .orchestrator import Manager
 from .store import Store
 
-TOKEN = os.environ.get("STUDIO_TOKEN_OVERRIDE") or secrets.token_urlsafe(32)
+# pop, not get: agent CLIs are child processes of this service and must not inherit the API token.
+TOKEN = os.environ.pop("STUDIO_TOKEN_OVERRIDE", None) or secrets.token_urlsafe(32)
 store = Store()
 adapter = load_adapter()
 mgr = Manager(store, adapter)

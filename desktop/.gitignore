@@ -3,4 +3,4 @@ dist/
 dist-build/
 .electron-dist/
 !build/
-dist-v2/
+dist-*/

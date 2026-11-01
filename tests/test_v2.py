@@ -214,3 +214,16 @@ def test_live_and_shutdown_endpoints():
         server.on_shutdown_request = None
     h = c.get("/api/health", headers=H).json()
     assert "lifecycle" in h
+
+
+def test_api_token_is_not_inherited_by_agent_processes():
+    """Security review 01-Nov: the desktop shell passes the token in the environment; agent CLIs are children of the
+    service, so the service must consume it before any agent is launched."""
+    import os, subprocess, sys
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[1]
+    code = ("import os, sys; sys.path.insert(0, r'%s'); from studio import server; "
+            "print(server.TOKEN == 'tok-123', 'STUDIO_TOKEN_OVERRIDE' in os.environ)" % root)
+    env = {**os.environ, "STUDIO_TOKEN_OVERRIDE": "tok-123", "STUDIO_DATA": str(root / "tests" / "fixtures" / "_tokcheck")}
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env, timeout=120).stdout.strip()
+    assert out.splitlines()[-1] == "True False", out

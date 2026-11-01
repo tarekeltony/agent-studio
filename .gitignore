@@ -7,3 +7,4 @@ dist/
 *.png
 !web/*.png
 tests/fixtures/_out/
+tests/fixtures/_tokcheck/
