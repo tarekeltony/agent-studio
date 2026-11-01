@@ -25,6 +25,8 @@ from .adapters import CallSpec
 
 PII = re.compile(r"(\b[\w.+-]+@[\w-]+\.[\w.]+\b|\+?\d[\d \-]{8,}\d|\b(salar(y|ies)|iban|passport|national[ _-]?id|iqama|"
                  r"date of birth|dob)\b)", re.I)
+CONTRACT_BLOCK = re.compile(r"```peer-result[\s\S]*?```")   # protocol metadata appended to every reply
+
 CONSULT_NOTE = ("If you genuinely need another agent's input, add to your peer-result block: \"consult\": {\"agent\": "
                 "\"claude|codex|agy\", \"question\": \"...\"}. The router decides whether to ask; you cannot call agents yourself.")
 TERMINAL = ("completed", "partial", "blocked", "failed", "timeout", "cancelled", "interrupted")
@@ -413,7 +415,9 @@ class SessionRunner:
         s = self.s
         st = self.settings()
         folder = config.DATA / "native" / self.sid / agent
-        title = f"Agent Studio · {(s.get('title') or 'session')[:60]} · {role}"
+        # The main thread spans every round, so it is named after the agent, not after the first call's role.
+        title = f"Agent Studio · {(s.get('title') or 'session')[:60]} · " + (f"{config.AGENT_LABEL[agent]}'s thread"
+                                                                             if thread == "main" else role)
         out = {"resume": "", "new_id": "", "folder": folder, "title": title, "key": None, "kind": "thread",
                "no_native": bool(s.get("sensitive")) and not (s["settings"].get("native_history_authorization") or "")}
         if out["no_native"]:
@@ -625,10 +629,12 @@ class SessionRunner:
                 r.agent: r.pr.get("position") for r in r2}})
         self.synthesize(coord, r1, r2, 3)
 
-    def ledger_block(self, entries, limit=6000):
+    def ledger_block(self, entries, limit=6000, strip_contract=False):
+        """strip_contract: drop the peer-result metadata block so a checker judges only what the agent wrote."""
         out = []
         for rnd, r in entries:
-            body = r.text.strip()[:limit] if r.ok and r.text.strip() else f"(no answer: {r.status}; treat as unknown, not as agreement)"
+            text = CONTRACT_BLOCK.sub("", r.text).strip() if strip_contract else r.text.strip()
+            body = text[:limit] if r.ok and text else f"(no answer: {r.status}; treat as unknown, not as agreement)"
             out.append(f"### Round {rnd}: {config.AGENT_LABEL[r.agent]} (status: {r.status})\n{body}")
         return "\n\n".join(out)
 
@@ -660,6 +666,16 @@ class SessionRunner:
         finally:
             self.blind_round = False
         ledger = [(1, r) for r in r1]
+        # Facts Studio itself enforced (not claims by any agent), so the verifier can check independence.
+        risk = sorted({x["agent"] for x in self.independence_risk})
+        self.process_facts = [
+            f"Round 1 calls ({', '.join(config.AGENT_LABEL[a] for a in parts)}) were dispatched in parallel; each brief "
+            "held only the session request, that agent's own task and any attachments, never another agent's contribution.",
+            "Consulting another agent was disabled during round 1.",
+            "Cross-read audit of round 1 tool calls: " + (f"possible cross-read by {', '.join(risk)}." if risk
+                                                         else "no access to other agents' work observed."),
+            "Every reply ends with a peer-result metadata block required by the protocol; it is not part of the reply's "
+            "content and has been removed from the deliverable and the record below."]
         self.ev("round.completed", round=1, meta={"label": "independent contributions complete",
                 "statuses": {r.agent: r.status for r in r1},
                 "independence": "at risk" if self.independence_risk else "no cross-reads observed"})
@@ -817,10 +833,14 @@ class SessionRunner:
         b = self.brief()
         ctx = (f"### Tarek's request (check every item he asked for)\n{b.get('request', '')}\n\n"
                f"### Acceptance criteria\n{b.get('acceptance') or '(none given separately: use the request itself)'}\n\n"
-               f"### Deliverable by {config.AGENT_LABEL[res.agent]}\n{res.text}")
+               f"### Deliverable by {config.AGENT_LABEL[res.agent]}\n{CONTRACT_BLOCK.sub('', res.text).strip()}")
+        facts = getattr(self, "process_facts", None)
+        if facts:
+            ctx += ("\n\n### Process facts recorded by Agent Studio (enforced by the app, not claimed by an agent)\n"
+                    + "\n".join(f"- {f}" for f in facts))
         if ledger:
             ctx += ("\n\n### Discussion record (use ONLY to check claims about the process, e.g. who suggested what)\n"
-                    + self.ledger_block(ledger, limit=2500))
+                    + self.ledger_block(ledger, limit=2500, strip_contract=True))
         v = self.call(verifier, "independent verifier", "verification",
                       "Verify the deliverable against Tarek's request and the acceptance criteria. Recompute any number you "
                       "can. For each criterion say met true or false; if you cannot check it with what you have, say met "

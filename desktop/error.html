@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:">
+<title>Agent Studio</title>
+<style>
+  :root { --teal: #00313C; --cream: #F0E9E0; --copper: #B0643A; --blue: #7FC6E3; --ink: #1d2b2f; }
+  html, body { margin: 0; min-height: 100%; background: var(--cream); color: var(--ink); font: 15px/1.55 "Segoe UI", system-ui, sans-serif; }
+  .wrap { max-width: 620px; margin: 12vh auto 0; padding: 0 28px; }
+  .dots { display: flex; margin-bottom: 22px; }
+  .dots i { width: 16px; height: 16px; border-radius: 50%; margin-right: -3px; display: block; }
+  .dots i:nth-child(1) { background: var(--copper); } .dots i:nth-child(2) { background: #fff; box-shadow: inset 0 0 0 1px #d8cfc3; }
+  .dots i:nth-child(3) { background: var(--blue); }
+  h1 { color: var(--teal); font-size: 24px; font-weight: 600; margin: 0 0 10px; }
+  p { margin: 0 0 12px; }
+  .meta { font-size: 12.5px; color: #55666a; word-break: break-all; margin-top: 18px; }
+  .meta code { font: 12px Consolas, monospace; }
+  .btns { display: flex; gap: 10px; margin-top: 22px; }
+  button { font: inherit; font-size: 14px; border-radius: 6px; padding: 8px 18px; cursor: pointer; border: 1px solid var(--teal);
+    background: transparent; color: var(--teal); }
+  button.primary { background: var(--teal); color: var(--cream); }
+  button:disabled { opacity: .55; cursor: default; }
+  button:focus-visible { outline: 2px solid var(--copper); outline-offset: 2px; }
+</style>
+</head>
+<body>
+  <div class="wrap" role="alert">
+    <div class="dots"><i></i><i></i><i></i></div>
+    <h1>The Agent Studio service stopped.</h1>
+    <p>Your conversations are saved; work that was running is marked interrupted and is never re-run automatically.</p>
+    <p id="state"></p>
+    <div class="btns">
+      <button id="restart" type="button" class="primary">Restart service</button>
+      <button id="quit" type="button">Quit</button>
+    </div>
+    <div class="meta"><div id="detail"></div><div>Log: <code id="log"></code></div></div>
+  </div>
+<script>
+  const q = new URLSearchParams(location.search);
+  document.getElementById('log').textContent = q.get('log') || '';
+  document.getElementById('detail').textContent = q.get('detail') ? 'Details: ' + q.get('detail') : '';
+  const act = (a) => { location.href = '?action=' + a; };   // intercepted by the shell; the page never leaves
+  document.getElementById('restart').onclick = () => act('restart');
+  document.getElementById('quit').onclick = () => act('quit');
+  window.setRestarting = () => {
+    document.getElementById('restart').disabled = true;
+    document.getElementById('state').textContent = 'Restarting the local service…';
+  };
+</script>
+</body>
+</html>

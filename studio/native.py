@@ -1,4 +1,3 @@
-import sys
 """Each agent's OWN conversation history: where it is, whether it exists, how to open it.
 
 Read-only. Studio never edits an agent's history files or indexes; it only checks that a transcript exists (to report
@@ -21,9 +20,10 @@ UUID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}
 WHERE = {
     "claude": "Claude Code (terminal). Not listed in the /resume picker: Claude Code leaves headless sessions out of it "
               "by design. Open it by its id.",
-    "codex": "Codex CLI. Listed by: codex resume --all --include-non-interactive (Studio sessions start with "
-             "\"Agent Studio ·\").",
-    "agy": "Antigravity CLI: type /resume inside agy (CLI tab), or open it by its id.",
+    "codex": "Codex CLI. Listed by: codex resume --all --include-non-interactive (labelled by the first line: "
+             "\"Agent Studio · <title>\" for conversations started since 01-Nov-2026, the request text before that).",
+    "agy": "Antigravity CLI: type /resume inside agy (CLI tab), or open it by its id. agy names conversations itself "
+           "from their content (Studio's title is not used), so look for the time shown here.",
 }
 CONTINUATION = {
     "claude": "Studio continues it with plan mode and read-only tools passed again on every call (verified: writes stay blocked).",
@@ -112,11 +112,17 @@ def backfill(store):
             nid = t.get("runtime_session")
             if not nid or not UUID.match(nid):
                 continue
-            if any(x["native_id"] == nid for x in store.natives(sid)):
+            at = t.get("ended") or t.get("started") or t.get("created")
+            have = [x for x in store.natives(sid) if x["native_id"] == nid]
+            if have:
+                if have[0].get("source") == "recovered" and at and have[0]["last_used"] > at + 60:   # earlier backfill stamped its own time
+                    with store.lock:
+                        store.meta.execute("UPDATE native_threads SET created=?, last_used=? WHERE id=?", (at, at, have[0]["id"]))
+                        store.meta.commit()
                 continue
             folder = (t.get("outcome") or {}).get("workspace") or ""
             store.native_upsert(sid, t["agent"], nid, "separate (one per call, before native threads)",
                                 f"{t['role']} (round {t['round']})", folder, t["id"], "kept by the agent CLI",
-                                "not continued (recorded before native threads)", source="recovered")
+                                "not continued (recorded before native threads)", source="recovered", at=at)
             n += 1
     return n

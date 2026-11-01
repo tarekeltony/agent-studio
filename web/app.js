@@ -1,666 +1,667 @@
-// Agent Studio front end. Every agent card is one real invocation (task_id); nothing here invents agent content.
+// Agent Studio v2 UI: one conversation, progressive disclosure. Every agent bubble is one real agent call.
+import { marked } from '/static/vendor/marked.esm.js';
+import DOMPurify from '/static/vendor/purify.es.mjs';
+
 const TOKEN = document.querySelector('meta[name=studio-token]').content;
 const FIXTURE = document.querySelector('meta[name=studio-fixture]').content === '1';
-const AG = { claude: { label: 'Claude', cls: 'c-claude', ini: 'C' }, codex: { label: 'Codex', cls: 'c-codex', ini: 'X' }, agy: { label: 'agy', cls: 'c-agy', ini: 'A' } };
 const AGENTS = ['claude', 'codex', 'agy'];
-const TERMINAL = ['verified', 'completed_unverified', 'partial', 'blocked', 'failed', 'cancelled', 'interrupted'];
-const STATUS_LABEL = { created: 'starting', running: 'running', paused: 'paused', awaiting_confirmation: 'awaiting confirmation', verified: 'verified', completed_unverified: 'completed, not verified', partial: 'partial', blocked: 'blocked', failed: 'failed', cancelled: 'cancelled', interrupted: 'interrupted', queued: 'queued', completed: 'completed (self-reported)', timeout: 'timed out', waiting: 'waiting', idle: 'not in session' };
-const S = { sessions: [], filter: 'all', q: '', sid: null, sess: null, events: [], lastSeq: 0, es: null, view: 'timeline', hidden: new Set(), health: null, settings: null, newAtts: [], ivAtts: [], replyTo: null, insTab: 'brief', collapsed: new Set(), openKeys: new Set(), finalCollapsed: false, nearBottom: true, pending: false, conn: 'idle', unseen: 0 };
+const LABEL = { claude: 'Claude', codex: 'Codex', agy: 'agy', you: 'You', all: 'everyone', router: 'Agent Studio' };
+const INI = { claude: 'C', codex: 'X', agy: 'A', you: 'Y' };
+const ACTIVE = ['created', 'running', 'paused', 'awaiting_confirmation'];
+const SESSION_WORD = {
+  created: ['Starting', 'run'], running: ['Working', 'run'], paused: ['Paused', 'warn'], awaiting_confirmation: ['Waiting for you', 'warn'],
+  verified: ['Done · checked', 'ok'], checked_with_gaps: ['Done · partly checked', 'warn'], completed_unverified: ['Done · not checked by a second agent', 'mute'],
+  partial: ['Done with gaps', 'warn'], blocked: ['Blocked', 'bad'], failed: ['Failed', 'bad'], cancelled: ['Stopped', 'mute'], interrupted: ['Interrupted', 'warn'],
+};
+const TASK_WORD = { queued: 'queued', running: 'working', completed: 'done', partial: 'partly done', blocked: 'blocked', failed: 'failed', timeout: 'timed out', cancelled: 'stopped', interrupted: 'outcome unknown' };
+const S = { sessions: [], q: '', sid: null, sess: null, events: [], lastSeq: 0, es: null, drawer: false, tab: 'summary', focusAgent: null,
+  expanded: new Set(), target: 'all', newAtts: [], msgAtts: [], health: null, opts: false, nearBottom: true, native: null,
+  routeText: '', scrolledFinal: new Set(), draft: '', newOpts: null };
 const $ = (id) => document.getElementById(id);
 
-// ------------------------------------------------------------------ utilities
+// ---------------------------------------------------------------- helpers
 function esc(s) { return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
-function fmtTime(ts) { if (!ts) return ''; const d = new Date(ts * 1000); return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }); }
-function fmtDate(ts) { const d = new Date(ts * 1000); return d.toLocaleDateString([], { day: '2-digit', month: 'short' }) + ' ' + d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }); }
+function clock(ts) { return ts ? new Date(ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''; }
+function when(ts) {
+  const d = new Date(ts * 1000), now = new Date();
+  return d.toDateString() === now.toDateString() ? clock(ts) : d.toLocaleDateString([], { day: 'numeric', month: 'short' });
+}
 function dur(s) { if (s == null) return ''; s = Math.max(0, Math.round(s)); return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`; }
-function pill(status) { return `<span class="pill st-${esc(status)}">${esc(STATUS_LABEL[status] || status)}</span>`; }
 function toast(msg, err) { const t = $('toast'); t.textContent = msg; t.className = 'toast show' + (err ? ' err' : ''); clearTimeout(t._h); t._h = setTimeout(() => (t.className = 'toast'), 4200); }
+function withToken(url) { return url + (url.includes('?') ? '&' : '?') + 'token=' + encodeURIComponent(TOKEN); }
 async function api(path, opts = {}) {
-  const headers = { 'X-Studio-Token': TOKEN, ...(opts.headers || {}) };
-  if (opts.body && !(opts.body instanceof FormData)) { headers['Content-Type'] = 'application/json'; opts.body = JSON.stringify(opts.body); }
-  const r = await fetch(path, { ...opts, headers });
-  if (!r.ok) { let m = r.statusText; try { const j = await r.json(); m = j.detail || j.error || m; } catch (e) { /* not json */ } throw new Error(m); }
+  const json = opts.body && !(opts.body instanceof FormData);
+  const r = await fetch(path, { ...opts, headers: { 'X-Studio-Token': TOKEN, ...(json ? { 'Content-Type': 'application/json' } : {}), ...(opts.headers || {}) } });
+  if (!r.ok) { let m = r.statusText; try { const j = await r.json(); m = j.detail || j.error || m; } catch (_) {} throw new Error(m); }
   return (r.headers.get('content-type') || '').includes('json') ? r.json() : r.text();
 }
+const post = (p, b) => api(p, { method: 'POST', body: JSON.stringify(b || {}) });
 function stripContract(t) { return String(t || '').replace(/```peer-result[\s\S]*?```/g, '').trim(); }
-function md(src) {
-  const text = stripContract(src);
-  const parts = text.split(/```/);
-  let out = '';
-  parts.forEach((p, i) => {
-    if (i % 2) { out += `<pre><code>${esc(p.replace(/^[a-z]*\n/, ''))}</code></pre>`; return; }
-    const lines = p.split('\n');
-    let html = '', list = null, table = [];
-    const inline = (s) => esc(s).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>').replace(/`([^`]+)`/g, '<code>$1</code>');
-    const flushList = () => { if (list) { html += `</${list}>`; list = null; } };
-    const flushTable = () => {
-      if (!table.length) return;
-      const rows = table.filter((r) => !/^\s*\|?\s*:?-{2,}/.test(r));
-      html += '<table>' + rows.map((r, k) => '<tr>' + r.replace(/^\s*\||\|\s*$/g, '').split('|').map((c) => k === 0 ? `<th>${inline(c.trim())}</th>` : `<td>${inline(c.trim())}</td>`).join('') + '</tr>').join('') + '</table>';
-      table = [];
-    };
-    for (const l of lines) {
-      if (/^\s*\|.*\|\s*$/.test(l)) { flushList(); table.push(l); continue; }
-      flushTable();
-      const h = l.match(/^(#{1,4})\s+(.*)/);
-      const ul = l.match(/^\s*[-*•]\s+(.*)/);
-      const ol = l.match(/^\s*\d+[.)]\s+(.*)/);
-      if (h) { flushList(); html += `<h${h[1].length}>${inline(h[2])}</h${h[1].length}>`; }
-      else if (ul) { if (list !== 'ul') { flushList(); html += '<ul>'; list = 'ul'; } html += `<li>${inline(ul[1])}</li>`; }
-      else if (ol) { if (list !== 'ol') { flushList(); html += '<ol>'; list = 'ol'; } html += `<li>${inline(ol[1])}</li>`; }
-      else if (!l.trim()) { flushList(); }
-      else { flushList(); html += `<p>${inline(l)}</p>`; }
-    }
-    flushList(); flushTable();
-    out += html;
-  });
-  return out || '<p class="empty">(empty answer)</p>';
-}
+function cap(s) { s = String(s || ''); return s.charAt(0).toUpperCase() + s.slice(1); }
 
-// ------------------------------------------------------------------ sidebar
-const FILTERS = [['all', 'All'], ['active', 'Active'], ['attention', 'Needs attention'], ['verified', 'Verified'], ['cancelled', 'Cancelled']];
-function renderFilters() {
-  $('filters').innerHTML = FILTERS.map(([k, l]) => `<button class="chip ${S.filter === k ? 'on' : ''}" data-f="${k}" type="button">${l}</button>`).join('');
+// Direction by majority script: dir="auto" alone reads only the first strong character, so "Claude: اقترح ..." went LTR.
+const AR = /[؀-ۿݐ-ݿࢠ-ࣿﭐ-﷿ﹰ-﻿]/g;
+const LA = /[A-Za-z]/g;
+function dirOf(t) { t = String(t || ''); const a = (t.match(AR) || []).length, l = (t.match(LA) || []).length; return a && a / (a + l) >= 0.3 ? 'rtl' : 'ltr'; }
+marked.setOptions({ gfm: true, breaks: true });
+function rich(src) {
+  const div = document.createElement('div');
+  div.className = 'rich';
+  div.innerHTML = DOMPurify.sanitize(marked.parse(String(src || '')), { ADD_ATTR: ['dir', 'start'], FORBID_TAGS: ['style', 'form', 'input'] });
+  div.querySelectorAll('p,li,h1,h2,h3,h4,h5,h6,blockquote,td,th,dt,dd,ol,ul').forEach((el) => el.setAttribute('dir', dirOf(el.textContent)));
+  div.querySelectorAll('table').forEach((t) => { t.setAttribute('dir', dirOf(t.textContent)); const w = document.createElement('div'); w.className = 'tbl'; t.replaceWith(w); w.appendChild(t); });
+  div.querySelectorAll('pre,code').forEach((c) => c.setAttribute('dir', 'ltr'));
+  div.querySelectorAll('a').forEach((a) => { a.target = '_blank'; a.rel = 'noopener noreferrer'; });
+  div.setAttribute('dir', dirOf(div.textContent));
+  return div.outerHTML;
 }
+function plain(t) { return `<div class="rich" dir="${dirOf(t)}" style="white-space:pre-wrap">${esc(t)}</div>`; }
+function av(a) { return `<span class="av ${esc(a)}" aria-hidden="true">${INI[a] || '?'}</span>`; }
+
+// ---------------------------------------------------------------- data
 async function loadSessions() {
-  try { S.sessions = await api(`/api/sessions?q=${encodeURIComponent(S.q)}&status=${S.filter}`); } catch (e) { toast(e.message, true); }
-  const dotFor = (st) => ['running', 'created'].includes(st) ? 'run' : st === 'verified' ? 'ok' : ['blocked', 'failed'].includes(st) ? 'err' : ['cancelled'].includes(st) ? '' : 'warn';
-  $('sessList').innerHTML = S.sessions.length ? S.sessions.map((s) => `
-    <button class="sess ${s.id === S.sid ? 'on' : ''}" data-sid="${esc(s.id)}" type="button">
-      <span class="t"><span class="dot ${dotFor(s.status)}"></span> ${esc(s.title)}</span>
-      <span class="m">${esc(STATUS_LABEL[s.status] || s.status)} · ${esc(s.mode)} · ${esc(AG[s.coordinator]?.label || s.coordinator)} · ${fmtDate(s.created)}
-      ${s.fixture ? '<span class="badge fx">TEST FIXTURE</span>' : ''}${s.sensitive ? '<span class="badge">sensitive</span>' : ''}${!s.content_available ? '<span class="badge">metadata only</span>' : ''}</span>
-    </button>`).join('') : '<div class="empty" style="color:#9FBDBE;padding:8px 10px">No sessions yet.</div>';
+  try { S.sessions = await api('/api/sessions' + (S.q ? `?q=${encodeURIComponent(S.q)}` : '')); } catch (e) { return; }
+  renderRail();
 }
-async function loadHealth(force) {
-  try { S.health = await api('/api/health' + (force ? '?force=1' : '')); } catch (e) { toast(e.message, true); return; }
-  $('agentList').innerHTML = AGENTS.map((a) => {
-    const h = S.health.agents[a];
-    const ver = h.registry?.counts?.verified || 0;
-    return `<div class="ag-row"><span class="dot ${h.cli_found ? 'ok' : 'err'}" title="${h.cli_found ? 'CLI found' : 'CLI missing'}"></span>
-      <div><div class="n">${AG[a].label}</div><div class="v" title="${esc(h.version)}">${esc(h.version)} · ${esc(h.model || 'model reported per call')}</div><div class="v">${ver} verified capabilities · CLI headless</div></div>
-      <button type="button" data-check="${a}">Check</button></div>`;
-  }).join('');
-}
-
-// ------------------------------------------------------------------ session load and live stream
-async function openSession(sid) {
+async function loadHealth() { try { S.health = await api('/api/health'); } catch (_) {} renderConn(); }
+async function openSession(sid, push = true) {
   if (S.es) { S.es.close(); S.es = null; }
-  Object.assign(S, { sid, events: [], lastSeq: 0, sess: null, replyTo: null, collapsed: new Set(), openKeys: new Set(), finalCollapsed: false, unseen: 0, nearBottom: true });
-  document.querySelectorAll('.sess').forEach((b) => b.classList.toggle('on', b.dataset.sid === sid));
-  $('app').classList.remove('side-open');
-  if (!sid) { renderAll(); return; }
-  await refreshSession();
-  try { const ev = await api(`/api/sessions/${sid}/events?after=0`); ev.forEach(addEvent); } catch (e) { toast(e.message, true); }
+  Object.assign(S, { sid, sess: null, events: [], lastSeq: 0, native: null, target: 'all', msgAtts: [], focusAgent: null, draft: '' });
+  if (push) history.replaceState(null, '', '#' + sid);
+  closeRail();
+  try {
+    S.sess = await api(`/api/sessions/${sid}`);
+    S.events = await api(`/api/sessions/${sid}/events`);
+  } catch (e) { toast('Could not open that conversation: ' + e.message, true); return; }
+  S.lastSeq = S.events.length ? S.events[S.events.length - 1].seq : 0;
+  S.nearBottom = !S.sess.outcome;
   renderAll();
+  if (S.sess.outcome && S.sess.outcome.final_task) { S.scrolledFinal.delete(sid); scrollToFinal(); } else scrollBottom();
   connect();
+  if (S.drawer) loadNative();
+}
+function newConversation() {
+  if (S.es) { S.es.close(); S.es = null; }
+  Object.assign(S, { sid: null, sess: null, events: [], lastSeq: 0, native: null, newAtts: [], focusAgent: null, draft: '' });
+  history.replaceState(null, '', '#');
+  closeRail(); setDrawer(false);
+  renderAll();
+  setTimeout(() => $('box') && $('box').focus(), 30);
 }
 function connect() {
   if (!S.sid) return;
-  const es = new EventSource(`/api/sessions/${S.sid}/stream?token=${encodeURIComponent(TOKEN)}&after=${S.lastSeq}`);
-  S.es = es; S.conn = 'connecting';
-  es.addEventListener('studio', (m) => { S.conn = 'live'; const e = JSON.parse(m.data); if (addEvent(e)) schedule(e); });
-  es.onopen = () => { S.conn = 'live'; renderTop(); };
-  es.onerror = () => { S.conn = 'reconnecting'; renderTop(); };   // EventSource reconnects with Last-Event-ID: no duplicates
+  const es = new EventSource(withToken(`/api/sessions/${S.sid}/stream?after=${S.lastSeq}`));
+  S.es = es;
+  es.addEventListener('studio', (m) => {
+    const e = JSON.parse(m.data);
+    if (e.seq <= S.lastSeq) return;
+    S.lastSeq = e.seq; S.events.push(e);
+    if (e.type !== 'output.chunk') scheduleRefresh();
+    scheduleRender();
+  });
 }
-function addEvent(e) {
-  if (e.seq <= S.lastSeq) return false;            // de-duplicate on reconnect
-  S.events.push(e); S.lastSeq = e.seq;
-  return true;
-}
-let refreshT = null;
-function schedule(e) {
-  if (!S.nearBottom && ['agent.message', 'user.message', 'final.result', 'assignment.dispatched'].includes(e.type)) S.unseen++;
-  if (/^(task\.|artifact\.|final\.|control\.|session\.|brief\.|confirmation\.|user\.|runtime\.session|agent\.started|round\.|plan\.)/.test(e.type)) {
-    clearTimeout(refreshT); refreshT = setTimeout(async () => { await refreshSession(); renderTop(); renderStrip(); renderInspector(); renderComposerState(); }, 250);
-  }
-  if (!S.pending) { S.pending = true; requestAnimationFrame(() => { S.pending = false; renderTimeline(); }); }
-  if (e.type === 'final.result' || e.type.startsWith('session.')) loadSessions();
-}
-async function refreshSession() {
-  if (!S.sid) return;
-  try { S.sess = await api(`/api/sessions/${S.sid}`); } catch (e) { toast(e.message, true); }
-}
-
-// ------------------------------------------------------------------ model built from events (both views use it)
-function buildModel() {
-  const tasks = new Map(), items = [], roundLabels = {};
-  let route = null, final = null;
-  const taskOf = (e) => {
-    if (!tasks.has(e.task_id)) {
-      const t = { id: e.task_id, agent: e.sender, round: e.round, seq: e.seq, chunks: [], tools: [], denials: [], reasoning: 0, status: 'queued', events: [] };
-      tasks.set(e.task_id, t); items.push({ kind: 'task', seq: e.seq, round: e.round, t });
-    }
-    return tasks.get(e.task_id);
-  };
-  for (const e of S.events) {
-    const ty = e.type;
-    if (ty === 'session.routed') { route = e; continue; }
-    if (ty === 'final.result') { final = e; continue; }
-    if (ty === 'round.completed' && e.meta?.label) roundLabels[e.round] = e.meta.label;
-    if (ty === 'assignment.dispatched') { const t = taskOf({ ...e, sender: e.recipient }); t.agent = e.recipient; t.assign = e; t.role = e.meta.role; t.perm = e.meta.perm_mode; continue; }
-    if (e.task_id && tasks.has(e.task_id) && !['checkpoint.reused', 'consult.routed', 'consult.refused', 'plan.accepted', 'plan.unusable', 'artifact.missing', 'dispatch.refused'].includes(ty)) {
-      const t = tasks.get(e.task_id);
-      t.events.push(e);
-      if (ty === 'agent.started') { t.status = 'running'; t.started = e.ts; t.granularity = e.meta.granularity; t.pid = e.meta.pid; }
-      else if (ty === 'runtime.session') { t.model = e.meta.model; t.modelSource = e.meta.model_source; }
-      else if (ty === 'output.chunk') { if (e.meta?.withheld) t.withheld = true; else if (e.body) t.chunks.push(e.body.text); }
-      else if (ty === 'tool.started' || ty === 'tool.completed') t.tools.push(e);
-      else if (ty === 'runtime.denial') t.denials.push(e);
-      else if (ty === 'runtime.reasoning_step') t.reasoning++;
-      else if (ty === 'runtime.error') t.tools.push(e);
-      else if (ty === 'agent.message') t.message = e;
-      else if (ty.startsWith('task.')) { t.status = ty.slice(5); t.outcome = e; t.ended = e.ts; }
-      else if (ty === 'user.applied') { (t.applied = t.applied || []).push(e.meta.message_seq); }
-      continue;
-    }
-    if (['agent.started', 'output.chunk', 'tool.started', 'tool.completed', 'runtime.session', 'runtime.denial', 'runtime.error', 'runtime.reasoning_step', 'user.applied'].includes(ty)) continue;
-    items.push({ kind: ty === 'user.message' ? 'user' : 'sys', seq: e.seq, round: e.round, e });
-  }
-  return { tasks, items, route, final, roundLabels };
+let rT = null, fT = null;
+function scheduleRender() { if (rT) return; rT = requestAnimationFrame(() => { rT = null; renderConv(); renderHeader(); }); }
+function scheduleRefresh() {
+  clearTimeout(fT);
+  fT = setTimeout(async () => {
+    if (!S.sid) return;
+    const was = S.sess && S.sess.status;
+    try { S.sess = await api(`/api/sessions/${S.sid}`); } catch (_) { return; }
+    keepDraft();
+    renderAll();
+    if (S.drawer && S.tab === 'history') loadNative();
+    if (was && ACTIVE.includes(was) && !ACTIVE.includes(S.sess.status)) { loadSessions(); scrollToFinal(); }
+    else if (was !== S.sess.status) loadSessions();
+  }, 250);
 }
 
-// ------------------------------------------------------------------ rendering: top, strip
-function renderTop() {
-  const s = S.sess;
-  $('title').textContent = s ? s.title : 'New session';
-  if (!s) { $('topMeta').innerHTML = ''; $('controls').innerHTML = `<button class="btn" data-act="toggle-ins" type="button">Inspector</button>`; return; }
-  const live = s.live || {};
-  const connLabel = { live: 'live', connecting: 'connecting', reconnecting: 'reconnecting', idle: '' }[S.conn];
-  $('topMeta').innerHTML = `${pill(s.status)} <span class="pill">${esc(s.mode)}</span> <span class="pill">coordinator ${esc(AG[s.coordinator]?.label || s.coordinator)}</span>
-    <span class="pill" title="Conversation retention">${s.retention === 'ephemeral' ? 'ephemeral content' : 'content stored'}</span>${connLabel ? `<span class="hint">${connLabel}</span>` : ''}`;
-  const busy = live.busy, paused = live.paused || s.status === 'paused';
-  const btns = [];
-  if (s.status === 'awaiting_confirmation') btns.push(`<button class="btn copper" data-act="confirm" type="button">Confirm and start</button>`);
-  if (busy && !paused) btns.push(`<button class="btn" data-act="pause" type="button" title="No new dispatches; running calls continue">Pause</button>`);
-  if (paused || s.status === 'interrupted') btns.push(`<button class="btn primary" data-act="resume" type="button" title="Continue from the last checkpoint">Resume</button>`);
-  if (busy || paused || s.status === 'awaiting_confirmation') btns.push(`<button class="btn danger" data-act="cancel" type="button" title="Terminate this session's running processes">Cancel</button>`);
-  if (s.mode !== 'direct' && S.events.some((e) => e.type === 'agent.message')) btns.push(`<button class="btn" data-act="synthesize" type="button" title="Skip remaining rounds and write the final result">Final synthesis</button>`);
-  btns.push(`<span class="seg" role="group" aria-label="View"><button type="button" data-view="timeline" class="${S.view === 'timeline' ? 'on' : ''}">Timeline</button><button type="button" data-view="lanes" class="${S.view === 'lanes' ? 'on' : ''}">Lanes</button></span>`);
-  btns.push(`<button class="btn" data-act="export-md" type="button">Export</button><button class="btn" data-act="toggle-ins" type="button">Inspector</button>`);
-  $('controls').innerHTML = btns.join('');
+// ---------------------------------------------------------------- conversation model
+function phase(step) {
+  const s = String(step || '').replace(/-(after-)?consult$/, '');
+  let m;
+  if (s === 'd1-proposal') return 'Round 1 · proposal';                 // sessions recorded before v2 (one proposer)
+  if ((m = s.match(/^d(\d+)-/))) return m[1] === '1' ? 'Round 1 · independent contributions' : `Round ${m[1]} · critique and revision`;
+  if (s === 'decision') return 'Final answer';                          // pre-v2 name of the synthesis step
+  if (s.startsWith('r1-')) return 'Round 1 · independent answers';
+  if (s.startsWith('r2-')) return 'Round 2 · comparison';
+  if (s.startsWith('synthesis') || s === 'team-integrate') return 'Final answer';
+  if (s.startsWith('verify')) return 'Check';
+  if (s === 'team-plan') return 'Plan';
+  if (s.startsWith('team-w')) return 'Workstreams';
+  if (s.startsWith('follow')) return 'Follow-up';
+  return '';
 }
-function agentUsage(tasks) {
-  let cost = 0, costRep = false, tok = 0, tokRep = false;
-  for (const t of tasks) {
-    const u = t.usage || {};
-    if (u.total_cost_usd != null) { cost += Number(u.total_cost_usd); costRep = true; }
-    let k = u.tokens;
-    if (k && typeof k === 'object') k = (k.input_tokens || 0) + (k.output_tokens || 0) + (k.cache_read_input_tokens || 0) + (k.cache_creation_input_tokens || 0);
-    if (u.usage && typeof u.usage === 'object' && u.usage.total_tokens) k = u.usage.total_tokens;
-    if (typeof k === 'number') { tok += k; tokRep = true; }
-  }
-  return { cost, costRep, tok, tokRep };
-}
-function renderStrip() {
-  const s = S.sess;
-  if (!s) { $('strip').innerHTML = AGENTS.map((a) => { const h = S.health?.agents?.[a]; return `<div class="acard ${AG[a].cls}"><div class="h"><span class="nm">${AG[a].label}</span>${h ? `<span class="pill ${h.cli_found ? 'st-completed' : 'st-failed'}">${h.cli_found ? 'CLI connected' : 'CLI missing'}</span>` : ''}</div><div class="role">${h ? esc(h.streaming) + ' streaming' : ''}</div><div class="kv">${h ? `<span>${esc(h.version)}</span>` : ''}</div></div>`; }).join(''); return; }
-  const roles = s.routing?.roles || {};
-  $('strip').innerHTML = AGENTS.map((a) => {
-    const ts = (s.tasks || []).filter((t) => t.agent === a);
-    const running = ts.find((t) => t.status === 'running');
-    const last = ts[ts.length - 1];
-    let st = running ? 'running' : last ? last.status : 'idle';
-    if (!running && roles[a] && s.live?.busy && (!last || TERMINAL.concat(['completed']).includes(last.status))) st = 'waiting';
-    const el = running ? (Date.now() / 1000 - running.started) : ts.reduce((n, t) => n + ((t.ended && t.started) ? t.ended - t.started : 0), 0);
-    const u = agentUsage(ts);
-    const model = (last && last.model) ? `${last.model} (reported)` : (S.health?.agents?.[a]?.model ? `${S.health.agents[a].model} (configured)` : 'not reported');
-    const usage = a === 'claude' ? (u.costRep ? `$${u.cost.toFixed(2)} reported` : 'cost not reported yet') : (u.tokRep ? `${u.tok.toLocaleString()} tokens reported; no cost` : 'usage not reported yet');
-    return `<div class="acard ${AG[a].cls} ${roles[a] ? '' : 'inactive'}" data-elapsed="${running ? running.started : ''}">
-      <div class="h"><span class="nm">${AG[a].label}</span>${pill(st)}</div>
-      <div class="role" title="${esc(roles[a] || 'not in this session')}">${esc(roles[a] || 'not in this session')}</div>
-      <div class="kv"><span>model <b>${esc(model)}</b></span><span>calls <b>${ts.length}</b></span><span class="el">time <b>${dur(el)}</b></span><span>${esc(usage)}</span></div></div>`;
-  }).join('');
-}
-setInterval(() => {   // live elapsed time for running agents and tasks (observed, from process start)
-  document.querySelectorAll('[data-elapsed]').forEach((n) => { const t0 = Number(n.dataset.elapsed); if (!t0) return; const b = n.querySelector('.el b'); if (b) b.textContent = dur(Date.now() / 1000 - t0); });
-}, 1000);
-
-// ------------------------------------------------------------------ rendering: timeline
-function sysText(e) {
+function noteFor(e) {
   const m = e.meta || {};
-  const L = (a) => AG[a]?.label || a;
   switch (e.type) {
-    case 'session.created': return ['', `Session created. ${m.content_note || ''}${m.fixture ? ' TEST FIXTURE adapters: no real agent is called.' : ''}`];
-    case 'confirmation.required': return ['warn', `Planned agent calls (${m.planned_calls}) exceed your confirmation threshold (${m.threshold}). Nothing has been dispatched. ${m.note}`];
-    case 'confirmation.given': return ['ok', 'You confirmed the workflow.'];
-    case 'dispatch.held': return ['warn', `Dispatch held: ${m.reason}`];
-    case 'dispatch.waiting': return ['warn', `${L(m.agent)} queued: ${m.note}`];
-    case 'round.completed': return ['ok', `Round ${e.round} complete: ${m.label}`];
-    case 'user.queued': return ['', `Your message is queued. ${m.note}${m.in_flight?.length ? ` In flight: ${m.in_flight.join(', ')}.` : ''}`];
-    case 'brief.updated': return ['warn', `Brief updated to v${m.version} (${(m.changed || []).join(', ')}). ${m.in_flight_affected?.length ? 'In-flight calls finishing with their original brief: ' + m.in_flight_affected.map((t) => `${L(t.agent)} (v${t.brief_version})`).join(', ') + '. ' : 'No call was in flight. '}Completed work kept: ${m.completed_kept}.`];
-    case 'control.paused': return ['warn', `Paused by you. ${m.note}${m.running_continue?.length ? ` Still running: ${m.running_continue.length}.` : ''}`];
-    case 'control.resumed': return ['ok', `Resumed from checkpoint: ${m.checkpoint?.completed_steps?.length || 0} completed step(s) kept${m.checkpoint?.marked_interrupted?.length ? `, ${m.checkpoint.marked_interrupted.length} marked interrupted` : ''}.`];
-    case 'control.cancelled': return ['err', `Cancelled by you. ${m.terminated?.length ? `Terminated: ${m.terminated.join(', ')}. ` : ''}${m.note}`];
-    case 'control.synthesis_requested': return ['', `Final synthesis requested: ${m.note}`];
-    case 'checkpoint.reused': return ['ok', `${L(m.agent)} step ${m.step}: ${m.note}`];
-    case 'checkpoint.unavailable': return ['warn', m.note];
-    case 'consult.routed': return ['', `${L(m.from)} asked to consult ${L(e.recipient)}; the router dispatches it (${m.note}).`];
-    case 'consult.refused': return ['warn', `Consultation refused: ${m.reason}`];
-    case 'plan.accepted': return ['ok', `Coordinator plan accepted: ${(m.workstreams || []).map((w) => `${w.id} to ${L(w.owner)}`).join(', ')}.`];
+    case 'round.completed': return ['', cap(m.label || 'round complete') + (m.independence === 'at risk' ? ' (independence at risk, see below)' : '')];
+    case 'round.skipped': return ['', m.note];
+    case 'discussion.converged': return ['', 'Every participant answered and agreed.'];
+    case 'control.cancelled': return ['bad', 'You stopped the work. Running agent calls were ended; finished work is kept.'];
+    case 'control.synthesis_requested': return ['', 'You asked to finish now: remaining rounds are skipped and the final answer is written next.'];
+    case 'control.paused': return ['warn', 'Paused: no new agent calls until you resume.'];
+    case 'control.resumed': return ['', 'Resumed.'];
+    case 'session.interrupted': return ['warn', 'The app restarted while this was running. Nothing is re-run automatically; finished steps are kept.'];
+    case 'session.error': return ['bad', 'Error: ' + (m.error || '')];
+    case 'limit.reached': return ['warn', m.note];
+    case 'native.user_continued': return ['warn', `${LABEL[m.agent]}'s own conversation was continued outside Agent Studio, so a new linked conversation was started.`];
+    case 'native.mismatch': return ['warn', `${LABEL[m.agent]} returned a different session id; it is recorded separately.`];
+    case 'native.rollover': return ['', `${LABEL[m.agent]}'s conversation got large; a new linked conversation was started.`];
+    case 'independence.at_risk': return ['warn', `${LABEL[m.agent]} touched a place where other agents' work is stored during the independent round, so that round is not guaranteed independent.`];
+    case 'consult.routed': return ['', `${LABEL[m.from]} asked ${LABEL[e.recipient]} a question; Agent Studio passed it on.`];
+    case 'consult.refused': return ['', 'A request to consult another agent was not passed on: ' + (m.reason || '')];
     case 'plan.unusable': return ['warn', m.note];
-    case 'discussion.converged': return ['ok', 'Discussion converged: every respondent agreed.'];
-    case 'discussion.limit': return ['warn', `Discussion stopped with unresolved objections: ${(m.unresolved || []).length}.`];
-    case 'limit.reached': return ['err', m.note];
-    case 'dispatch.refused': return ['err', m.note];
-    case 'artifact.created': return ['ok', `File created: ${m.name} v${m.version} (owner ${L(m.owner)}, ${m.kind}${m.pii ? ', may contain personal information' : ''}).`];
-    case 'artifact.missing': return ['err', `${L(m.owner)} reported a file that does not exist: ${m.path}`];
-    case 'session.interrupted': return ['warn', `${m.note}. ${(m.notes || []).join(' ')}`];
-    case 'session.error': return ['err', `Session error: ${m.error}`];
-    case 'source.added': return ['', `Source added: ${(m.files || []).join(', ')} (brief v${m.brief_version}).`];
-    default:
-      if (e.type.startsWith('task.')) return ['', `${e.type} ${m.agent || ''}`];
-      return ['', `${e.type}`];
+    case 'service.stopping': return ['warn', 'The app was closing, so running agent calls were stopped.'];
+    case 'artifact.rejected': return ['warn', "A file outside the agent's own folder was not imported."];
+    case 'brief.updated': return ['', 'Criteria updated. Calls already running keep their original instructions.'];
+    default: return null;
   }
 }
-function selfReport(pr) {
-  if (!pr || !Object.keys(pr).length) return '<div class="note">No result contract block: the agent did not self-report a status.</div>';
-  const rows = [];
-  const add = (k, v) => { if (v == null || (Array.isArray(v) && !v.length) || v === '') return; rows.push(`<div class="row"><b>${k}</b><span>${esc(Array.isArray(v) ? v.map((x) => typeof x === 'object' ? JSON.stringify(x) : x).join('; ') : (typeof v === 'object' ? JSON.stringify(v) : v))}</span></div>`); };
-  add('status', pr.status); add('verdict', pr.verdict); add('position', pr.position); add('summary', pr.summary); add('evidence', pr.evidence);
-  add('checks run', pr.checks); add('objections', pr.objections); add('unresolved', pr.unresolved); add('limitations', pr.limitations);
-  if (Array.isArray(pr.criteria) && pr.criteria.length) add('criteria', pr.criteria.map((c) => `${c.met ? 'met' : 'NOT met'}: ${c.criterion}`));
-  add('consult request', pr.consult); add('artifacts', pr.artifacts);
-  return `<div class="label">Agent's self-report (claims, not observations)</div><div class="selfrep">${rows.join('')}</div>`;
-}
-function taskCard(t) {
-  const a = AG[t.agent] || { label: t.agent, cls: 'c-you', ini: '?' };
-  const msg = t.message, as = t.assign;
-  const key = (k) => `${t.id}:${k}`;
-  const open = (k) => S.openKeys.has(key(k)) ? 'open' : '';
-  const mtype = msg ? msg.msg_type : (as ? 'assignment' : '');
-  const to = msg ? `to ${AG[msg.recipient]?.label || msg.recipient}` : (as ? `assigned by the ${as.sender === 'router' ? 'router' : (AG[as.sender]?.label || as.sender)}` : '');
-  const el = t.started ? ((t.ended || Date.now() / 1000) - t.started) : null;
-  let body = '';
-  if (msg && msg.body) body = `<div class="msg">${md(msg.body.text)}</div>${selfReport(msg.body.peer_result)}`;
-  else if (msg && !msg.body) body = '<div class="note">Content not retained for this message (ephemeral or cleared history). Metadata is shown below.</div>';
-  else if (t.status === 'running' || t.status === 'queued') {
-    const live = t.chunks.join('');
-    if (t.withheld) body = '<div class="waiting"><span class="dot run"></span>Running. Live text is withheld from disk for sensitive runs; the answer appears when the call completes.</div>';
-    else if (live) body = `<div class="label">Live output streamed by the runtime (${esc(t.granularity || '')})</div><div class="live">${esc(stripContract(live))}</div>`;
-    else body = `<div class="waiting"><span class="dot run"></span>${t.status === 'queued' ? 'Queued' : 'Running'}. This runtime reports ${esc(t.granularity || 'events')}; text appears only when the runtime emits it.</div>`;
-  } else {
-    const o = t.outcome?.meta?.observed || {};
-    body = `<div class="note">No answer. ${esc(t.outcome?.meta?.note || '')}${o.error ? '<br>' + esc(o.error) : ''}${o.stderr_tail ? '<br><code>' + esc(o.stderr_tail) + '</code>' : ''}</div>`;
+function model() {
+  const items = [], byTask = new Map(), users = new Map();
+  let final = null, plan = null, confirm = null;
+  for (const e of S.events) {
+    const m = e.meta || {};
+    switch (e.type) {
+      case 'plan.understood': plan = m; break;
+      case 'confirmation.required': confirm = m; break;
+      case 'confirmation.given': confirm = null; break;
+      case 'assignment.dispatched': { const it = { kind: 'task', task: e.task_id, agent: e.recipient, role: m.role, step: m.step, seq: e.seq, ts: e.ts, chunks: '', tool: null, waiting: null, msg: null }; byTask.set(e.task_id, it); items.push(it); break; }
+      case 'dispatch.waiting': { const it = byTask.get(e.task_id); if (it) it.waiting = m.note; break; }
+      case 'output.chunk': { const it = byTask.get(e.task_id); if (it && e.body && e.body.text) it.chunks += e.body.text; break; }
+      case 'tool.started': { const it = byTask.get(e.task_id); if (it) it.tool = m.tool; break; }
+      case 'tool.completed': { const it = byTask.get(e.task_id); if (it) it.tool = null; break; }
+      case 'agent.message': { const it = byTask.get(e.task_id); if (it) it.msg = e; break; }
+      case 'user.message': { const u = { kind: 'user', seq: e.seq, ts: e.ts, text: e.body && e.body.text, target: e.recipient, delivered: [] }; users.set(e.seq, u); items.push(u); break; }
+      case 'user.applied': { const u = users.get(m.message_seq); if (u && !u.delivered.includes(m.agent)) u.delivered.push(m.agent); break; }
+      case 'final.result': final = e; break;
+      default: { const n = noteFor(e); if (n && n[1]) items.push({ kind: 'note', cls: n[0], text: n[1], seq: e.seq }); }
+    }
   }
-  const tools = t.tools.map((e) => {
-    const m = e.meta || {}, b = e.body || {};
-    const err = m.status && m.status !== 'ok' && e.type !== 'tool.started';
-    return `<div class="tool ${err ? 'err' : ''}"><span class="tn">${esc(e.type === 'runtime.error' ? 'error' : (m.tool || 'tool'))}</span> ${esc(e.type === 'tool.started' ? 'started' : (m.status || 'done'))}${m.exit_code != null ? ` (exit ${m.exit_code})` : ''} ${esc(b.summary || '')}${b.output ? `<div style="color:var(--muted)">${esc(b.output)}</div>` : ''}</div>`;
-  }).join('') + t.denials.map((e) => `<div class="tool err"><span class="tn">denied</span> ${esc(e.meta?.tool || '')} ${esc(e.body?.summary || '')}</div>`).join('')
-    + (t.reasoning ? `<div class="tool"><span class="tn">reasoning</span> the runtime reported ${t.reasoning} reasoning step(s); content is not shown</div>` : '');
-  const o = (t.outcome?.meta?.observed) || (msg?.meta?.observed) || {};
-  const ctx = as?.body ? `<div class="label">Task sent by the router</div><div class="pre">${esc(as.body.text)}</div>${as.body.context ? `<div class="label" style="margin-top:8px">Context included (only what this task needs)</div><div class="pre">${esc(as.body.context)}</div>` : '<div class="hint" style="margin-top:6px">No other agent\'s output was included in this assignment.</div>'}${t.applied?.length ? `<div class="hint">Includes your message(s) #${t.applied.join(', #')}</div>` : ''}` : '<div class="note">Assignment content not retained.</div>';
-  return `<article class="task ${a.cls}" id="task-${esc(t.id)}" data-agent="${esc(t.agent)}" ${t.status === 'running' ? `data-elapsed="${t.started || ''}"` : ''}>
-    <div class="th"><span class="avatar" aria-hidden="true">${a.ini}</span><span class="who">${a.label}</span><span class="arrow">${esc(to)}</span>${mtype ? `<span class="mtype">${esc(mtype)}</span>` : ''}
-      <span class="meta"><span>${esc(t.role || '')}</span>${t.round != null ? `<span>round ${t.round}</span>` : ''}<span>${fmtTime(as?.ts || t.started)}</span><span class="el"><b>${dur(el)}</b></span>${pill(t.status)}</span></div>
-    <div class="tb">${body}</div>
-    <details class="sub" data-key="${esc(key('ctx'))}" ${open('ctx')}><summary>Assignment and context this agent received</summary>${ctx}</details>
-    ${(t.tools.length || t.denials.length || t.reasoning) ? `<details class="sub" data-key="${esc(key('tools'))}" ${open('tools')}><summary>Tool and runtime activity (${t.tools.length + t.denials.length})</summary>${tools}</details>` : ''}
-    <div class="obs"><span>Observed by the studio:</span><span>task <b>${esc(t.id)}</b></span>${t.model ? `<span>model <b>${esc(t.model)}</b> (${esc(t.modelSource || '')})</span>` : ''}<span>permission <b>${esc(t.perm || '')}</b></span>${o.transport ? `<span>process <b>${esc(o.transport)}</b></span>` : ''}${o.duration_s != null ? `<span>duration <b>${dur(o.duration_s)}</b></span>` : ''}${o.enforcement ? `<span>enforcement <b>${esc(o.enforcement)}</b></span>` : ''}${o.tripwire ? `<span>inputs <b>${esc(o.tripwire)}</b></span>` : ''}</div>
-    ${msg ? `<div class="tf"><button class="linkbtn" type="button" data-reply="${msg.seq}" data-agent="${esc(t.agent)}">Ask ${a.label} about this</button></div>` : ''}
-  </article>`;
+  return { items, final, plan, confirm };
 }
-function userCard(e) {
-  return `<div class="umsg" id="ev-${e.seq}"><div class="h"><b>You</b><span>to ${esc(AG[e.recipient]?.label || e.recipient)}</span><span class="mtype" style="--c:var(--you)">${esc(e.msg_type)}</span><span>${fmtTime(e.ts)}</span>${e.meta?.reply_to ? `<span>re #${e.meta.reply_to}</span>` : ''}</div>${e.body ? `<div class="msg">${md(e.body.text)}</div>` : '<div class="note">Content not retained.</div>'}</div>`;
+function taskOf(id) { return ((S.sess && S.sess.tasks) || []).find((t) => t.id === id); }
+
+// ---------------------------------------------------------------- render: rail
+function renderRail() {
+  const groups = { Today: [], Earlier: [] };
+  const today = new Date().toDateString();
+  for (const s of S.sessions) (new Date(s.created * 1000).toDateString() === today ? groups.Today : groups.Earlier).push(s);
+  let h = '';
+  for (const [g, list] of Object.entries(groups)) {
+    if (!list.length) continue;
+    h += `<div class="sess-group">${g}</div>`;
+    for (const s of list) {
+      const [word, cls] = SESSION_WORD[s.status] || [s.status, 'mute'];
+      h += `<button class="sess${s.id === S.sid ? ' on' : ''}" data-sid="${esc(s.id)}" type="button"><span class="t" dir="auto">${esc(s.title || 'Conversation')}</span><span class="m"><span class="dot ${cls}"></span>${esc(word)} · ${esc(when(s.created))}${s.fixture ? ' · test' : ''}</span></button>`;
+    }
+  }
+  $('sessList').innerHTML = h || `<div class="sess-group">No conversations yet</div>`;
 }
-function sysRow(e) { const [cls, txt] = sysText(e); return `<div class="sys ${cls}"><span class="k">#${e.seq} ${fmtTime(e.ts)}</span><span class="x">${esc(txt)}</span></div>`; }
-function routeCard(route) {
-  if (!route) return '';
-  const m = route.meta;
-  return `<section class="route"><h3>Pattern: ${esc(m.pattern)} · coordinator ${esc(AG[m.coordinator]?.label)}</h3>
-    <div class="roles">${Object.entries(m.roles || {}).map(([a, r]) => `<span class="role-tag ${AG[a]?.cls}"><b>${AG[a]?.label}</b> ${esc(r)}</span>`).join('')}</div>
-    <div class="hint">Planned agent calls: ${esc(m.planned_calls)} (a count, not a cost estimate). Agents not listed are not called.</div>
-    <ul>${(m.reasons || []).map((r) => `<li>${esc(r)}</li>`).join('')}</ul></section>`;
+function renderConn() {
+  const a = (S.health && S.health.agents) || {};
+  $('conn').innerHTML = AGENTS.map((x) => `<span title="${esc((a[x] && a[x].version) || '')}"><span class="dot ${a[x] && a[x].cli_found ? 'ok' : 'bad'}"></span>${LABEL[x]}</span>`).join('');
+}
+
+// ---------------------------------------------------------------- render: header
+function participants() { return (S.sess && S.sess.routing && S.sess.routing.participants) || []; }
+function agentState(a) {
+  const ts = ((S.sess && S.sess.tasks) || []).filter((t) => t.agent === a);
+  if (ts.some((t) => t.status === 'running')) return ['working', 'working'];
+  if (ts.some((t) => t.status === 'queued')) return ['working', 'waiting'];
+  const last = ts[ts.length - 1];
+  return last ? ['', TASK_WORD[last.status] || last.status] : ['', 'not started'];
+}
+function renderHeader() {
+  const s = S.sess;
+  $('title').textContent = s ? (s.title || 'Conversation') : 'New conversation';
+  $('title').setAttribute('dir', dirOf(s ? s.title : ''));
+  if (!s) { $('status').innerHTML = '<span class="sub">Claude, Codex and agy in one conversation</span>'; $('chips').innerHTML = ''; $('actions').innerHTML = ''; return; }
+  const [word, cls] = SESSION_WORD[s.status] || [s.status, 'mute'];
+  let extra = '';
+  if (ACTIVE.includes(s.status)) {
+    const running = (s.tasks || []).filter((t) => t.status === 'running' || t.status === 'queued');
+    const ph = running.length ? phase(running[running.length - 1].step_key) : '';
+    if (ph) extra = ' · ' + ph;
+  }
+  $('status').innerHTML = `<span class="dot ${cls}"></span>${esc(word + extra)}`;
+  $('chips').innerHTML = participants().map((a) => { const [c, w] = agentState(a); return `<button class="chip ${c}" data-agent="${a}" type="button" title="${LABEL[a]}: ${esc(w)}. Click to see ${LABEL[a]}'s own history.">${av(a)}<span>${LABEL[a]}</span><span class="st">${esc(w)}</span></button>`; }).join('');
+  const busy = s.live && s.live.busy;
+  const synthStarted = (s.tasks || []).some((t) => (t.step_key || '').startsWith('synthesis') || t.step_key === 'team-integrate');
+  let act = '';
+  if (busy && ['discussion', 'review'].includes(s.mode) && !synthStarted) act += `<button class="btn" data-act="finish" type="button" title="Skip the remaining rounds; the final answer is written after the current replies">Finish now</button>`;
+  if (busy || s.status === 'awaiting_confirmation') act += `<button class="btn stop" data-act="stop" type="button" title="End the running agent calls now; finished work is kept">Stop</button>`;
+  if (s.status === 'paused') act += `<button class="btn" data-act="resume" type="button">Resume</button>`;
+  act += `<button class="btn" data-act="details" type="button" aria-expanded="${S.drawer}">Details</button>`;
+  $('actions').innerHTML = act;
+}
+
+// ---------------------------------------------------------------- render: conversation
+function recipientLabel(r) { return r === 'all' ? 'everyone' : r === 'you' ? 'you' : r === 'coordinator' ? LABEL[S.sess && S.sess.coordinator] : (LABEL[r] || r); }
+function fileChip(a) {
+  return `<span class="file"><span dir="auto">${esc(a.name)}</span><button type="button" data-preview="${esc(a.id)}">Preview</button><a href="${withToken(`/api/artifacts/${a.id}/download`)}" download>Download</a></span>`;
 }
 function finalCard(fin) {
-  if (!fin) return '';
-  const o = fin.body?.outcome || {};
+  const o = (S.sess && S.sess.outcome) || (fin.body && fin.body.outcome) || {};
   const v = o.verification;
-  const arts = (S.sess?.artifacts || []);
-  const st = fin.meta?.status || o.status;
-  return `<section class="final ${st === 'verified' ? 'verified' : ''} ${S.finalCollapsed ? 'collapsed' : ''}" id="final">
-    <div class="fh"><h3 style="margin:0">Final result</h3>${pill(st)}${v ? `<span class="pill ${v.verdict === 'PASS' ? 'st-verified' : 'st-failed'}">verifier ${esc(AG[v.by]?.label)}: ${esc(v.verdict)}</span>` : '<span class="pill">not independently verified</span>'}
-      ${o.final_agent ? `<span class="hint">${esc(o.final_label || '')} by ${esc(AG[o.final_agent]?.label)}</span>` : ''}<span style="flex:1"></span><button class="btn" type="button" data-act="toggle-final">${S.finalCollapsed ? 'Expand' : 'Collapse'}</button></div>
-    <div class="fbody">${fin.body ? (fin.body.text ? `<div class="msg">${md(fin.body.text)}</div>` : '<div class="note">No final deliverable was produced.</div>') : '<div class="note">Content not retained.</div>'}
-      ${arts.length ? `<div class="label" style="margin-top:10px">Files</div>${arts.map(artRow).join('')}` : ''}
-      ${o.unresolved?.length ? `<div class="label" style="margin-top:10px">Unresolved issues and visible failures</div><ul class="issues">${o.unresolved.map((u) => `<li>${esc(u)}</li>`).join('')}</ul>` : ''}</div></section>`;
-}
-function artRow(a) {
-  return `<div class="art"><div class="nm">${esc(a.name)} <span class="hint">v${a.version} · ${esc(AG[a.owner]?.label || a.owner)} · ${esc(a.verification)} · ${(a.bytes / 1024).toFixed(1)} KB</span> ${a.pii ? '<span class="pii" title="Pattern scan found possible personal information">possible personal data</span>' : ''}</div>
-    <div class="acts"><button class="btn" type="button" data-preview="${esc(a.id)}">Preview</button><a class="btn" href="/api/artifacts/${encodeURIComponent(a.id)}/download?token=${encodeURIComponent(TOKEN)}">Download</a><button class="btn" type="button" data-openf="${esc(a.id)}">Open folder</button></div></div>`;
-}
-function renderTimeline() {
-  const inner = $('inner'), content = $('content');
-  document.querySelectorAll('details[data-key]').forEach((d) => { if (d.open) S.openKeys.add(d.dataset.key); else S.openKeys.delete(d.dataset.key); });
-  if (!S.sid) { inner.innerHTML = welcome(); return; }
-  const m = buildModel();
-  let html = FIXTURE || S.sess?.fixture ? '<div class="fx-banner">TEST FIXTURE adapters are active. Agent answers here are deterministic fixtures, not real Claude, Codex or agy output.</div>' : '';
-  html += finalCard(m.final) + routeCard(m.route);
-  html += `<div class="filterbar"><span>Show:</span>${AGENTS.map((a) => `<button type="button" class="fchip ${S.hidden.has(a) ? '' : 'on'}" data-fa="${a}">${AG[a].label}</button>`).join('')}<button type="button" class="fchip ${S.hidden.has('sys') ? '' : 'on'}" data-fa="sys">system events</button></div>`;
-  if (S.view === 'lanes') {
-    html += `<div class="lanes">${AGENTS.map((a) => `<section class="lane"><h4 class="${AG[a].cls}"><span class="avatar" style="width:22px;height:22px;font-size:11px">${AG[a].ini}</span>${AG[a].label}</h4>
-      ${m.items.filter((it) => (it.kind === 'task' && it.t.agent === a) || (it.kind === 'user' && [a, 'all'].includes(it.e.recipient))).map((it) => it.kind === 'task' ? taskCard(it.t) : userCard(it.e)).join('') || '<div class="empty">No activity for this agent.</div>'}</section>`).join('')}</div>`;
-  } else {
-    const groups = [];
-    let cur = null;
-    for (const it of m.items) {
-      const r = it.round;
-      if (!cur || (r != null && r !== cur.round)) { cur = { round: r ?? 'setup', items: [] }; groups.push(cur); }
-      cur.items.push(it);
-    }
-    for (const g of groups) {
-      const label = g.round === 'setup' ? 'Session' : (m.roundLabels[g.round] ? `Round ${g.round} · ${m.roundLabels[g.round]}` : (g.round >= 50 ? 'Follow-up' : `Round ${g.round}`));
-      const coll = S.collapsed.has(String(g.round));
-      const rows = g.items.map((it) => {
-        if (it.kind === 'task') return S.hidden.has(it.t.agent) ? '' : taskCard(it.t);
-        if (it.kind === 'user') return userCard(it.e);
-        if (S.hidden.has('sys')) return '';
-        if (it.e.type.startsWith('task.') || it.e.type === 'session.routed') return '';
-        return sysRow(it.e);
-      }).join('');
-      html += `<section class="round ${coll ? 'collapsed' : ''}"><button class="rh" type="button" data-round="${esc(g.round)}"><span class="caret">&#9662;</span>${esc(label)}</button><div class="rb">${rows}</div></section>`;
-    }
+  const by = v ? LABEL[v.by] : '';
+  let badge;
+  switch (o.status) {
+    case 'verified': badge = `<span class="badge ok">✓ Checked by ${esc(by)}: passed</span>${v && v.participant ? '<span class="sub">(it also took part)</span>' : ''}`; break;
+    case 'checked_with_gaps': badge = `<span class="badge warn">Partly checked by ${esc(by)}</span><span class="sub">${(v.unchecked || []).length} item(s) could not be checked</span>`; break;
+    case 'completed_unverified': badge = `<span class="badge mute">Not checked by a second agent</span>`; break;
+    case 'cancelled': badge = `<span class="badge mute">Stopped by you</span>`; break;
+    case 'partial': badge = v && v.verdict === 'FAIL' ? `<span class="badge bad">Check failed (${esc(by)})</span>` : `<span class="badge warn">Done with gaps</span>`; break;
+    default: badge = `<span class="badge bad">${esc((SESSION_WORD[o.status] || [o.status])[0])}</span>`;
   }
-  const atBottom = S.nearBottom;
-  const prevTop = content.scrollTop;
-  inner.innerHTML = html;
-  if (atBottom) { content.scrollTop = content.scrollHeight; S.unseen = 0; } else content.scrollTop = prevTop;
-  const j = $('jump'); j.classList.toggle('show', !S.nearBottom); j.textContent = S.unseen ? `${S.unseen} new · jump to latest ↓` : 'Jump to latest ↓';
+  const text = stripContract((fin.body && fin.body.text) || '');
+  const arts = (S.sess && S.sess.artifacts) || [];
+  const finalArt = arts.find((a) => a.id === o.final_artifact);
+  const others = arts.filter((a) => a.id !== o.final_artifact && a.name !== 'final_result.md');
+  const changes = Object.entries(o.changes_by_agent || {}).filter(([, x]) => Array.isArray(x) && x.length);
+  const open = o.unresolved || [];
+  return `<article class="card final" id="finalCard" aria-label="Final answer">
+    <div class="final-h"><h2>Final answer${o.final_agent ? ` <span class="sub">by ${esc(LABEL[o.final_agent])}</span>` : ''}</h2>${badge}
+      ${text ? `<button class="btn small" data-act="copy-final" type="button">Copy</button>` : ''}
+      ${finalArt ? `<a class="btn small" href="${withToken(`/api/artifacts/${finalArt.id}/download`)}" download>Download</a>` : ''}</div>
+    <div class="final-b">${text ? rich(text) : '<p class="sub">No final answer was produced.</p>'}</div>
+    <div class="final-f">
+      ${others.length ? `<div class="sub">Files</div><div class="files">${others.map(fileChip).join('')}</div>` : ''}
+      ${changes.length ? `<details class="more"><summary>What changed because of each agent</summary><ul>${changes.map(([a, list]) => `<li><b>${esc(LABEL[a] || a)}:</b> ${list.map((x) => `<span dir="auto">${esc(x)}</span>`).join('; ')}</li>`).join('')}</ul><div class="sub">As reported by ${esc(LABEL[o.final_agent] || '')}, who wrote the final answer${v ? `; ${esc(by)} checked it against the discussion record` : ''}.</div></details>` : ''}
+      ${open.length ? `<details class="more"><summary>Still open (${open.length})</summary><ul>${open.map((u) => `<li dir="auto">${esc(u)}</li>`).join('')}</ul></details>` : ''}
+    </div></article>`;
+}
+function planCard(p) {
+  const asg = Object.entries(p.assignments || {});
+  return `<section class="card plan" aria-label="Plan as understood"><h3>Plan as understood from your request</h3>
+    <ul>${asg.map(([a, t]) => `<li><b>${esc(LABEL[a])}</b> (round 1, on its own): <span dir="auto">${esc(t)}</span></li>`).join('')}
+    ${p.rounds ? `<li>${p.rounds} round${p.rounds > 1 ? 's' : ''} in all, then the final answer and a check by another agent.</li>` : ''}</ul>
+    ${(p.notes || []).map((n) => `<div class="sub">Note: ${esc(n)}</div>`).join('')}
+    <div class="sub">Not what you meant? Send a correction below; it reaches the agents before their next call.</div></section>`;
+}
+function confirmCard(c) {
+  return `<section class="card confirm"><p><b>Ready to start.</b> This plan uses about ${esc(c.planned_calls)} agent calls (you asked to be asked above ${esc(c.threshold)}).</p>
+    <button class="btn primary" data-act="confirm" type="button">Start</button><button class="btn" data-act="stop" type="button">Cancel</button></section>`;
+}
+function taskBubble(it) {
+  const t = taskOf(it.task) || {};
+  const status = t.status || 'queued';
+  const msg = it.msg;
+  const to = msg && msg.recipient && msg.recipient !== it.agent ? recipientLabel(msg.recipient) : '';   // older records addressed some replies to the sender itself
+  const roleTxt = String(it.role || '').replace(/^round \d+: /, '');
+  const bad = ['failed', 'blocked', 'timeout'].includes(status);
+  const head = `<div class="meta"><b>${esc(LABEL[it.agent] || it.agent)}</b>${to ? `<span>→ ${esc(to)}</span>` : ''}<span>${esc(roleTxt)}</span>
+    ${!['completed', 'running', 'queued'].includes(status) ? `<span class="badge ${bad ? 'bad' : 'warn'}">${esc(TASK_WORD[status] || status)}</span>` : ''}
+    <span class="when">${esc(clock((msg && msg.ts) || it.ts))}${t.started && t.ended ? ' · ' + dur(t.ended - t.started) : ''}</span></div>`;
+  if (msg) {
+    const text = stripContract((msg.body && msg.body.text) || '');
+    const long = text.split('\n').length > 14 || text.length > 1400;
+    const open = S.expanded.has(it.task);
+    return `<div class="msg">${av(it.agent)}<div class="bubble${bad ? ' failed' : ''}">${head}
+      <div class="body${long && !open ? ' clamp' : ''}">${text ? rich(text) : '<span class="sub">(no text)</span>'}</div>
+      ${long ? `<button class="showmore" data-expand="${esc(it.task)}" type="button">${open ? 'Show less' : 'Show more'}</button>` : ''}</div></div>`;
+  }
+  if (status === 'running' || status === 'queued') {
+    const live = it.chunks ? plain(it.chunks.slice(-1200)) : '';
+    const what = status === 'queued' ? (it.waiting ? 'Queued: ' + esc(it.waiting) : 'Queued') : it.tool ? `Using a tool (${esc(it.tool)})` : it.chunks ? 'Writing' : 'Working';
+    return `<div class="msg">${av(it.agent)}<div class="bubble live">${head}<div class="livebar"><span class="spin"></span>${what}…</div>${live}</div></div>`;
+  }
+  const err = (t.outcome && t.outcome.error) || '';
+  return `<div class="msg">${av(it.agent)}<div class="bubble failed">${head}<div class="sub">${esc(cap(TASK_WORD[status] || status))}${err ? ': ' + esc(err) : ''}</div></div></div>`;
+}
+function userBubble(u) {
+  const busy = S.sess && S.sess.live && S.sess.live.busy;
+  const to = u.target === 'all' ? 'everyone' : u.target === 'coordinator' ? LABEL[S.sess.coordinator] : LABEL[u.target];
+  const deliv = u.delivered.length
+    ? `<div class="deliv done">✓ Delivered to ${u.delivered.map((a) => LABEL[a]).join(', ')}</div>`
+    : `<div class="deliv">${busy ? 'Queued: it goes out with the next agent call' : 'Sent'}</div>`;
+  return `<div class="msg you">${av('you')}<div class="bubble"><div class="meta"><b>You</b><span>→ ${esc(to)}</span><span class="when">${esc(clock(u.ts))}</span></div>${plain(u.text)}${deliv}</div></div>`;
+}
+function renderConv() {
+  const inner = $('inner');
+  if (!S.sess) { inner.innerHTML = welcome(); $('jump').hidden = true; return; }
+  const { items, final, plan, confirm } = model();
+  let h = FIXTURE || S.sess.fixture ? `<div class="fixture-banner">Test mode: these replies come from test fixtures, not real agents.</div>` : '';
+  if (final) h += finalCard(final);
+  if (plan) h += planCard(plan);
+  if (confirm && S.sess.status === 'awaiting_confirmation') h += confirmCard(confirm);
+  const req = S.sess.original_brief && S.sess.original_brief.request;
+  if (req) {
+    const atts = S.sess.original_brief.attachments || [];
+    h += `<div class="msg you">${av('you')}<div class="bubble"><div class="meta"><b>You</b><span>→ ${participants().map((a) => LABEL[a]).join(', ')}</span><span class="when">${esc(clock(S.sess.created))}</span></div>${plain(req)}${atts.length ? `<div class="sub">Attached: ${atts.map((a) => esc(a.name)).join(', ')}</div>` : ''}</div></div>`;
+  }
+  let cur = null;
+  for (const it of items) {
+    if (it.kind === 'task') {
+      const p = phase(it.step);
+      if (p && p !== cur) { h += `<div class="divider">${esc(p)}</div>`; cur = p; }
+      h += taskBubble(it);
+    } else if (it.kind === 'user') h += userBubble(it);
+    else h += `<div class="note ${it.cls}" dir="auto">${esc(it.text)}</div>`;
+  }
+  const conv = $('conv');
+  const wasNear = conv.scrollHeight - conv.scrollTop - conv.clientHeight < 80;
+  inner.innerHTML = h;
+  if (S.nearBottom && wasNear) scrollBottom();
 }
 function welcome() {
-  return `<div class="welcome">${FIXTURE ? '<div class="fx-banner">TEST FIXTURE adapters are active: no real agent is called.</div>' : ''}<h3>One request, three real agents</h3>
-  <p>Describe the task below. In Auto mode the studio chooses the lightest pattern that fits and explains why. Every card in a session is a real call to Claude, Codex or agy through your existing hand-off layer, with its permissions enforced by the runtime, not by instructions.</p>
-  <div class="modes">
-    <div class="mode-card"><b>Auto</b>Direct, one hand-off, independent review or a team, chosen by capability, complexity and consequence.</div>
-    <div class="mode-card"><b>Team</b>The coordinator plans bounded workstreams with owners; it integrates, another agent verifies.</div>
-    <div class="mode-card"><b>Independent review</b>Agents answer blind first; comparison starts only after every first answer exists.</div>
-    <div class="mode-card"><b>Discussion</b>Proposal, critique and response rounds through the router, with round limits.</div>
-    <div class="mode-card"><b>Direct</b>Address one agent; the others are not called.</div>
-  </div></div>`;
+  const ex = [
+    ['Rewrite this sentence to sound more formal: thanks for sorting the units so fast.', 'One agent answers directly'],
+    ['Claude: propose an idea and a short story.\nagy: propose a visual direction.\nCodex: set clarity and feasibility criteria.\nDiscuss in two rounds, then give me one 30-second video script.', 'Each agent works on its own first, then they discuss'],
+    ['Check this draft policy for gaps and contradictions. Two agents should review it independently before comparing.', 'Independent review'],
+  ];
+  return `<div class="welcome"><h2>What should the agents work on?</h2><p>Write your request below. Agent Studio picks who works on it (you can change that under Options), shows every exchange as it happens, and gives you one final answer.</p>
+    <div class="examples">${ex.map(([t, s]) => `<button type="button" data-example="${esc(t)}"><span dir="auto" style="white-space:pre-line">${esc(t)}</span><small>${esc(s)}</small></button>`).join('')}</div></div>`;
+}
+function scrollBottom() { const c = $('conv'); c.scrollTop = c.scrollHeight; }
+function scrollToFinal() {
+  if (!S.sid || S.scrolledFinal.has(S.sid)) return;
+  requestAnimationFrame(() => { if ($('finalCard')) { $('conv').scrollTop = 0; S.scrolledFinal.add(S.sid); S.nearBottom = false; } });
 }
 
-// ------------------------------------------------------------------ composer
+// ---------------------------------------------------------------- render: composer
 function renderComposer() {
   const c = $('composer');
-  if (!S.sid) {
-    const st = S.settings || {};
-    c.innerHTML = `<label class="sr" for="req">Task</label><textarea id="req" placeholder="Describe the task. Paste text, or attach files. Example: Count the unique active units in units.csv and their total capacity."></textarea>
-    <div class="atts" id="newAtts"></div>
-    <div class="row">
-      <button class="btn" type="button" data-act="attach-new">Attach files</button>
-      <label class="lbl" for="mode">Mode</label><select id="mode"><option value="auto">Auto</option><option value="team">Team execution</option><option value="review">Independent review</option><option value="discussion">Discussion</option><option value="direct">Direct</option></select>
-      <label class="lbl" for="coord">Coordinator</label><select id="coord"><option value="auto">Auto</option><option value="claude">Claude</option><option value="codex">Codex</option><option value="agy">agy</option></select>
-      <button class="btn" type="button" data-act="toggle-brief">Brief and limits</button>
-      <span class="spacer"></span><button class="btn copper" type="button" data-act="start">Start</button>
-    </div>
-    <div class="preview" id="preview"></div>
-    <div class="brief-x" id="briefX">
-      <div class="grid2">
-        <label class="field">Constraints<textarea id="constraints" placeholder="e.g. use only the attached file; no em dashes"></textarea></label>
-        <label class="field">Acceptance criteria (used by the verifier)<textarea id="acceptance" placeholder="e.g. states the unique active unit count and total capacity, with the exclusions"></textarea></label>
-        <div class="field"><span>Sensitive data</span>
-          <label class="field inline"><input type="checkbox" id="sensitive"> Contains personal or confidential data</label>
-          <input id="sensAuth" placeholder="Your authorization for this transfer (who, what, scope)">
-          <select id="retention"><option value="">Retention: ephemeral if sensitive, stored otherwise</option><option value="ephemeral">Ephemeral (memory only)</option><option value="persist">Store content (approved persistence)</option></select>
-          <span class="hint">Authorization does not waive execution boundaries: sensitive inputs only go to enforced read or work modes.</span></div>
-        <div class="field"><span>External actions</span><input id="extAuth" placeholder="Leave empty: no sending, posting or remote changes">
-          <span class="hint">Authorizes an action only; it never unlocks tools. External actions are never retried automatically.</span></div>
-        <label class="field">Max rounds<input id="lRounds" type="number" min="1" max="8" value="${st.max_rounds ?? 3}"></label>
-        <label class="field">Max parallel calls<input id="lPar" type="number" min="1" max="3" value="${st.max_parallel ?? 3}"></label>
-        <label class="field">Per-call timeout (seconds)<input id="lTimeout" type="number" min="60" max="3600" value="${st.timeout_s ?? 600}"></label>
-        <label class="field">Claude budget per call (USD, optional)<input id="lBudget" type="number" step="0.1" min="0" value="${st.claude_budget_usd ?? ''}"></label>
-        <label class="field">Confirm when planned calls exceed<input id="lConfirm" type="number" min="1" max="80" value="${st.confirm_calls ?? 8}"></label>
-        <div class="field"><span>Permission modes (enforced by each runtime)</span>${AGENTS.map((a) => `<label class="field inline">${AG[a].label}<select data-perm="${a}">${['read', 'work', 'full'].map((m) => `<option value="${m}" ${(st.modes?.[a] || 'read') === m ? 'selected' : ''}>${m}</option>`).join('')}</select></label>`).join('')}
-          <label class="field inline"><input type="checkbox" id="lWeb" ${st.web ? 'checked' : ''}> Allow web search (data leaves the machine)</label>
-          <span class="hint">read: enforced for all three. work: enforced for Claude (no shell) and agy; NOT enforced for Codex. full: never enforced.</span>
-          <label class="field inline"><input type="checkbox" id="lAck"> I accept that Codex work and any full mode have no enforced write boundary for this session</label></div>
-      </div></div>`;
-    renderAtts('newAtts', S.newAtts);
-    let t = null;
-    const prev = () => { clearTimeout(t); t = setTimeout(previewRoute, 450); };
-    ['req', 'mode', 'coord', 'constraints', 'acceptance'].forEach((id) => $(id).addEventListener('input', prev));
-    $('req').addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) startSession(); });
-  } else {
-    c.innerHTML = `<div class="row" style="margin-bottom:6px">
-      <label class="lbl" for="ivTarget">To</label><select id="ivTarget"><option value="coordinator">@Coordinator</option><option value="claude">@Claude</option><option value="codex">@Codex</option><option value="agy">@agy</option><option value="all">@Everyone</option></select>
-      <label class="lbl" for="ivKind">Type</label><select id="ivKind"><option value="message">Message</option><option value="correction">Correction</option><option value="source">Source or fact</option><option value="constraint">Change of direction</option><option value="question">Question</option></select>
-      <span id="replyChip"></span><span class="spacer"></span>
-      <button class="btn" type="button" data-act="attach-iv">Attach</button><button class="btn" type="button" data-act="edit-brief">Edit criteria</button><button class="btn primary" type="button" data-act="send">Send</button></div>
-    <label class="sr" for="iv">Message</label><textarea id="iv" placeholder="Add information, correct an agent, or change direction. Start with @codex, @claude or @agy to address one agent."></textarea>
-    <div class="atts" id="ivAtts"></div><div class="hint" id="ivHint"></div>`;
-    renderAtts('ivAtts', S.ivAtts);
-    $('iv').addEventListener('input', (e) => { const m = e.target.value.match(/^@(claude|codex|agy|coordinator|everyone)\b/i); if (m) $('ivTarget').value = m[1].toLowerCase() === 'everyone' ? 'all' : m[1].toLowerCase(); });
-    $('iv').addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) sendMessage(); });
-    renderComposerState();
+  const s = S.sess;
+  const atts = S.sid ? S.msgAtts : S.newAtts;
+  const attHtml = atts.length ? `<div class="atts">${atts.map((a, i) => `<span class="att">${esc(a.name)}<button type="button" data-unatt="${i}" aria-label="Remove ${esc(a.name)}">×</button></span>`).join('')}</div>` : '';
+  if (!s) {
+    c.innerHTML = `<div class="box"><label class="sr" for="box">Your request</label><textarea id="box" rows="2" dir="${dirOf(S.draft) === 'rtl' ? 'rtl' : 'auto'}" placeholder="Ask Claude, Codex and agy anything. Enter to send, Shift+Enter for a new line.">${esc(S.draft)}</textarea>
+      <button class="btn" data-act="attach" type="button" title="Attach files">Attach</button><button class="btn primary" data-act="start" type="button">Start</button></div>${attHtml}
+      <div class="hint"><span class="route" id="routeLine">${esc(S.routeText || 'Auto picks the agents and the way they work together.')}</span><button class="linkish" data-act="opts" type="button" aria-expanded="${S.opts}">${S.opts ? 'Hide options' : 'Options'}</button></div>
+      ${S.opts ? optionsHtml() : ''}`;
+    return;
   }
+  const parts = participants();
+  const chips = [['all', 'Everyone'], ...parts.map((a) => [a, LABEL[a]])].map(([k, l]) => `<button class="tchip${S.target === k ? ' on' : ''}" data-target="${k}" type="button" aria-pressed="${S.target === k}">${esc(l)}</button>`).join('');
+  const busy = s.live && s.live.busy;
+  const hint = busy ? 'Reaches the agents before their next call. Replies already being written will not see it.'
+    : S.target === 'all' ? `Sends a follow-up. ${LABEL[s.coordinator]} answers and updates the final answer.` : `${LABEL[S.target]} answers in its own continuing conversation.`;
+  c.innerHTML = `<div class="targets"><span class="lbl">To</span>${chips}</div>
+    <div class="box"><label class="sr" for="box">Message</label><textarea id="box" rows="1" dir="${dirOf(S.draft) === 'rtl' ? 'rtl' : 'auto'}" placeholder="${busy ? 'Add a correction or an instruction…' : 'Ask a follow-up or correct something…'}">${esc(S.draft)}</textarea>
+    <button class="btn" data-act="attach" type="button">Attach</button><button class="btn primary" data-act="send" type="button">Send</button></div>${attHtml}
+    <div class="hint">${esc(hint)}</div>`;
 }
-function renderComposerState() {
-  if (!S.sid || !$('ivHint')) return;
-  const s = S.sess || {};
-  const busy = s.live?.busy;
-  $('ivHint').textContent = busy ? 'Delivered at the next dispatch boundary: calls already running cannot receive new input (no runtime supports mid-generation updates).'
-    : 'The session is idle: your message starts a follow-up call to the addressed agent' + (s.mode === 'direct' ? '' : ' (the coordinator if none is chosen)') + '.';
-  $('replyChip').innerHTML = S.replyTo ? `<span class="replyto">re message #${S.replyTo}<button type="button" data-act="clear-reply" aria-label="Clear reply">x</button></span>` : '';
+function defaultOpts() { return { mode: 'auto', coordinator: 'auto', rounds: '', modes: { claude: 'read', codex: 'read', agy: 'read' }, web: false, sensitive: false, sensAuth: '', nativeAuth: '', ack: false, acceptance: '' }; }
+function optionsHtml() {
+  const o = S.newOpts || (S.newOpts = defaultOpts());
+  const unenforced = Object.entries(o.modes).filter(([a, m]) => m === 'full' || (a === 'codex' && m === 'work'));
+  const sel = (id, val, opts) => `<select id="${id}">${opts.map(([v, l]) => `<option value="${v}"${v === val ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
+  return `<div class="options" id="optsPanel">
+    <label>How they work together${sel('optMode', o.mode, [['auto', 'Auto (recommended)'], ['direct', 'One agent answers'], ['discussion', 'Discussion'], ['review', 'Independent review'], ['team', 'Split into workstreams']])}</label>
+    <label>Who writes the final answer${sel('optCoord', o.coordinator, [['auto', 'Auto'], ['claude', 'Claude'], ['codex', 'Codex'], ['agy', 'agy']])}</label>
+    <label>Rounds limit<input id="optRounds" type="number" min="1" max="6" placeholder="from your request, else 2" value="${esc(o.rounds)}"></label>
+    <label class="full">What a good answer must include (optional)<input id="optAcc" type="text" dir="auto" value="${esc(o.acceptance)}" placeholder="The agent that checks the final answer uses this"></label>
+    ${AGENTS.map((a) => `<label>${LABEL[a]} may${sel('optMode_' + a, o.modes[a], [['read', 'read only (enforced)'], ['work', 'create files in its own folder'], ['full', 'full access (not enforced)']])}</label>`).join('')}
+    <label class="row"><input id="optWeb" type="checkbox"${o.web ? ' checked' : ''}> Allow web search</label>
+    ${unenforced.length ? `<label class="row full warnline"><input id="optAck" type="checkbox"${o.ack ? ' checked' : ''}> I understand ${esc(unenforced.map(([a, m]) => LABEL[a] + ' ' + m).join(', '))} has no enforced write boundary for this conversation.</label>` : ''}
+    <label class="row full"><input id="optSens" type="checkbox"${o.sensitive ? ' checked' : ''}> This conversation contains sensitive information</label>
+    ${o.sensitive ? `<label class="full">Authorization to send it to the agents (who, what, why)<input id="optSensAuth" type="text" value="${esc(o.sensAuth)}" placeholder="Required if the request contains salaries, rosters, credentials or similar"></label>
+      <label class="full">Keep it in each agent's own history? Leave empty for no (agy cannot take part then). To allow it, write your authorization:<input id="optNativeAuth" type="text" value="${esc(o.nativeAuth)}" placeholder="e.g. I authorise durable storage in Claude Code and Codex history"></label>
+      <div class="full sub">Agent Studio keeps sensitive conversations in memory only; they are gone when the app closes.</div>` : ''}
+  </div>`;
 }
-function renderAtts(id, list) {
-  const el = $(id); if (!el) return;
-  el.innerHTML = list.map((a, i) => `<span class="att">${esc(a.name)} <span class="hint">${(a.bytes / 1024).toFixed(1)} KB</span><button type="button" data-rmatt="${id}:${i}" aria-label="Remove">x</button></span>`).join('');
+function readOpts() {
+  const o = S.newOpts; if (!o || !$('optsPanel')) return;
+  o.mode = $('optMode').value; o.coordinator = $('optCoord').value; o.rounds = $('optRounds').value; o.acceptance = $('optAcc').value;
+  AGENTS.forEach((a) => (o.modes[a] = $('optMode_' + a).value));
+  o.web = $('optWeb').checked; o.sensitive = $('optSens').checked;
+  if ($('optAck')) o.ack = $('optAck').checked;
+  if ($('optSensAuth')) o.sensAuth = $('optSensAuth').value;
+  if ($('optNativeAuth')) o.nativeAuth = $('optNativeAuth').value;
 }
-async function previewRoute() {
-  const req = $('req')?.value.trim();
-  if (!req) { $('preview').textContent = ''; return; }
+let pT = null;
+function previewRoute() {
+  clearTimeout(pT);
+  pT = setTimeout(async () => {
+    const text = ($('box') && $('box').value) || '';
+    const line = () => $('routeLine');
+    if (!text.trim()) { S.routeText = ''; if (line()) line().textContent = 'Auto picks the agents and the way they work together.'; return; }
+    const o = S.newOpts || defaultOpts();
+    try {
+      const r = await post('/api/route-preview', { request: text, mode: o.mode, coordinator: o.coordinator, attachments: S.newAtts });
+      const how = { direct: 'one agent answers', handoff: 'one agent does it, another checks', review: 'independent review', discussion: 'discussion', team: 'split into workstreams' }[r.pattern] || r.pattern;
+      S.routeText = `${o.mode === 'auto' ? 'Auto: ' : ''}${how} · ${r.participants.map((a) => LABEL[a]).join(', ')}${r.rounds ? ` · ${r.rounds} rounds` : ''} · about ${r.planned_calls} agent call${r.planned_calls > 1 ? 's' : ''}`;
+      if (line()) line().textContent = S.routeText;
+    } catch (_) {}
+  }, 450);
+}
+
+// ---------------------------------------------------------------- render: drawer
+const TABS = [['summary', 'Summary & files'], ['history', 'Agent history'], ['diag', 'Usage & diagnostics']];
+function setDrawer(open, tab) {
+  S.drawer = open; if (tab) S.tab = tab;
+  $('drawer').hidden = !open;
+  $('app').classList.toggle('with-drawer', open);
+  if (open) { closeRail(); renderDrawer(); if (S.tab === 'history') loadNative(); }
+  renderHeader();
+}
+async function loadNative() {
+  if (!S.sid) return;
+  try { S.native = await api(`/api/sessions/${S.sid}/native`); } catch (_) { S.native = null; }
+  if (S.drawer && S.tab === 'history') renderDrawer();
+}
+function renderDrawer() {
+  if (!S.drawer) return;
+  $('tabs').innerHTML = TABS.map(([k, l]) => `<button class="tab${S.tab === k ? ' on' : ''}" role="tab" aria-selected="${S.tab === k}" data-tab="${k}" type="button">${l}</button>`).join('');
+  const s = S.sess, b = $('drawerBody');
+  if (!s) { b.innerHTML = '<p class="sub">Start or open a conversation to see its details.</p>'; return; }
+  b.innerHTML = S.tab === 'summary' ? summaryTab(s) : S.tab === 'history' ? historyTab() : diagTab(s);
+  if (S.tab === 'history' && S.focusAgent) { const el = $('hist-' + S.focusAgent); if (el) el.scrollIntoView({ block: 'start' }); }
+}
+function summaryTab(s) {
+  const r = s.routing || {}, o = s.outcome || {};
+  const arts = s.artifacts || [];
+  return `<h3>Your request</h3>${plain((s.original_brief && s.original_brief.request) || '(not kept: ephemeral conversation)')}
+    ${s.brief && s.brief.acceptance ? `<h3>What a good answer must include</h3>${plain(s.brief.acceptance)}` : ''}
+    <h3>How it ran</h3><ul>${(r.reasons || []).map((x) => `<li>${esc(x)}</li>`).join('')}</ul>
+    <h3>Files</h3>${arts.length ? `<div class="files">${arts.map(fileChip).join('')}</div><button class="btn small" data-openfolder="${esc(arts[0].id)}" type="button">Open the files folder</button>` : '<p class="sub">No files.</p>'}
+    <h3>Transcript</h3><p><a href="${withToken(`/api/sessions/${s.id}/export?format=md`)}" download>Download the transcript (Markdown)</a></p>
+    ${(o.objections_raised || []).length ? `<h3>Objections raised during the discussion</h3><ul>${o.objections_raised.map((x) => `<li dir="auto">${esc(x)}</li>`).join('')}</ul><p class="sub">Which were accepted is stated in the final answer.</p>` : ''}
+    <h3>Where this conversation is kept</h3><p>${s.retention === 'persist' ? 'Saved in Agent Studio on this computer.' : 'Ephemeral: kept in memory only, gone when the app closes.'} Each agent's own copy: see Agent history.</p>
+    <p><button class="btn small stop" data-act="delete" type="button">Delete this conversation from Agent Studio</button></p>`;
+}
+const CMD_LABEL = { open: 'Continue it in a terminal', copy: 'Open a copy (the original stays unchanged)', desktop: 'Open it in the Claude Desktop app (documented in claude --help; not tested on this computer)',
+  list: 'See it in the list of conversations' };
+function historyTab() {
+  const n = S.native;
+  if (!n) return '<p class="sub">Loading…</p>';
+  const legend = `<div class="legend"><div><b>Saved in Agent Studio</b>: this conversation as you see it here. ${S.sess.retention === 'persist' ? 'On.' : 'Off (ephemeral).'}</div>
+    <div><b>Saved in the agent's own history</b>: each agent's real conversation, in its own app. ${esc(cap(n.native_history))}.</div>
+    <div><b>Transcript export</b>: a Markdown copy, in Summary & files.</div><div class="sub" style="margin-top:4px">${esc(n.retention_note)}</div></div>`;
+  const order = S.focusAgent ? [S.focusAgent, ...AGENTS.filter((a) => a !== S.focusAgent)] : AGENTS;
+  const cards = order.filter((a) => n.agents[a]).map((a) => {
+    const th = n.agents[a];
+    return `<section class="hist" id="hist-${a}"><div class="hist-h">${av(a)}<b>${LABEL[a]}</b><span class="sub">${th.length} conversation${th.length > 1 ? 's' : ''}</span></div>
+      ${th.map((t) => `<div class="thread"><div><span class="badge ${t.saved_natively ? 'ok' : 'warn'}">${t.saved_natively ? 'Saved in ' + LABEL[a] + "'s history" : 'Not found'}</span> <span class="sub">${esc(t.kind)} · ${t.calls} call${t.calls > 1 ? 's' : ''} · last used ${esc(when(t.last_used))}</span></div>
+        <div class="sub" style="margin-top:4px">${esc(t.where)}</div>
+        <div class="mono" style="margin:4px 0">${esc(t.native_id)}</div>
+        ${Object.entries(t.commands).map(([k, c]) => `<div class="sub">${esc(CMD_LABEL[k] || k)}</div><div class="cmd"><code>${esc(c)}</code><button class="btn small" data-copy="${esc(c)}" type="button">Copy</button></div>`).join('')}
+        <div style="display:flex;gap:6px;flex-wrap:wrap;margin:6px 0"><button class="btn small primary" data-open-native="${a}|${esc(t.native_id)}|open" type="button"${t.saved_natively ? '' : ' disabled'}>Open in ${LABEL[a]}</button>
+        ${a === 'claude' ? `<button class="btn small" data-open-native="${a}|${esc(t.native_id)}|copy" type="button"${t.saved_natively ? '' : ' disabled'} title="Opens a copy, so Agent Studio's conversation stays unchanged">Open a copy</button>` : ''}</div>
+        <div class="sub">${esc(t.continuation)}. Opening it gives you ${LABEL[a]}'s normal interactive permissions, not Agent Studio's read-only mode.</div></div>`).join('')}</section>`;
+  }).join('');
+  return legend + (cards || `<p class="sub">No agent conversations are recorded for this conversation${String(n.native_history).startsWith('off') ? ' (agent history is off for this sensitive conversation)' : ''}.</p>`);
+}
+function diagTab(s) {
+  const tasks = s.tasks || [];
+  const usage = (s.outcome || {}).usage || {};
+  const rows = AGENTS.filter((a) => tasks.some((t) => t.agent === a)).map((a) => {
+    const ts = tasks.filter((t) => t.agent === a);
+    const time = ts.reduce((n, t) => n + (t.ended && t.started ? t.ended - t.started : 0), 0);
+    const u = usage[a] || {};
+    return `<tr><td>${LABEL[a]}</td><td>${ts.length}</td><td>${dur(time)}</td><td>${u.tokens ? u.tokens.toLocaleString() : '–'}</td><td>${u.cost_reported ? '$' + Number(u.cost_usd).toFixed(2) : 'not reported'}</td></tr>`;
+  }).join('');
+  const reports = S.events.filter((e) => e.type === 'agent.message' && e.body && e.body.peer_result && Object.keys(e.body.peer_result).length);
+  return `<h3>Usage and timing</h3><table class="plain"><tr><th>Agent</th><th>Calls</th><th>Time</th><th>Tokens</th><th>Cost</th></tr>${rows}</table>
+    <p class="sub">As each agent reported it. Codex and agy report tokens but no cost.</p>
+    <h3>Calls</h3><table class="plain"><tr><th>Agent</th><th>Step</th><th>Status</th><th>Time</th></tr>${tasks.map((t) => `<tr><td>${LABEL[t.agent]}</td><td>${esc(t.step_key)}<div class="mono sub">${esc(t.id)}</div></td><td>${esc(TASK_WORD[t.status] || t.status)}<div class="sub">${esc(t.enforcement || '')}</div></td><td>${t.started && t.ended ? dur(t.ended - t.started) : ''}</td></tr>`).join('')}</table>
+    <h3>Raw record</h3><p><a href="${withToken(`/api/sessions/${s.id}/export?format=json`)}" download>Download every event (JSON)</a> <span class="sub">${S.events.length} events</span></p>
+    <h3>Pause</h3><p><button class="btn small" data-act="${s.status === 'paused' ? 'resume' : 'pause'}" type="button"${(s.live && s.live.busy) || s.status === 'paused' ? '' : ' disabled'}>${s.status === 'paused' ? 'Resume' : 'Pause new calls'}</button> <span class="sub">Holds new agent calls; calls already running finish.</span></p>
+    <h3>Agents' own reports</h3>${reports.map((e) => `<details class="more"><summary>${LABEL[e.sender]} · ${esc(phase((taskOf(e.task_id) || {}).step_key) || 'reply')}</summary><pre class="mono" style="white-space:pre-wrap">${esc(JSON.stringify(e.body.peer_result, null, 1))}</pre></details>`).join('') || '<p class="sub">None.</p>'}`;
+}
+
+// ---------------------------------------------------------------- actions
+async function startSession() {
+  const text = $('box').value.trim();
+  if (!text) { $('box').focus(); return; }
+  readOpts();
+  const o = S.newOpts || defaultOpts();
+  const settings = { modes: o.modes, web: !!o.web };
+  if (o.rounds) settings.max_rounds = Number(o.rounds);
+  const body = { request: text, mode: o.mode, coordinator: o.coordinator, attachments: S.newAtts, settings, acceptance: o.acceptance || '',
+    sensitive: !!o.sensitive, sensitive_authorization: o.sensitive ? o.sensAuth : '', native_history_authorization: o.sensitive ? o.nativeAuth : '', unenforced_ack: !!o.ack };
+  const btn = document.querySelector('[data-act=start]'); if (btn) btn.disabled = true;
   try {
-    const r = await api('/api/route-preview', { method: 'POST', body: { request: req, mode: $('mode').value, coordinator: $('coord').value, constraints: $('constraints').value, acceptance: $('acceptance').value, attachments: S.newAtts } });
-    $('preview').innerHTML = `Plan: <b>${esc(r.pattern)}</b>, coordinator <b>${esc(AG[r.coordinator].label)}</b>, agents <b>${r.participants.map((a) => AG[a].label).join(', ')}</b>, about ${r.planned_calls} call(s). ${esc(r.reasons[0] || '')}`;
-  } catch (e) { $('preview').textContent = ''; }
+    const r = await post('/api/sessions', body);
+    S.draft = ''; S.newAtts = []; S.routeText = ''; S.opts = false;
+    await loadSessions();
+    openSession(r.id);
+  } catch (e) { toast(e.message, true); if (btn) btn.disabled = false; }
 }
-function pickFiles(cb) {
+async function sendMessage() {
+  const text = $('box').value.trim();
+  if (!text && !S.msgAtts.length) return;
+  try {
+    await post(`/api/sessions/${S.sid}/messages`, { text, target: S.target, kind: /[?؟]\s*$/.test(text) ? 'question' : 'message', attachments: S.msgAtts });
+    S.draft = ''; S.msgAtts = []; S.nearBottom = true;
+    renderComposer(); scheduleRefresh();
+    setTimeout(scrollBottom, 60);
+  } catch (e) { toast(e.message, true); }
+}
+function pickFiles() {
   const inp = document.createElement('input'); inp.type = 'file'; inp.multiple = true;
   inp.onchange = async () => {
     for (const f of inp.files) {
       const fd = new FormData(); fd.append('file', f);
-      try { cb(await api('/api/uploads', { method: 'POST', body: fd })); } catch (e) { toast(e.message, true); }
+      try { const r = await api('/api/uploads', { method: 'POST', body: fd }); (S.sid ? S.msgAtts : S.newAtts).push(r); } catch (e) { toast(e.message, true); }
     }
+    renderComposer(); if (!S.sid) previewRoute();
   };
   inp.click();
 }
-async function startSession() {
-  const req = $('req').value.trim();
-  if (!req) { toast('Describe the task first.', true); return; }
-  const modes = {}; document.querySelectorAll('[data-perm]').forEach((s) => (modes[s.dataset.perm] = s.value));
-  const body = { request: req, mode: $('mode').value, coordinator: $('coord').value, constraints: $('constraints').value, acceptance: $('acceptance').value,
-    attachments: S.newAtts, sensitive: $('sensitive').checked, sensitive_authorization: $('sensAuth').value, external_authorization: $('extAuth').value,
-    retention: $('retention').value || null, persistence_approved: $('retention').value === 'persist', unenforced_ack: $('lAck').checked,
-    settings: { max_rounds: +$('lRounds').value, max_parallel: +$('lPar').value, timeout_s: +$('lTimeout').value, claude_budget_usd: $('lBudget').value || null, confirm_calls: +$('lConfirm').value, web: $('lWeb').checked, modes } };
-  try {
-    const r = await api('/api/sessions', { method: 'POST', body });
-    S.newAtts = [];
-    await loadSessions(); await openSession(r.id); renderComposer();
-  } catch (e) { toast(e.message, true); }
-}
-async function sendMessage() {
-  const text = $('iv').value.trim();
-  if (!text && !S.ivAtts.length) return;
-  try {
-    await api(`/api/sessions/${S.sid}/messages`, { method: 'POST', body: { target: $('ivTarget').value, kind: $('ivKind').value, text: text.replace(/^@\w+\s*/, ''), reply_to: S.replyTo, attachments: S.ivAtts } });
-    $('iv').value = ''; S.ivAtts = []; S.replyTo = null; renderAtts('ivAtts', []); renderComposerState();
-  } catch (e) { toast(e.message, true); }
-}
-
-// ------------------------------------------------------------------ inspector
-const TABS = [['brief', 'Brief'], ['tasks', 'Tasks'], ['files', 'Sources & files'], ['checks', 'Checks'], ['usage', 'Usage']];
-function renderInspector() {
-  $('insTabs').innerHTML = TABS.map(([k, l]) => `<button type="button" role="tab" class="${S.insTab === k ? 'on' : ''}" data-tab="${k}">${l}</button>`).join('') + '<button type="button" class="ins-close" data-act="toggle-ins" aria-label="Close inspector">Close</button>';
-  const s = S.sess, b = $('insBody');
-  if (!s) { b.innerHTML = inspectorIdle(); return; }
-  const ob = s.original_brief, cb = s.brief;
-  if (S.insTab === 'brief') {
-    b.innerHTML = `<h4>Original request</h4>${ob ? `<div class="pre">${esc(ob.request)}</div>` : '<div class="note">Content not retained.</div>'}
-      <h4>Acceptance criteria ${cb && cb.version > 1 ? `(current v${cb.version})` : ''}</h4><div class="pre">${esc(cb?.acceptance || '(none: the verifier checks correctness against the request and sources)')}</div>
-      <h4>Constraints</h4><div class="pre">${esc(cb?.constraints || '(none)')}</div>
-      ${cb && ob && cb.version > 1 ? `<div class="note">Brief versions: ${s.brief_versions.join(', ')}. Original criteria: ${esc(ob.acceptance || 'none')}</div>` : ''}
-      <h4>Update criteria</h4><label class="field">Constraints<textarea id="ebC">${esc(cb?.constraints || '')}</textarea></label><label class="field" style="margin-top:6px">Acceptance criteria<textarea id="ebA">${esc(cb?.acceptance || '')}</textarea></label>
-      <div style="margin-top:8px"><button class="btn primary" type="button" data-act="save-brief">Update brief</button></div>
-      <h4>Permissions for this session</h4><table class="kvt">${AGENTS.map((a) => `<tr><td>${AG[a].label}</td><td>${esc(s.settings.modes?.[a] || 'read')}${(s.settings.allow_mcp?.[a] || []).length ? ' + tools: ' + esc(s.settings.allow_mcp[a].join(', ')) : ''}</td></tr>`).join('')}
-      <tr><td>Web egress</td><td>${s.settings.web ? 'allowed' : 'off'}</td></tr><tr><td>Sensitive transfer authorized</td><td>${s.settings.sensitive_authorized ? 'yes (scope: this session)' : 'no'}</td></tr>
-      <tr><td>External actions authorized</td><td>${s.settings.external_authorized ? 'yes (action only; tools stay locked)' : 'no'}</td></tr><tr><td>Retention</td><td>${esc(s.retention)}${s.content_available ? '' : ' (content lost)'}</td></tr>
-      <tr><td>Limits</td><td>${s.settings.max_rounds} rounds · ${s.settings.max_parallel} parallel · ${s.settings.timeout_s}s per call · confirm above ${s.settings.confirm_calls} calls</td></tr></table>
-      <h4>Session</h4><table class="kvt"><tr><td>Session id</td><td><code>${esc(s.id)}</code></td></tr><tr><td>Created</td><td>${fmtDate(s.created)}</td></tr></table>
-      <div style="margin-top:10px;display:flex;gap:6px;flex-wrap:wrap"><button class="btn" type="button" data-act="export-json">Export JSON</button><button class="btn danger" type="button" data-act="delete-session">Delete session</button></div>`;
-  } else if (S.insTab === 'tasks') {
-    const ts = s.tasks || [];
-    const plan = S.events.find((e) => e.type === 'plan.accepted');
-    b.innerHTML = (plan ? `<h4>Workstreams (from the coordinator's plan)</h4>${plan.meta.workstreams.map((w) => `<div class="trow"><div class="a"><b>${esc(w.id)} · ${esc(AG[w.owner]?.label)}</b></div><div>${esc(w.objective)}</div>${w.acceptance ? `<div class="hint">acceptance: ${esc(w.acceptance)}</div>` : ''}</div>`).join('')}` : '')
-      + `<h4>Agent calls (${ts.length})</h4>` + (ts.map((t) => `<div class="trow" data-goto="${esc(t.id)}"><div class="a"><b>${esc(AG[t.agent].label)} · ${esc(t.role)}</b>${pill(t.status)}</div>
-        <div class="id">${esc(t.id)}</div><div class="hint">round ${t.round} · permission ${esc(t.perm_mode)} · brief v${t.brief_version}${t.started && t.ended ? ' · ' + dur(t.ended - t.started) : ''}</div>
-        ${t.enforcement ? `<div class="hint">enforcement: ${esc(t.enforcement)}</div>` : ''}${t.outcome?.error ? `<div class="hint" style="color:var(--err)">${esc(t.outcome.error)}</div>` : ''}</div>`).join('') || '<div class="empty">No calls yet.</div>')
-      + (s.live?.queued_messages?.length ? `<h4>Queued messages</h4>${s.live.queued_messages.map((q) => `<div class="hint">#${q.seq} to ${esc(q.target)} (${esc(q.kind)})</div>`).join('')}` : '');
-  } else if (S.insTab === 'files') {
-    const atts = cb?.attachments || [];
-    b.innerHTML = `<h4>Sources</h4>${atts.length ? atts.map((a) => `<div class="art"><div class="nm">${esc(a.name)}</div><div class="hint">${esc(a.path)}</div></div>`).join('') : '<div class="empty">No source files.</div>'}
-      <div class="hint">Agents receive copies or read-only access; ask_peer checks that originals are unchanged.</div>
-      <h4>Files and deliverables</h4>${(s.artifacts || []).map(artRow).join('') || '<div class="empty">No files yet.</div>'}
-      <div class="note">Deliverables are kept under data/deliverables and are not removed when agent workspaces expire.</div>`;
-  } else if (S.insTab === 'checks') {
-    const o = s.outcome || {}, v = o.verification;
-    b.innerHTML = `<h4>Verification</h4>${v ? `<table class="kvt"><tr><td>Verifier</td><td>${esc(AG[v.by]?.label)} (task ${esc(v.task)})</td></tr><tr><td>Verdict</td><td>${esc(v.verdict)}</td></tr><tr><td>Call status</td><td>${esc(v.status)}</td></tr></table>
-      ${(v.criteria || []).map((c) => `<div class="crit"><span>${c.met ? '✓' : '✗'}</span><span>${esc(c.criterion)}<div class="hint">${esc(c.evidence || '')}</div></span></div>`).join('')}` : `<div class="note">${s.mode === 'direct' ? 'Direct mode: no other agent was called, so the result is not independently verified.' : 'No verification yet.'}</div>`}
-      <h4>System checks (observed)</h4><table class="kvt"><tr><td>Input integrity</td><td>${o.system_checks ? (o.system_checks.tripwire_violations?.length ? 'VIOLATION: ' + esc(o.system_checks.tripwire_violations.join(', ')) : 'originals unchanged in every call') : 'pending'}</td></tr>
-      <tr><td>Calls</td><td>${o.system_checks ? Object.values(o.system_checks.task_statuses).reduce((m, x) => (m[x] = (m[x] || 0) + 1, m), {}) && Object.entries(Object.values(o.system_checks.task_statuses).reduce((m, x) => (m[x] = (m[x] || 0) + 1, m), {})).map(([k, n]) => `${n} ${k}`).join(', ') : 'pending'}</td></tr></table>
-      <h4>Unresolved issues</h4>${o.unresolved?.length ? `<ul class="issues">${o.unresolved.map((u) => `<li>${esc(u)}</li>`).join('')}</ul>` : '<div class="empty">None recorded.</div>'}
-      <div class="note">'Verified' requires a different agent's PASS against the acceptance criteria plus clean system checks. A process that exits normally is only 'completed (self-reported)'.</div>`;
-  } else {
-    const ts = s.tasks || [];
-    b.innerHTML = `<h4>Measured usage (as reported by each runtime)</h4><table class="kvt">${AGENTS.map((a) => { const u = agentUsage(ts.filter((t) => t.agent === a)); const n = ts.filter((t) => t.agent === a).length; return `<tr><td>${AG[a].label} (${n} call${n === 1 ? '' : 's'})</td><td>${a === 'claude' ? (u.costRep ? `$${u.cost.toFixed(4)} reported cost` : 'cost not reported') : 'cost not reported by this runtime'}<br>${u.tokRep ? `${u.tok.toLocaleString()} tokens reported` : 'tokens not reported'}</td></tr>`; }).join('')}</table>
-      <div class="note">Claude Code reports a cost (total_cost_usd) and tokens including cache reads and writes. Codex reports input, cached input and output tokens, no cost. agy reports input, output and thinking tokens, no cost. Token totals are therefore not comparable across agents, and nothing here is an estimate.</div>
-      <h4>Calls</h4><table class="kvt"><tr><td>Planned (routing)</td><td>${esc(s.routing?.planned_calls ?? '')}</td></tr><tr><td>Made</td><td>${ts.length}</td></tr><tr><td>Hard ceiling</td><td>${esc(s.settings.max_calls_hard ?? 40)}</td></tr></table>`;
-  }
-}
-function inspectorIdle() {
-  const h = S.health;
-  if (!h) return '<div class="empty">Loading agent status...</div>';
-  return `<h4>Connected environments</h4>` + AGENTS.map((a) => { const x = h.agents[a]; return `<div class="art"><div class="nm">${AG[a].label} <span class="hint">${esc(x.version)}</span></div><table class="kvt">${Object.entries(x.environments).map(([k, v]) => `<tr><td>${esc(k)}</td><td>${esc(v)}</td></tr>`).join('')}<tr><td>model</td><td>${esc(x.model || 'reported per call')} <span class="hint">(${esc(x.model_source)})</span></td></tr><tr><td>live events</td><td>${esc(x.streaming)}</td></tr><tr><td>continuity</td><td>${esc(x.continuity)}</td></tr><tr><td>authentication</td><td>${esc(x.auth)}</td></tr></table></div>`; }).join('')
-    + `<div class="note">Hand-off layer: ${esc(h.agents._meta.ask_peer)} ${h.agents._meta.ask_peer_found ? '' : '(NOT FOUND)'}. Service bound to ${esc(h.bind)} (loopback only). Adapter: ${esc(h.adapter)}.</div>`;
-}
-
-// ------------------------------------------------------------------ modals
-function modal(title, bodyHtml, foot = '') { $('modalTitle').textContent = title; $('modalBody').innerHTML = bodyHtml; $('modalFoot').innerHTML = foot; $('modalBg').classList.add('open'); }
+async function control(action) { try { await post(`/api/sessions/${S.sid}/control`, { action }); scheduleRefresh(); } catch (e) { toast(e.message, true); } }
+function modal(title, body, foot = '') { $('modalTitle').textContent = title; $('modalBody').innerHTML = body; $('modalFoot').innerHTML = foot; $('modalBg').classList.add('open'); }
 function closeModal() { $('modalBg').classList.remove('open'); }
+async function previewFile(id) {
+  try {
+    const r = await api(`/api/artifacts/${id}/preview`);
+    const name = (((S.sess && S.sess.artifacts) || []).find((a) => a.id === id) || {}).name || '';
+    modal(name || 'Preview', r.kind === 'text' ? (/\.md$/i.test(name) ? rich(r.text) : plain(r.text)) : `<p class="sub">${esc(r.note)}</p>`,
+      `<a class="btn" href="${withToken(`/api/artifacts/${id}/download`)}" download>Download</a>`);
+  } catch (e) { toast(e.message, true); }
+}
 async function openSettings() {
-  const st = S.settings = await api('/api/settings');
-  modal('Settings', `<div class="grid2">
-    <label class="field">Default max rounds<input id="sR" type="number" min="1" max="8" value="${st.max_rounds}"></label>
-    <label class="field">Default max parallel calls<input id="sP" type="number" min="1" max="3" value="${st.max_parallel}"></label>
-    <label class="field">Default per-call timeout (s)<input id="sT" type="number" min="60" max="3600" value="${st.timeout_s}"></label>
-    <label class="field">Claude budget per call (USD)<input id="sB" type="number" step="0.1" value="${st.claude_budget_usd ?? ''}"></label>
-    <label class="field">Confirm above planned calls<input id="sC" type="number" min="1" max="80" value="${st.confirm_calls}"></label>
-    <label class="field">Hard call ceiling per session<input id="sH" type="number" min="1" max="80" value="${st.max_calls_hard}"></label>
-    <div class="field"><span>Default permission modes</span>${AGENTS.map((a) => `<label class="field inline">${AG[a].label}<select data-sperm="${a}">${['read', 'work', 'full'].map((m) => `<option ${st.modes[a] === m ? 'selected' : ''}>${m}</option>`).join('')}</select></label>`).join('')}</div>
-    <div class="field"><span>Named tools (one per line; Claude: exact tool names, Codex: configured MCP servers; agy cannot enable single tools)</span>${['claude', 'codex'].map((a) => `<label class="field">${AG[a].label}<textarea data-smcp="${a}">${esc((st.allow_mcp[a] || []).join('\n'))}</textarea></label>`).join('')}</div>
-    <label class="field inline"><input type="checkbox" id="sW" ${st.web ? 'checked' : ''}> Web search by default</label>
-    <label class="field inline"><input type="checkbox" id="sRes" ${st.resume_sessions ? 'checked' : ''}> Continue Claude and agy sessions on follow-ups (Codex stays stateless)</label>
-    <label class="field">Approved source folders (files inside may be attached by path)<textarea id="sRoots">${esc((st.approved_roots || []).join('\n'))}</textarea></label>
-    </div><h4 style="font-family:var(--serif)">History</h4><div class="note">Clearing content keeps session metadata (history then shows "metadata only"). Deleting sessions keeps deliverable files on disk.</div>
-    <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn" type="button" data-act="clear-content">Clear conversation content</button><button class="btn danger" type="button" data-act="delete-all">Delete all sessions</button></div>`,
-    '<button class="btn primary" type="button" data-act="save-settings">Save settings</button>');
+  let st = {};
+  try { st = await api('/api/settings'); } catch (_) {}
+  const a = (S.health && S.health.agents) || {};
+  modal('Settings', `<h4 style="margin:0 0 6px">Agents on this computer</h4><table class="plain"><tr><th>Agent</th><th>Version</th><th>Status</th><th></th></tr>
+    ${AGENTS.map((x) => `<tr><td>${LABEL[x]}</td><td class="mono">${esc((a[x] && a[x].version) || '')}</td><td>${a[x] && a[x].cli_found ? 'installed' : 'not found'}</td><td><button class="btn small" data-check="${x}" type="button" title="Makes one small real call">Test</button></td></tr>`).join('')}</table>
+    <p class="sub">Test makes one small real call to the agent (a few seconds; Claude reports a small cost).</p>
+    <h4 style="margin:16px 0 6px">Defaults</h4><div class="options" style="background:none;border:0;padding:0">
+    <label>Rounds limit<input id="setRounds" type="number" min="1" max="8" value="${esc(st.max_rounds ?? 3)}"></label>
+    <label>Time limit per call (seconds)<input id="setTimeout" type="number" min="60" max="3600" value="${esc(st.timeout_s ?? 600)}"></label>
+    <label>Ask me before starting more than … calls<input id="setConfirm" type="number" min="1" max="80" value="${esc(st.confirm_calls ?? 8)}"></label>
+    <label class="full">Folders whose files may be attached by path (one per line)<textarea id="setRoots" rows="3" style="border:1px solid var(--line);border-radius:6px;padding:6px">${esc((st.approved_roots || []).join('\n'))}</textarea></label></div>
+    <p class="sub">Agent Studio listens only on this computer (127.0.0.1). Data folder: <span class="mono">${esc((S.health && S.health.data) || '')}</span></p>`,
+    `<button class="btn primary" data-act="save-settings" type="button">Save</button>`);
 }
 async function saveSettings() {
-  const modes = {}, allow = { claude: [], codex: [], agy: [] };
-  document.querySelectorAll('[data-sperm]').forEach((s) => (modes[s.dataset.sperm] = s.value));
-  document.querySelectorAll('[data-smcp]').forEach((t) => (allow[t.dataset.smcp] = t.value.split('\n').map((x) => x.trim()).filter(Boolean)));
   try {
-    S.settings = await api('/api/settings', { method: 'PUT', body: { max_rounds: +$('sR').value, max_parallel: +$('sP').value, timeout_s: +$('sT').value, claude_budget_usd: $('sB').value || null, confirm_calls: +$('sC').value, max_calls_hard: +$('sH').value, modes, allow_mcp: allow, web: $('sW').checked, resume_sessions: $('sRes').checked, approved_roots: $('sRoots').value.split('\n').map((x) => x.trim()).filter(Boolean) } });
-    toast('Settings saved.'); closeModal(); if (!S.sid) renderComposer();
+    await api('/api/settings', { method: 'PUT', body: JSON.stringify({ max_rounds: Number($('setRounds').value), timeout_s: Number($('setTimeout').value), confirm_calls: Number($('setConfirm').value), approved_roots: $('setRoots').value.split('\n').map((x) => x.trim()).filter(Boolean) }) });
+    closeModal(); toast('Settings saved');
   } catch (e) { toast(e.message, true); }
 }
-async function checkAgent(a) {
-  modal(`Check ${AG[a].label}`, `<p>This runs a real minimal call to ${AG[a].label} through the hand-off layer in read mode (prompt: reply READY).${a === 'claude' ? ' Claude Code calls have a reported cost of roughly 0.3 USD each on this account.' : ''}</p><div id="chk"></div>`, `<button class="btn primary" type="button" data-act="run-check" data-agent="${a}">Run check</button>`);
+async function testAgent(a, btn) {
+  btn.disabled = true; btn.textContent = 'Testing…';
+  try { const r = await post(`/api/agents/${a}/check`); btn.textContent = r.connected ? 'Connected' : 'Failed'; if (!r.connected) toast(`${LABEL[a]}: ${r.error || r.transport}`, true); }
+  catch (e) { btn.textContent = 'Failed'; toast(e.message, true); }
 }
-async function runCheck(a) {
-  $('chk').innerHTML = '<div class="waiting"><span class="dot run"></span>Calling... (real process)</div>';
-  try {
-    const r = await api(`/api/agents/${a}/check`, { method: 'POST' });
-    $('chk').innerHTML = `<table class="kvt"><tr><td>Connected</td><td>${r.connected ? 'yes: answered READY' : 'no'}</td></tr><tr><td>Process</td><td>${esc(r.transport)} / ${esc(r.task_status)}</td></tr><tr><td>Duration</td><td>${dur(r.duration_s)}</td></tr><tr><td>Model reported</td><td>${esc(r.model_reported || 'not reported by this runtime')}</td></tr><tr><td>Usage</td><td>${esc(JSON.stringify(r.usage || {}))}</td></tr>${r.error ? `<tr><td>Error</td><td>${esc(r.error)}</td></tr>` : ''}<tr><td>Task</td><td><code>${esc(r.task_id)}</code></td></tr></table>`;
-  } catch (e) { $('chk').innerHTML = `<div class="note">${esc(e.message)}</div>`; }
-}
-async function showHandoffs() {
-  const r = await api('/api/history/handoffs');
-  modal('Hand-off log (metadata only)', `<div class="note">${esc(r.note)}. Earlier hand-offs made outside the studio appear here without message content; nothing is reconstructed.</div>` + r.records.slice(0, 80).map((x) => `<div class="trow"><div class="a"><b>${esc(x.from)} to ${esc(AG[x.peer]?.label || x.peer)}</b>${pill(x.task_status === 'done' ? 'completed' : (x.task_status || '').startsWith('blocked') ? 'blocked' : x.transport === 'ok' ? 'partial' : 'failed')}</div><div class="id">${esc(x.task_id)} · ${esc(x.ts)}</div><div class="hint">${esc(x.mode)} · ${esc(x.task_status)} · ${dur(x.duration_s)} · ${esc(x.objective_preview || '')}</div></div>`).join(''));
-}
-async function preview(aid) {
-  const r = await api(`/api/artifacts/${aid}/preview`);
-  modal('Preview', `${r.pii ? '<div class="note" style="color:var(--err)">A pattern scan found possible personal information in this file. Handle it accordingly.</div>' : ''}${r.kind === 'text' ? `<div class="pre" style="max-height:60vh;overflow:auto">${esc(r.text)}</div>` : `<div class="note">${esc(r.note)}</div>`}`);
-}
+function closeRail() { $('app').classList.remove('rail-open'); }
+function keepDraft() { if ($('box')) S.draft = $('box').value; }
 
-// ------------------------------------------------------------------ events wiring
+// ---------------------------------------------------------------- events
 document.addEventListener('click', async (ev) => {
-  const t = ev.target.closest('button, a'); if (!t) return;
+  const t = ev.target.closest('button, a');
+  if (!t) return;
   const d = t.dataset;
-  try {
-    if (d.f) { S.filter = d.f; renderFilters(); loadSessions(); }
-    else if (d.sid) { await openSession(d.sid); renderComposer(); }
-    else if (d.check) checkAgent(d.check);
-    else if (d.view) { S.view = d.view; S.nearBottom = false; renderTop(); renderTimeline(); $('content').scrollTop = 0; }
-    else if (d.fa) { S.hidden.has(d.fa) ? S.hidden.delete(d.fa) : S.hidden.add(d.fa); renderTimeline(); }
-    else if (d.round != null && t.classList.contains('rh')) { const k = String(d.round); S.collapsed.has(k) ? S.collapsed.delete(k) : S.collapsed.add(k); renderTimeline(); }
-    else if (d.reply) { S.replyTo = +d.reply; if ($('ivTarget')) $('ivTarget').value = d.agent; renderComposerState(); $('iv')?.focus(); }
-    else if (d.goto) { document.getElementById('task-' + d.goto)?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
-    else if (d.preview) preview(d.preview);
-    else if (d.openf) { await api(`/api/artifacts/${d.openf}/open-folder`, { method: 'POST' }); toast('Folder opened in Explorer.'); }
-    else if (d.rmatt) { const [id, i] = d.rmatt.split(':'); (id === 'newAtts' ? S.newAtts : S.ivAtts).splice(+i, 1); renderAtts(id, id === 'newAtts' ? S.newAtts : S.ivAtts); }
-    else if (d.tab) { S.insTab = d.tab; renderInspector(); }
-    else if (d.act) await action(d.act, t);
-  } catch (e) { toast(e.message, true); }
-});
-async function action(a, el) {
-  const sid = S.sid;
-  const ctl = (x) => api(`/api/sessions/${sid}/control`, { method: 'POST', body: { action: x } });
-  switch (a) {
+  if (d.sid) return openSession(d.sid);
+  if (d.example) { S.draft = d.example; renderComposer(); previewRoute(); $('box').focus(); return; }
+  if (d.target) { keepDraft(); S.target = d.target; renderComposer(); $('box').focus(); return; }
+  if (d.expand) { S.expanded.has(d.expand) ? S.expanded.delete(d.expand) : S.expanded.add(d.expand); renderConv(); return; }
+  if (d.unatt != null) { keepDraft(); (S.sid ? S.msgAtts : S.newAtts).splice(Number(d.unatt), 1); renderComposer(); return; }
+  if (d.tab) { S.tab = d.tab; renderDrawer(); if (d.tab === 'history') loadNative(); return; }
+  if (d.agent) { S.focusAgent = d.agent; setDrawer(true, 'history'); return; }
+  if (d.preview) return previewFile(d.preview);
+  if (d.copy) { navigator.clipboard.writeText(d.copy).then(() => toast('Copied')); return; }
+  if (d.check) return testAgent(d.check, t);
+  if (d.openfolder) { try { await post(`/api/artifacts/${d.openfolder}/open-folder`); } catch (e) { toast(e.message, true); } return; }
+  if (d.openNative) {
+    const [a, id, variant] = d.openNative.split('|');
+    try { const r = await post(`/api/sessions/${S.sid}/native/open`, { agent: a, native_id: id, variant }); toast(`Opened in a new window: ${r.command}`); }
+    catch (e) { toast(e.message, true); }
+    return;
+  }
+  switch (d.act) {
     case 'start': return startSession();
     case 'send': return sendMessage();
-    case 'attach-new': return pickFiles((f) => { S.newAtts.push(f); renderAtts('newAtts', S.newAtts); previewRoute(); });
-    case 'attach-iv': return pickFiles((f) => { S.ivAtts.push(f); renderAtts('ivAtts', S.ivAtts); $('ivKind').value = 'source'; });
-    case 'toggle-brief': return $('briefX').classList.toggle('open');
-    case 'toggle-ins': return $('app').classList.toggle('no-inspector');
-    case 'toggle-final': S.finalCollapsed = !S.finalCollapsed; return renderTimeline();
-    case 'clear-reply': S.replyTo = null; return renderComposerState();
-    case 'pause': case 'resume': case 'cancel': case 'synthesize': case 'confirm': await ctl(a); toast({ pause: 'Paused: no new dispatches.', resume: 'Resumed from checkpoint.', cancel: 'Cancellation sent: running processes are terminated.', synthesize: 'Final synthesis requested.', confirm: 'Confirmed.' }[a]); await refreshSession(); renderTop(); return;
-    case 'export-md': return void window.open(`/api/sessions/${sid}/export?format=md&token=${encodeURIComponent(TOKEN)}`);
-    case 'export-json': return void window.open(`/api/sessions/${sid}/export?format=json&token=${encodeURIComponent(TOKEN)}`);
-    case 'edit-brief': S.insTab = 'brief'; $('app').classList.remove('no-inspector'); return renderInspector();
-    case 'save-brief': { const r = await api(`/api/sessions/${sid}/brief`, { method: 'POST', body: { constraints: $('ebC').value, acceptance: $('ebA').value } }); toast(`Brief updated to v${r.version}.`); return; }
-    case 'delete-session': modal('Delete session', '<p>This removes the session metadata and conversation content. Deliverable files stay on disk unless you also remove them.</p>', '<button class="btn danger" type="button" data-act="do-delete" data-keep="1">Delete, keep files</button><button class="btn danger" type="button" data-act="do-delete" data-keep="0">Delete session and files</button>'); return;
-    case 'do-delete': await api(`/api/sessions/${sid}?keep_deliverables=${el.dataset.keep}`, { method: 'DELETE' }); closeModal(); await loadSessions(); await openSession(null); renderComposer(); renderInspector(); return;
+    case 'attach': keepDraft(); return pickFiles();
+    case 'opts': keepDraft(); if (S.opts) readOpts(); S.opts = !S.opts; renderComposer(); return;
+    case 'stop': return control('cancel');
+    case 'finish': return control('synthesize');
+    case 'pause': return control('pause');
+    case 'resume': return control('resume');
+    case 'confirm': return control('confirm');
+    case 'details': return setDrawer(!S.drawer);
+    case 'copy-final': { const f = model().final; navigator.clipboard.writeText(stripContract((f && f.body && f.body.text) || '')).then(() => toast('Final answer copied')); return; }
     case 'save-settings': return saveSettings();
-    case 'clear-content': await api('/api/history?content_only=1', { method: 'DELETE' }); toast('Conversation content cleared; metadata kept.'); closeModal(); return loadSessions();
-    case 'delete-all': await api('/api/history?content_only=0', { method: 'DELETE' }); toast('All sessions deleted; deliverable files kept.'); closeModal(); await loadSessions(); return openSession(null);
-    case 'run-check': return runCheck(el.dataset.agent);
-    default: return undefined;
+    case 'delete':
+      modal('Delete this conversation?', "<p>It is removed from Agent Studio. Files already saved stay in the files folder, and each agent's own copy stays in that agent's history.</p>",
+        '<button class="btn" data-act="close-modal" type="button">Keep it</button><button class="btn stop" data-act="delete-yes" type="button">Delete</button>');
+      return;
+    case 'delete-yes':
+      try { await api(`/api/sessions/${S.sid}`, { method: 'DELETE' }); closeModal(); newConversation(); loadSessions(); } catch (e) { toast(e.message, true); }
+      return;
+    case 'close-modal': return closeModal();
+    default:
   }
-}
-$('content').addEventListener('scroll', () => {
-  const c = $('content'); S.nearBottom = c.scrollHeight - c.scrollTop - c.clientHeight < 140;
-  if (S.nearBottom) { S.unseen = 0; $('jump').classList.remove('show'); } else $('jump').classList.add('show');
 });
-$('jump').addEventListener('click', () => { const c = $('content'); c.scrollTop = c.scrollHeight; S.nearBottom = true; S.unseen = 0; $('jump').classList.remove('show'); });
-$('btnNew').addEventListener('click', async () => { await openSession(null); renderComposer(); renderInspector(); });
-$('btnSettings').addEventListener('click', openSettings);
-$('btnHandoffs').addEventListener('click', showHandoffs);
-$('btnHealth').addEventListener('click', () => loadHealth(true).then(() => { renderStrip(); renderInspector(); }));
-$('btnHam').addEventListener('click', () => $('app').classList.toggle('side-open'));
-$('modalClose').addEventListener('click', closeModal);
-$('modalBg').addEventListener('click', (e) => { if (e.target === $('modalBg')) closeModal(); });
-let st = null;
-$('search').addEventListener('input', (e) => { clearTimeout(st); st = setTimeout(() => { S.q = e.target.value; loadSessions(); }, 250); });
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeModal(); });
+document.addEventListener('input', (ev) => {
+  const el = ev.target;
+  if (el.id === 'box') {
+    el.style.height = 'auto'; el.style.height = Math.min(el.scrollHeight, 220) + 'px';
+    el.setAttribute('dir', dirOf(el.value) === 'rtl' ? 'rtl' : 'auto');
+    if (!S.sid) previewRoute();
+  }
+  if (el.id === 'search') { S.q = el.value; clearTimeout(S._qT); S._qT = setTimeout(loadSessions, 250); }
+});
+document.addEventListener('change', (ev) => {
+  if (ev.target.closest && ev.target.closest('#optsPanel')) { readOpts(); keepDraft(); if (['optSens', 'optMode_codex', 'optMode_claude', 'optMode_agy'].includes(ev.target.id)) renderComposer(); previewRoute(); }
+});
+document.addEventListener('keydown', (ev) => {
+  if (ev.target.id === 'box' && ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) { ev.preventDefault(); S.sid ? sendMessage() : startSession(); }
+  if (ev.key === 'Escape') { if ($('modalBg').classList.contains('open')) closeModal(); else if (S.drawer) setDrawer(false); else closeRail(); }
+});
+$('btnNew').onclick = newConversation;
+$('btnSettings').onclick = openSettings;
+$('btnHam').onclick = () => { if (S.drawer) setDrawer(false); $('app').classList.toggle('rail-open'); };
+$('drawerClose').onclick = () => setDrawer(false);
+$('scrim').onclick = () => { closeRail(); if (S.drawer && window.matchMedia('(max-width: 1179px)').matches) setDrawer(false); };
+$('modalClose').onclick = closeModal;
+$('modalBg').onclick = (e) => { if (e.target === $('modalBg')) closeModal(); };
+$('jump').onclick = () => { S.nearBottom = true; scrollBottom(); };
+$('conv').addEventListener('scroll', () => {
+  const c = $('conv'); const near = c.scrollHeight - c.scrollTop - c.clientHeight < 80;
+  S.nearBottom = near; $('jump').hidden = near || !S.sid;
+});
+window.matchMedia('(max-width: 1023px)').addEventListener('change', (m) => { if (m.matches) closeRail(); });
 
-function renderAll() { renderTop(); renderStrip(); renderTimeline(); renderInspector(); }
+function renderAll() { renderRail(); renderHeader(); renderConv(); renderComposer(); renderDrawer(); }
 (async function init() {
-  if (window.innerWidth < 1240) $('app').classList.add('no-inspector');   // overlay drawer starts closed on narrow screens
-  renderFilters();
-  try { S.settings = await api('/api/settings'); } catch (e) { toast(e.message, true); }
-  await Promise.all([loadSessions(), loadHealth(false)]);
-  renderAll(); renderComposer();
-  setInterval(loadSessions, 15000);
+  renderAll();
+  await Promise.all([loadSessions(), loadHealth()]);
+  const sid = location.hash.slice(1);
+  if (sid && S.sessions.some((s) => s.id === sid)) openSession(sid, false);
+  setInterval(() => { if (!S.sid || !(S.sess && S.sess.live && S.sess.live.busy)) loadSessions(); }, 15000);
 })();

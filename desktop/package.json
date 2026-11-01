@@ -1,0 +1,82 @@
+{
+  "name": "agent-studio-desktop",
+  "productName": "Agent Studio",
+  "version": "1.0.0",
+  "description": "Windows desktop shell for Agent Studio (runs the local service on the system Python)",
+  "author": "Tarek Eltony",
+  "license": "UNLICENSED",
+  "private": true,
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "icon": "python scripts/make_icon.py",
+    "predist": "node scripts/prepare-electron-dist.js",
+    "dist": "electron-builder --win nsis --x64 --publish never"
+  },
+  "devDependencies": {
+    "electron": "45.2.1",
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "com.tarekeltony.agentstudio",
+    "productName": "Agent Studio",
+    "electronVersion": "45.2.1",
+    "electronDist": ".electron-dist",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "main.js",
+      "splash.html",
+      "error.html",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../run_studio.py",
+        "to": "service/run_studio.py"
+      },
+      {
+        "from": "../studio",
+        "to": "service/studio",
+        "filter": [
+          "**/*.py",
+          "!**/__pycache__/**"
+        ]
+      },
+      {
+        "from": "../web",
+        "to": "service/web",
+        "filter": [
+          "**/*",
+          "!**/__pycache__/**"
+        ]
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Agent Studio",
+      "runAfterFinish": false,
+      "deleteAppDataOnUninstall": false,
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico"
+    },
+    "publish": null
+  }
+}

@@ -92,7 +92,8 @@ def snapshot(force=False):
                   "auth": "not checked (run 'Check connection': a real minimal call)",
                   "streaming": {"claude": "token deltas", "codex": "items: tool calls and messages", "agy": "steps"}[a],
                   "continuity": {"claude": "--resume (read boundary kept)", "agy": "--conversation (read boundary kept)",
-                                 "codex": "stateless: 'codex exec resume' has no sandbox flag, so the studio sends an explicit context packet"}[a],
+                                 "codex": "read mode: 'codex exec resume -c sandbox_mode=\"read-only\"' (write denied, verified 01-Nov-2026); "
+                                          "work/full mode: new linked conversation plus an explicit context packet"}[a],
                   "registry": registry(a), "history": last_calls(a)}
     out["_meta"] = {"ask_peer": str(config.ASK_PEER), "ask_peer_found": config.ASK_PEER.is_file(),
                     "protocol": str(config.PEER_ROUTING), "checked_at": time.strftime("%Y-%m-%d %H:%M:%S")}

@@ -291,14 +291,14 @@ class Store:
         return self.task(r[0]) if r else None
 
     # ---------------------------------------------------------------- native agent history (ids only, never content)
-    def native_upsert(self, sid, agent, native_id, kind, label, folder, task_id, persistence, continuation, source="live"):
+    def native_upsert(self, sid, agent, native_id, kind, label, folder, task_id, persistence, continuation, source="live", at=None):
         """Record that a real call of `agent` used native session `native_id`. Ids only: no conversation content."""
         if not native_id:
             return
         with self.lock:
             r = self.meta.execute("SELECT id, task_ids FROM native_threads WHERE session_id=? AND agent=? AND native_id=?",
                                   (sid, agent, native_id)).fetchone()
-            now = time.time()
+            now = at or time.time()                 # backfill passes the call's own time, not the time of the backfill
             if r:
                 ids = json.loads(r[1] or "[]")
                 if task_id and task_id not in ids:

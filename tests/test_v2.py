@@ -1,6 +1,7 @@
 """v2 behaviour (01-Nov-2026), TEST FIXTURES only (no real agents):
 plan-driven discussion, honest open issues, native agent history, per-recipient delivery, lifecycle endpoints.
 Run: python -m pytest tests -q"""
+import json
 import time
 
 import pytest
@@ -44,6 +45,18 @@ def test_discussion_follows_the_users_plan():
     for t in r2:                                                # round 2 sees every round-1 contribution
         assert all(tok in briefs[t["id"]] for tok in tokens.values())
     assert s["status"] == "verified"
+
+
+def test_verifier_gets_process_facts_and_no_contract_blocks():
+    """Live run 01-Nov: the checker failed a word limit because it counted the protocol's peer-result blocks, and could
+    not check independence because nothing recorded how round 1 was run."""
+    sid = create(request=PLAN_REQ)
+    s = wait_any(sid)
+    ver = next(t for t in s["tasks"] if t["step_key"].startswith("verify-"))
+    brief = json.dumps(next(b for _, tid, b in calls_for(sid) if tid == ver["id"]), ensure_ascii=False)
+    assert "Process facts recorded by Agent Studio" in brief and "dispatched in parallel" in brief
+    assert "Consulting another agent was disabled during round 1" in brief
+    assert "```peer-result" not in brief
 
 
 def test_no_consults_during_the_independent_round():

@@ -6,3 +6,4 @@ build/
 dist/
 *.png
 !web/*.png
+tests/fixtures/_out/

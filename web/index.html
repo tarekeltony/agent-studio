@@ -11,43 +11,36 @@
 </head>
 <body>
 <div class="app" id="app">
-  <aside class="sidebar" aria-label="Sessions and agents">
-    <div class="brand"><h1>Agent Studio</h1><small>personal workspace</small></div>
-    <div class="side-actions"><button class="btn-new" id="btnNew" type="button">+ New session</button></div>
-    <div class="side-search"><label class="sr" for="search">Search sessions</label><input id="search" type="search" placeholder="Search sessions"></div>
-    <div class="filters" id="filters" role="group" aria-label="Status filter"></div>
-    <div class="side-scroll">
-      <div class="side-h"><span>Sessions</span><button class="linkbtn" id="btnHandoffs" type="button" style="color:#A9C3C3">handoff log</button></div>
-      <div id="sessList"></div>
-    </div>
-    <div class="agents-side">
-      <div class="side-h"><span>Agent connections</span><button class="linkbtn" id="btnHealth" type="button" style="color:#A9C3C3">refresh</button></div>
-      <div id="agentList"></div>
-    </div>
-    <div class="side-foot"><button id="btnSettings" type="button">Settings</button></div>
+  <aside class="rail" aria-label="Conversations">
+    <div class="brand"><span class="logo" aria-hidden="true"><i style="background:#B0643A"></i><i style="background:#F0E9E0"></i><i style="background:#7FC6E3"></i></span><b>Agent Studio</b></div>
+    <button class="new" id="btnNew" type="button"><span aria-hidden="true">+</span> New conversation</button>
+    <div class="search"><label class="sr" for="search">Search conversations</label><input id="search" type="search" placeholder="Search conversations" autocomplete="off"></div>
+    <nav class="sess-list" id="sessList" aria-label="Earlier conversations"></nav>
+    <div class="rail-foot"><div class="conn" id="conn" aria-label="Agent connections"></div><button id="btnSettings" type="button">Settings</button></div>
   </aside>
 
   <main class="main">
-    <header class="topbar">
-      <button class="ham" id="btnHam" type="button" aria-label="Open sidebar">&#9776;</button>
-      <h2 id="title">New session</h2>
-      <div class="top-meta" id="topMeta"></div>
-      <div class="controls" id="controls"></div>
+    <header class="top">
+      <button class="icon-btn ham" id="btnHam" type="button" aria-label="Show conversations">&#9776;</button>
+      <div class="title-wrap"><h1 id="title" dir="auto">New conversation</h1><div class="status" id="status"></div></div>
+      <div class="chips" id="chips" aria-label="Agents in this conversation"></div>
+      <div id="actions" style="display:flex;gap:8px"></div>
     </header>
-    <section class="strip" id="strip" aria-label="Agents in this session"></section>
-    <section class="content" id="content" aria-live="polite">
-      <div class="content-inner" id="inner"></div>
-      <button class="jump" id="jump" type="button">Jump to latest &#8595;</button>
+    <section class="conv" id="conv" aria-live="polite">
+      <div class="conv-inner" id="inner"></div>
+      <button class="jump" id="jump" type="button" hidden>Jump to latest &#8595;</button>
     </section>
-    <section class="composer" id="composer" aria-label="Composer"></section>
+    <section class="composer" aria-label="Message composer"><div class="composer-inner" id="composer"></div></section>
   </main>
 
-  <aside class="inspector" aria-label="Inspector">
-    <div class="ins-tabs" id="insTabs" role="tablist"></div>
-    <div class="ins-body" id="insBody"></div>
+  <aside class="drawer" id="drawer" aria-label="Details" hidden>
+    <div class="drawer-h"><h2>Details</h2><button class="btn small" id="drawerClose" type="button">Close</button></div>
+    <div class="tabs" id="tabs" role="tablist"></div>
+    <div class="drawer-b" id="drawerBody"></div>
   </aside>
+  <div class="scrim" id="scrim"></div>
 </div>
-<div class="modal-bg" id="modalBg"><div class="modal" role="dialog" aria-modal="true"><div class="mh"><h3 id="modalTitle"></h3><button class="btn" id="modalClose" type="button">Close</button></div><div class="mb" id="modalBody"></div><div class="mf" id="modalFoot"></div></div></div>
+<div class="modal-bg" id="modalBg"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle"><div class="mh"><h3 id="modalTitle"></h3><button class="btn small" id="modalClose" type="button">Close</button></div><div class="mb" id="modalBody"></div><div class="mf" id="modalFoot"></div></div></div>
 <div class="toast" id="toast" role="status"></div>
 <script type="module" src="/static/app.js"></script>
 </body>
