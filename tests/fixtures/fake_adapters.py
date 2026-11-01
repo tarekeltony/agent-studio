@@ -69,8 +69,12 @@ class FakeHandle:
             f.write_text("# fixture artifact\n6 units, 6500\n", encoding="utf-8")
             pr["artifacts"] = [str(f)]
             arts = [{"path": str(f), "exists": True, "inside_workspace": True, "bytes": f.stat().st_size, "sha256": "x"}]
+            if "[fixture:artifact-outside]" in obj:  # an agent naming a file outside its own workspace
+                outside = Path(__file__).resolve().parents[1] / "test_studio.py"
+                arts = [{"path": str(outside), "exists": True, "inside_workspace": False, "bytes": 1, "sha256": "x"}]
+                ws = ws / "sub"
         else:
-            arts = []
+            arts, ws = [], None
         if "[fixture:malformed]" in obj:
             self.result = {"transport": "ok", "task_status": "unreported", "result_text": text, "peer_result": None,
                            "duration_s": 0, "usage": {"tokens": 10}, "tripwire": "ok (originals unchanged)"}
@@ -78,6 +82,7 @@ class FakeHandle:
         self.on_event({"type": "usage", "usage": {"tokens": 1234}, "cost_source": "TEST FIXTURE (not a real measurement)"})
         self.result = {"transport": "ok", "task_status": "done", "result_text": text + "\n```peer-result\n" + json.dumps(pr) + "\n```",
                        "peer_result": pr, "artifacts": arts, "duration_s": 0, "usage": {"tokens": 1234},
+                       "workspace": str(ws) if ws else "",
                        "enforcement": "TEST FIXTURE (no real enforcement)", "tripwire": "ok (originals unchanged)"}
 
     def wait(self):

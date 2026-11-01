@@ -141,7 +141,7 @@ class SessionRunner:
                                            "note": "call limit reached; no further dispatches"})
             raise Cancelled()
         self.call_count += 1
-        task_id = f"{self.sid[-6:]}-{step_key}-{agent}-{uuid.uuid4().hex[:4]}".replace(":", "-")
+        task_id = re.sub(r"[^A-Za-z0-9-]", "-", f"{self.sid[-6:]}-{step_key}-{agent}-{uuid.uuid4().hex[:4]}")[:120]
         updates = self.take_inbox(agent)
         lines = [f"Role in this session: {role}.", "", "## Your task", task]
         if context:
@@ -291,6 +291,16 @@ class SessionRunner:
     def register_artifacts(self, task_id, owner, env):
         for a in env.get("artifacts") or []:
             p = Path(a.get("path") or "")
+            ws_root = Path(env.get("workspace") or "")
+            try:  # only files inside this task's own ask_peer workspace; never a path the agent merely names
+                inside = (bool(env.get("workspace")) and not p.is_symlink()
+                          and p.resolve().is_relative_to(ws_root.resolve()))
+            except (OSError, ValueError):
+                inside = False
+            if a.get("exists") and p.is_file() and not inside:
+                self.ev("artifact.rejected", task_id=task_id, meta={"path": str(p), "owner": owner,
+                        "note": "file outside the task workspace: not imported"})
+                continue
             if not a.get("exists") or not p.is_file():
                 self.ev("artifact.missing", task_id=task_id, meta={"path": str(p), "owner": owner,
                         "note": "the agent reported this file but it does not exist"})
@@ -537,6 +547,8 @@ class SessionRunner:
                          "Do not do the workstreams yourself.", 1, "team-plan")
         ws = plan.pr.get("workstreams") if isinstance(plan.pr.get("workstreams"), list) else []
         ws = [w for w in ws if isinstance(w, dict) and w.get("owner") in config.AGENTS and w.get("objective")][:4]
+        for i, w in enumerate(ws):  # the id is agent-controlled: never let it reach a task id or file name
+            w["id"] = f"w{i + 1}"
         if not ws:
             self.ev("plan.unusable", task_id=plan.task_id, meta={"note": "the coordinator's plan had no valid workstreams; "
                                                                          "the coordinator executes the request as one workstream"})

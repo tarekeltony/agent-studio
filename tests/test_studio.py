@@ -317,3 +317,12 @@ def test_codex_calls_are_serialised_service_wide():
     waits = sum(1 for sid in sids for e in events(sid) if e["type"] == "dispatch.waiting")
     spans = sorted((t["started"], t["ended"]) for sid in sids for t in c.get(f"/api/sessions/{sid}", headers=H).json()["tasks"])
     assert all(spans[i][1] <= spans[i + 1][0] + 0.05 for i in range(len(spans) - 1)), "codex runs overlapped"
+
+
+def test_agent_file_outside_its_workspace_is_not_imported():
+    sid = create(mode="direct", coordinator="claude", request="[fixture:artifact] [fixture:artifact-outside] make a file")
+    wait(sid)
+    types = [e["type"] for e in events(sid)]
+    assert "artifact.rejected" in types
+    arts = c.get(f"/api/sessions/{sid}", headers=H).json().get("artifacts") or []
+    assert not any(a.get("name") == "test_studio.py" for a in arts)

@@ -8,6 +8,7 @@ execution-boundary check, narrow tool lockdown, recursion block, timeout kill_tr
 Commands are argument lists built from validated options. There is no shell and no free-form command input.
 """
 import json
+import re
 import os
 import subprocess
 import sys
@@ -143,6 +144,8 @@ class LiveAdapter:
     def start(self, spec: CallSpec, on_event):
         spec.validate()
         tmp = config.DATA / "tmp"
+        if not re.fullmatch(r"[A-Za-z0-9-]{1,120}", spec.task_id):
+            raise ValueError("unsafe task id")
         brief_path = tmp / f"{spec.task_id}.brief.json"
         ev_path = tmp / f"{spec.task_id}.events.jsonl"
         brief_path.write_text(json.dumps(spec.brief, ensure_ascii=False), encoding="utf-8")
