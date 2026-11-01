@@ -1,4 +1,3 @@
-import sys
 """Local web service. Loopback only, per-start session token, Host and Origin validation, no shell endpoint.
 
 All mutation endpoints require the X-Studio-Token header (or ?token= for EventSource/downloads) AND a same-origin
@@ -10,6 +9,7 @@ import json
 import os
 import re
 import secrets
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -17,7 +17,7 @@ from pathlib import Path
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, StreamingResponse
 
-from . import config, health, router
+from . import config, health, lifecycle, native, router
 from .adapters import CallSpec, load_adapter
 from .orchestrator import Manager
 from .store import Store
@@ -111,11 +111,64 @@ def static(name: str):
     return FileResponse(p, headers={"Cache-Control": "no-cache"})
 
 
+@app.get("/static/vendor/{name}")
+def static_vendor(name: str):
+    """Vendored libraries (marked, DOMPurify): served locally, never from a CDN."""
+    if not re.fullmatch(r"[\w.\-]+\.(js|mjs)", name):
+        raise HTTPException(404)
+    p = config.WEB / "vendor" / name
+    if not p.is_file():
+        raise HTTPException(404)
+    return FileResponse(p, media_type="text/javascript", headers={"Cache-Control": "no-cache"})
+
+
 # ---------------------------------------------------------------- health and settings
 @app.get("/api/health")
 def api_health(force: int = 0):
     return {"agents": health.snapshot(bool(force)), "adapter": adapter.name, "fixture": getattr(adapter, "is_fixture", False),
-            "bind": f"{config.HOST}:{config.PORT}"}
+            "bind": f"{config.HOST}:{config.PORT}", "lifecycle": dict(lifecycle.STATE), "data": str(config.DATA)}
+
+
+# ---------------------------------------------------------------- desktop lifecycle (used by the desktop shell)
+on_shutdown_request = None        # set by run_studio.py: tells uvicorn to stop
+_shutting = threading.Event()
+
+
+def busy_sessions():
+    return [{"id": sid, "title": (store.session(sid) or {}).get("title", "")}
+            for sid, r in list(mgr.runners.items()) if r.busy]
+
+
+def shutdown_all(reason):
+    """Cancel every running session (owned process trees are terminated), then stop the service.
+    Completed work stays saved; cancelled sessions show as cancelled, never as completed."""
+    if _shutting.is_set():
+        return
+    _shutting.set()
+    for sid, r in list(mgr.runners.items()):
+        if r.busy:
+            try:
+                r.ev("service.stopping", meta={"reason": reason, "note": "the app is closing: running agent calls are stopped"})
+                r.cancel()
+            except Exception:
+                pass
+    deadline = time.time() + 15
+    while time.time() < deadline and any(r.busy for r in mgr.runners.values()):
+        time.sleep(0.2)
+    if on_shutdown_request:
+        on_shutdown_request()
+
+
+@app.get("/api/live")
+def api_live():
+    b = busy_sessions()
+    return {"busy": b, "count": len(b)}
+
+
+@app.post("/api/shutdown")
+def api_shutdown(body: dict = None):
+    threading.Thread(target=shutdown_all, args=("closed from the desktop app",), daemon=True).start()
+    return {"ok": True, "cancelling": len(busy_sessions())}
 
 
 @app.post("/api/agents/{agent}/check")
@@ -223,6 +276,8 @@ async def create_session(request: Request):
     st["unenforced_ack"] = bool(unenforced)
     st["sensitive_authorization"] = (d.get("sensitive_authorization") or "").strip()[:300]
     st["external_authorization"] = (d.get("external_authorization") or "").strip()[:300]
+    # Sensitive sessions keep nothing in the agents' own histories unless Tarek explicitly authorises durable storage.
+    st["native_history_authorization"] = (d.get("native_history_authorization") or "").strip()[:300]
     sensitive = bool(d.get("sensitive")) or bool(st["sensitive_authorization"])
     retention = d.get("retention") if d.get("retention") in ("persist", "ephemeral") else None
     if sensitive and retention == "persist" and not d.get("persistence_approved"):
@@ -237,9 +292,11 @@ def get_session(sid: str):
     s = store.session(sid)
     if not s:
         raise HTTPException(404)
-    s["settings"] = {k: v for k, v in s["settings"].items() if k not in ("sensitive_authorization", "external_authorization")} | {
+    s["settings"] = {k: v for k, v in s["settings"].items() if k not in ("sensitive_authorization", "external_authorization",
+                                                                           "native_history_authorization")} | {
         "sensitive_authorized": bool(s["settings"].get("sensitive_authorization")),
-        "external_authorized": bool(s["settings"].get("external_authorization"))}
+        "external_authorized": bool(s["settings"].get("external_authorization")),
+        "native_history_authorized": bool(s["settings"].get("native_history_authorization"))}
     s["tasks"] = store.tasks(sid)
     s["artifacts"] = store.artifacts(sid)
     s["brief"] = store.brief(sid)
@@ -250,6 +307,55 @@ def get_session(sid: str):
     s["live"] = {"busy": bool(r and r.busy), "paused": bool(r and r.paused),
                  "queued_messages": [{"target": m["target"], "kind": m["kind"], "seq": m["event_seq"]} for m in (r.inbox if r else [])]}
     return s
+
+
+@app.get("/api/sessions/{sid}/native")
+def get_native(sid: str):
+    """Agent history panel: each agent's own conversations for this Studio session (ids, existence, how to open)."""
+    s = store.session(sid)
+    if not s:
+        raise HTTPException(404)
+    agents = {}
+    for n in store.natives(sid):
+        loc = native.locate(n["agent"], n["native_id"])
+        agents.setdefault(n["agent"], []).append({
+            "native_id": n["native_id"], "kind": n["kind"], "label": n["label"], "calls": len(n["task_ids"]),
+            "task_ids": n["task_ids"], "created": n["created"], "last_used": n["last_used"], "source": n["source"],
+            "folder": n["folder"], "folder_exists": bool(n["folder"]) and Path(n["folder"]).exists(),
+            "saved_natively": bool(loc), "transcript": loc["path"] if loc else None,
+            "status": "saved in the agent's own history" if loc else
+                      "not found in the agent's history (removed by its own retention, or never saved)",
+            "where": native.WHERE[n["agent"]], "commands": native.commands(n["agent"], n["native_id"]),
+            "continuation": n["continuation"]})
+    sensitive = bool(s["sensitive"])
+    native_on = not sensitive or bool((s["settings"] or {}).get("native_history_authorization"))
+    return {"agents": agents, "studio_history": "saved in Agent Studio" if s["retention"] == "persist" else
+            "ephemeral: kept in memory only, lost when the app closes",
+            "native_history": "on: each agent keeps its own copy" if native_on else
+            "off for this sensitive session: agents keep no copy (agy cannot run without one, so it is not used)",
+            "export": f"/api/sessions/{sid}/export?format=md",
+            "retention_note": "Each agent applies its own retention to its copy (Claude Code: 30 days by default). Studio's "
+                              "transcript export is the durable copy."}
+
+
+@app.post("/api/sessions/{sid}/native/open")
+async def open_native(sid: str, request: Request):
+    """Open one of THIS session's recorded native conversations in the agent's own terminal interface.
+    Not a shell endpoint: fixed executables, the id must be a UUID recorded for this session and agent."""
+    d = await request.json()
+    agent, nid, variant = d.get("agent"), d.get("native_id"), d.get("variant", "open")
+    if agent not in config.AGENTS or variant not in ("open", "copy") or not isinstance(nid, str) or not native.UUID.match(nid):
+        raise HTTPException(400, "invalid request")
+    if not any(n["agent"] == agent and n["native_id"] == nid for n in store.natives(sid)):
+        raise HTTPException(404, "that conversation is not recorded for this session")
+    try:
+        argv = native.open_in_terminal(agent, nid, variant)
+    except (ValueError, FileNotFoundError) as ex:
+        raise HTTPException(400, str(ex))
+    store.add_event(sid, "native.opened", sender="you", meta={"agent": agent, "native_id": nid, "variant": variant,
+                    "note": "opened in a new terminal window with the agent's normal interactive permissions"})
+    shown = [Path(x).name if x.lower().endswith((".exe", ".cmd")) else x for x in argv]
+    return {"ok": True, "command": " ".join(shown)}
 
 
 @app.get("/api/sessions/{sid}/events")

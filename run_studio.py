@@ -1,8 +1,10 @@
-"""Start Agent Studio on http://127.0.0.1:8765 (loopback only).
+"""Start Agent Studio on http://127.0.0.1:<port> (loopback only).
 
-  python run_studio.py [--port 8765] [--no-browser]
+  python run_studio.py [--port 8765 | --port 0] [--no-browser] [--ready-file PATH]
 
-Interrupted sessions from a previous run are marked 'interrupted' (never re-dispatched automatically).
+--port 0 lets Windows pick a free port; the socket is bound before anything else uses it (no race). --ready-file
+receives {"port", "pid"} once the service listens (used by the desktop shell). Interrupted sessions from a previous
+run are marked 'interrupted' and never re-dispatched automatically.
 """
 import argparse
 import os
@@ -14,16 +16,28 @@ sys.stdout.reconfigure(encoding="utf-8")
 ap = argparse.ArgumentParser()
 ap.add_argument("--port", type=int, default=int(os.environ.get("STUDIO_PORT", "8765")))
 ap.add_argument("--no-browser", action="store_true")
+ap.add_argument("--ready-file")
 args = ap.parse_args()
-os.environ["STUDIO_PORT"] = str(args.port)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from studio import lifecycle  # noqa: E402
+
+lifecycle.contain_in_job()                 # before any agent process can start
+sock = lifecycle.bind_loopback(args.port)  # before the app module reads the port
+port = sock.getsockname()[1]
+os.environ["STUDIO_PORT"] = str(port)
 
 import uvicorn  # noqa: E402
 from studio import config, server  # noqa: E402
 
+config.PORT = port
 server.mgr.recover()
-url = f"http://{config.HOST}:{config.PORT}/"
-print(f"Agent Studio: {url}  (loopback only; adapter: {server.adapter.name})", flush=True)
+uv = uvicorn.Server(uvicorn.Config(server.app, log_level="warning", access_log=False))
+server.on_shutdown_request = lambda: setattr(uv, "should_exit", True)
+lifecycle.watch_parent(lambda: server.shutdown_all("desktop shell ended"))
+url = f"http://{config.HOST}:{port}/"
+print(f"Agent Studio: {url}  (loopback only; adapter: {server.adapter.name}; job: {lifecycle.STATE['job']})", flush=True)
+lifecycle.write_ready(args.ready_file, port)
 if not args.no_browser:
     threading.Timer(1.5, lambda: webbrowser.open(url)).start()
-uvicorn.run(server.app, host=config.HOST, port=config.PORT, log_level="warning", access_log=False)
+uv.run(sockets=[sock])

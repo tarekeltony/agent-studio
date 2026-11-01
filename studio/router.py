@@ -3,10 +3,17 @@
 Rule-based on purpose: the choice is made by the service, shown to the user, and never claimed to be an agent's
 judgement. Capability preferences follow PEER_ROUTING.md (provisional roles from the 01-Nov benchmark):
 Codex = calculations, code, data; Claude = executive writing, M365/Lovable, judgement; agy = images, third voice.
+
+v2 (01-Nov-2026, after the three-agent review of the user's experiment):
+- an explicit plan in the request (per-agent round-1 tasks, a round count) is honoured: see plan.py;
+- an agent's NAME is never a capability ("Codex" used to match code\\w* and made Codex coordinator);
+- Arabic writing and creative cues count for Claude;
+- planned_calls for a discussion is participants x rounds + 2 (final answer and its check).
 """
 import re
 
 from . import config
+from . import plan as planmod
 
 SIMPLE = re.compile(r"\b(rewrite|rephrase|reword|shorten|proofread|polish|fix (the )?(grammar|typos?)|translate|"
                     r"make (this|it) (shorter|clearer|more formal)|summari[sz]e (this|the following|the text))\b", re.I)
@@ -17,12 +24,14 @@ CONSEQUENTIAL = re.compile(r"\b(decision|decide|policy|board|ceo|coo|cfo|budget|
 DEBATE = re.compile(r"\b(debate|argue|pros and cons|which (option|approach) is better|challenge (this|my)|devil'?s advocate)\b", re.I)
 BUILD = re.compile(r"\b(build|implement|create|develop|produce|prepare|draft)\b", re.I)
 CAP = {
-    "agy": re.compile(r"\b(image|illustration|picture|photo|visual concept|key frame|logo|render)\w*", re.I),
+    "agy": re.compile(r"\b(image|illustration|picture|photo|visual concept|key frame|logo|render)\w*|(صورة|رسم|شعار)", re.I),
     "codex": re.compile(r"\b(calculat|comput|count|sum|total|dedup|duplicate|csv|excel|xlsx|spreadsheet|python|code|"
-                        r"script|bug|unit test|regex|sql|dataset|capacity)\w*", re.I),
+                        r"script|bug|unit test|regex|sql|dataset|capacity)\w*|(احسب|حساب|جدول بيانات)", re.I),
     "claude": re.compile(r"\b(email|outlook|calendar|teams|sharepoint|lovable|executive|memo|narrative|letter|speech|"
-                         r"arabic|deck|slides|policy|wording|tone)\w*", re.I),
+                         r"arabic|deck|slides|policy|wording|tone|story|idea|video)\w*|"
+                         r"(فكرة|قصة|سيناريو|صياغة|رسالة|بريد|فيديو|سياسة)", re.I),
 }
+AGENT_NAMES = re.compile(r"\b(claude|codex|agy|antigravity)\b|كلود|كلاود|كودكس|كوديكس", re.I)
 
 
 def list_items(text):
@@ -30,6 +39,7 @@ def list_items(text):
 
 
 def capability(text):
+    text = AGENT_NAMES.sub(" ", text or "")     # an agent's name is not a capability
     hits = {a: len(rx.findall(text)) for a, rx in CAP.items()}
     best = max(hits, key=hits.get)
     return (best if hits[best] else None), hits
@@ -41,8 +51,15 @@ def decide(request, attachments=(), mode="auto", coordinator="auto", constraints
     cap, hits = capability(text)
     reasons = []
     pattern = mode
+    pl = planmod.parse(request)
+    named = list(pl["assignments"])
     if mode == "auto":
-        if DEBATE.search(text):
+        if pl["explicit"] and (len(named) >= 2 or (pl["rounds"] or 0) >= 2):
+            pattern = "discussion"
+            reasons.append("your request sets out a collaboration plan ("
+                           + (f"{len(named)} agents with their own first-round tasks" if named else "a discussion")
+                           + (f", {pl['rounds']} rounds" if pl["rounds"] else "") + ")")
+        elif DEBATE.search(text):
             pattern = "discussion"
             reasons.append("the request asks for an argued exchange (debate / pros and cons)")
         elif SIMPLE.search(request or "") and words < 400 and not attachments:
@@ -79,6 +96,8 @@ def decide(request, attachments=(), mode="auto", coordinator="auto", constraints
             coord = cap
         elif pattern == "handoff":
             coord = "claude" if cap != "claude" else "codex"
+        elif pattern == "discussion":
+            coord = cap if cap in ("claude", "codex") else "claude"
         else:
             coord = cap or "claude"
         reasons.append(f"coordinator {config.AGENT_LABEL[coord]}: " + (
@@ -105,8 +124,10 @@ def decide(request, attachments=(), mode="auto", coordinator="auto", constraints
             reasons.append(f"two agents are enough: {config.AGENT_LABEL[coord]} produces, {config.AGENT_LABEL[reviewer]} assesses blind")
         roles = {a: ("coordinator and independent assessor" if a == coord else "independent assessor") for a in participants}
     elif pattern == "discussion":
-        participants = [coord] + others[:2]
-        roles = {coord: "proposer and decision owner", **{a: "respondent (critique)" for a in others[:2]}}
+        participants = [a for a in config.AGENTS if a in named] if len(named) >= 2 else [coord] + others[:2]
+        if coord not in participants:
+            participants = [coord] + participants
+        roles = {a: "contributor" + ("; writes the final answer" if a == coord else "") for a in participants}
     else:  # team
         participants = [coord] + others
         roles = {coord: "coordinator (plans, integrates)", **{a: "workstream owner (assigned by plan)" for a in others}}
@@ -114,8 +135,14 @@ def decide(request, attachments=(), mode="auto", coordinator="auto", constraints
     if pattern != "direct":
         verifier = next((a for a in participants if a != coord), others[0])
         roles[verifier] = roles.get(verifier, "") + "; final verifier" if verifier in roles else "final verifier"
+    rounds = pl["rounds"] or (2 if pattern == "discussion" else None)
+    if pattern == "discussion":
+        reasons.append(f"{len(participants)} agents work independently first, then discuss ({rounds} round"
+                       f"{'s' if rounds > 1 else ''} in all); {config.AGENT_LABEL[coord]} writes the final answer and "
+                       f"{config.AGENT_LABEL[verifier]} checks it")
     return {"pattern": pattern, "coordinator": coord, "participants": participants, "roles": roles,
-            "verifier": verifier, "reasons": reasons, "capability_hits": hits, "consequential": consequential}
+            "verifier": verifier, "reasons": reasons, "capability_hits": hits, "consequential": consequential,
+            "plan": pl, "rounds": rounds}
 
 
 def planned_calls(route, settings):
@@ -129,5 +156,6 @@ def planned_calls(route, settings):
     if p == "review":
         return n + n + 2    # blind round, comparison round, synthesis, verification
     if p == "discussion":
-        return 1 + rounds * n + 2
+        r = min(int(route.get("rounds") or 2), rounds)
+        return n * r + 2    # every participant each round, then the final answer and its check
     return 1 + n + 2        # team: plan, workstreams (estimate), integration, verification

@@ -1,4 +1,3 @@
-import sys
 """Session store. Metadata and content are separate databases; ephemeral sessions keep content in memory only.
 
 Events carry a unique id and a per-session monotonically increasing seq. Clients resume with ?after=<seq>, so a
@@ -26,6 +25,9 @@ CREATE TABLE IF NOT EXISTS events(id TEXT PRIMARY KEY, session_id TEXT, seq INTE
 CREATE TABLE IF NOT EXISTS artifacts(id TEXT PRIMARY KEY, session_id TEXT, task_id TEXT, owner TEXT, name TEXT,
   version INTEGER, path TEXT, sha256 TEXT, bytes INTEGER, verification TEXT, pii INTEGER, kind TEXT, created REAL);
 CREATE INDEX IF NOT EXISTS ev_s ON events(session_id, seq);
+CREATE TABLE IF NOT EXISTS native_threads(id TEXT PRIMARY KEY, session_id TEXT, agent TEXT, native_id TEXT,
+  kind TEXT, label TEXT, folder TEXT, task_ids TEXT, created REAL, last_used REAL, persistence TEXT, continuation TEXT,
+  source TEXT, UNIQUE(session_id, agent, native_id));
 """
 CONTENT_SCHEMA = """
 CREATE TABLE IF NOT EXISTS event_body(event_id TEXT PRIMARY KEY, session_id TEXT, body TEXT);
@@ -287,6 +289,35 @@ class Store:
         r = self.meta.execute("SELECT id FROM tasks WHERE session_id=? AND step_key=? AND status IN "
                               "('completed','partial','blocked','failed') ORDER BY created DESC LIMIT 1", (sid, step_key)).fetchone()
         return self.task(r[0]) if r else None
+
+    # ---------------------------------------------------------------- native agent history (ids only, never content)
+    def native_upsert(self, sid, agent, native_id, kind, label, folder, task_id, persistence, continuation, source="live"):
+        """Record that a real call of `agent` used native session `native_id`. Ids only: no conversation content."""
+        if not native_id:
+            return
+        with self.lock:
+            r = self.meta.execute("SELECT id, task_ids FROM native_threads WHERE session_id=? AND agent=? AND native_id=?",
+                                  (sid, agent, native_id)).fetchone()
+            now = time.time()
+            if r:
+                ids = json.loads(r[1] or "[]")
+                if task_id and task_id not in ids:
+                    ids.append(task_id)
+                self.meta.execute("UPDATE native_threads SET task_ids=?, last_used=? WHERE id=?", (json.dumps(ids), now, r[0]))
+            else:
+                self.meta.execute("INSERT INTO native_threads VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                                  (uuid.uuid4().hex[:12], sid, agent, native_id, kind, label, str(folder or ""),
+                                   json.dumps([task_id] if task_id else []), now, now, persistence, continuation, source))
+            self.meta.commit()
+
+    def natives(self, sid):
+        cols = [c[0] for c in self.meta.execute("SELECT * FROM native_threads LIMIT 0").description]
+        out = []
+        for r in self.meta.execute("SELECT * FROM native_threads WHERE session_id=? ORDER BY created", (sid,)):
+            d = dict(zip(cols, r))
+            d["task_ids"] = json.loads(d["task_ids"] or "[]")
+            out.append(d)
+        return out
 
     # ---------------------------------------------------------------- artifacts
     def add_artifact(self, sid, task_id, owner, name, version, path, sha, size, verification, pii, kind):

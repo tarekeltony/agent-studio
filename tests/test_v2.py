@@ -1,0 +1,203 @@
+"""v2 behaviour (01-Nov-2026), TEST FIXTURES only (no real agents):
+plan-driven discussion, honest open issues, native agent history, per-recipient delivery, lifecycle endpoints.
+Run: python -m pytest tests -q"""
+import time
+
+import pytest
+
+from test_studio import H, c, calls_for, create, events, server, wait  # noqa: F401  (same app, same fixtures)
+
+from studio import native, plan, router  # noqa: E402
+
+PLAN_REQ = ("A 30-second video idea.\nRound 1, independent views:\n- Claude: propose an idea and a short story.\n"
+            "- agy: propose an independent visual direction.\n- Codex: set clarity and feasibility criteria.\n"
+            "Round 2: discuss and critique each other.\nStop after two rounds.")
+
+
+def specs_for(sid):
+    return [x for x in server.adapter.specs if x["task_id"].startswith(sid[-6:])]
+
+
+def wait_any(sid, timeout=25):
+    return wait(sid, until={"verified", "completed_unverified", "partial", "blocked", "failed", "cancelled",
+                            "interrupted", "checked_with_gaps"}, timeout=timeout)
+
+
+# ---------------------------------------------------------------- the user's plan is honoured
+def test_discussion_follows_the_users_plan():
+    sid = create(request=PLAN_REQ)
+    s = wait_any(sid)
+    assert s["routing"]["pattern"] == "discussion" and s["routing"]["rounds"] == 2
+    assert any(e["type"] == "plan.understood" for e in events(sid))
+    tasks = s["tasks"]
+    r1 = [t for t in tasks if t["step_key"].startswith("d1-")]
+    r2 = [t for t in tasks if t["step_key"].startswith("d2-")]
+    assert {t["agent"] for t in r1} == {"claude", "codex", "agy"} and len(r2) == 3
+    assert not [t for t in tasks if t["step_key"].startswith("d3-")], "a third round ran although the plan said two"
+    assert len(tasks) == 8                                      # 3 + 3 + final answer + check
+    briefs = {tid: b["objective"] for _, tid, b in calls_for(sid)}
+    r1_briefs = {t["agent"]: briefs[t["id"]] for t in r1}
+    assert "short story" in r1_briefs["claude"] and "visual direction" in r1_briefs["agy"] and "criteria" in r1_briefs["codex"]
+    tokens = {t["agent"]: f"FIXTURE-ANSWER-{t['agent'].upper()}-{t['id'][-4:]}" for t in r1}
+    for t in r1:                                                # blind: no other agent's round-1 answer
+        assert not any(tok in briefs[t["id"]] for a, tok in tokens.items() if a != t["agent"])
+    for t in r2:                                                # round 2 sees every round-1 contribution
+        assert all(tok in briefs[t["id"]] for tok in tokens.values())
+    assert s["status"] == "verified"
+
+
+def test_no_consults_during_the_independent_round():
+    sid = create(request=PLAN_REQ + "\n[fixture:consult]")
+    wait_any(sid)
+    assert not any(e["type"] == "consult.routed" for e in events(sid))
+
+
+def test_open_issues_come_from_the_decision_not_raw_objections():
+    sid = create(mode="discussion", coordinator="codex", request="[fixture:object] Debate the capacity figure",
+                 settings={"max_rounds": 2, "confirm_calls": 99})
+    s = wait_any(sid)
+    assert s["outcome"]["objections_raised"], "objections are kept as a record"
+    assert not any("fixture objection" in u for u in s["outcome"]["unresolved"])
+
+
+def test_failed_participant_is_unknown_not_agreement():
+    sid = create(request=PLAN_REQ + "\n[fixture:fail-agy]")
+    s = wait_any(sid)
+    ev = events(sid)
+    assert not any(e["type"] == "discussion.converged" for e in ev)
+    assert any("agy" in u and "failed" in u for u in s["outcome"]["unresolved"])
+
+
+def test_partly_checked_is_not_verified():
+    sid = create(mode="review", coordinator="claude", request="Count the units [fixture:unchecked]")
+    s = wait_any(sid)
+    assert s["status"] == "checked_with_gaps"
+    assert s["outcome"]["verification"]["unchecked"]
+
+
+# ---------------------------------------------------------------- native agent history
+def test_one_native_conversation_per_agent_and_a_separate_verifier():
+    sid = create(request=PLAN_REQ)
+    s = wait_any(sid)
+    sp = {x["task_id"]: x for x in specs_for(sid)}
+    for agent in ("claude", "codex", "agy"):
+        r1 = next(t for t in s["tasks"] if t["step_key"] == f"d1-{agent}")
+        r2 = next(t for t in s["tasks"] if t["step_key"] == f"d2-{agent}")
+        assert not sp[r1["id"]]["resume"]
+        assert sp[r2["id"]]["resume"] == r1["runtime_session"], f"{agent} round 2 did not continue its own conversation"
+        assert sp[r1["id"]]["title"].startswith("Agent Studio · ")
+        assert sp[r1["id"]]["workspace"].replace("\\", "/").endswith(f"native/{sid}/{agent}")
+    ver = next(t for t in s["tasks"] if t["step_key"].startswith("verify-"))
+    assert not sp[ver["id"]]["resume"], "the verifier must not continue a conversation that saw the discussion"
+    others = {t["runtime_session"] for t in s["tasks"] if t["agent"] == ver["agent"] and t["id"] != ver["id"]}
+    assert ver["runtime_session"] not in others
+    nat = c.get(f"/api/sessions/{sid}/native", headers=H).json()
+    assert set(nat["agents"]) == {"claude", "codex", "agy"}
+    assert all(x["saved_natively"] for v in nat["agents"].values() for x in v)
+    assert nat["agents"]["codex"][0]["commands"]["list"] == "codex resume --all --include-non-interactive"
+
+
+def test_user_continuing_a_native_conversation_starts_a_linked_new_one():
+    from fake_adapters import FAKE_TRANSCRIPTS
+    sid = create(mode="direct", coordinator="claude", request="Write one line.")
+    s = wait_any(sid)
+    nid = s["tasks"][0]["runtime_session"]
+    FAKE_TRANSCRIPTS[nid]["bytes"] += 999                       # the user typed in that conversation elsewhere
+    FAKE_TRANSCRIPTS[nid]["mtime"] += 5
+    c.post(f"/api/sessions/{sid}/messages", json={"text": "Shorter please.", "target": "claude", "kind": "message"}, headers=H)
+    time.sleep(0.5)
+    wait_any(sid)
+    sp = specs_for(sid)
+    assert sp[-1]["resume"] == "" and sp[-1]["new_id"] != nid
+    assert any(e["type"] == "native.user_continued" for e in events(sid))
+
+
+def test_follow_up_continues_the_same_native_conversation():
+    sid = create(mode="direct", coordinator="claude", request="Write one line.")
+    s = wait_any(sid)
+    nid = s["tasks"][0]["runtime_session"]
+    c.post(f"/api/sessions/{sid}/messages", json={"text": "Shorter please.", "target": "claude", "kind": "message"}, headers=H)
+    time.sleep(0.5)
+    wait_any(sid)
+    assert specs_for(sid)[-1]["resume"] == nid
+
+
+def test_sensitive_session_keeps_no_native_history():
+    sid = create(mode="direct", coordinator="claude", request="Summarise this note.", sensitive=True)
+    wait_any(sid)
+    assert all(x["no_native"] for x in specs_for(sid))
+    nat = c.get(f"/api/sessions/{sid}/native", headers=H).json()
+    assert nat["native_history"].startswith("off") and not nat["agents"]
+
+
+def test_open_native_endpoint_is_narrow(monkeypatch):
+    opened = []
+    monkeypatch.setattr(native, "open_in_terminal", lambda a, n, v="open": opened.append((a, n, v)) or ["claude.exe", "--resume", n])
+    sid = create(mode="direct", coordinator="claude", request="Write one line.")
+    s = wait_any(sid)
+    nid = s["tasks"][0]["runtime_session"]
+    url = f"/api/sessions/{sid}/native/open"
+    assert c.post(url, json={"agent": "claude", "native_id": "x; del *"}, headers=H).status_code == 400
+    assert c.post(url, json={"agent": "claude", "native_id": "00000000-0000-0000-0000-000000000000"}, headers=H).status_code == 404
+    assert c.post(url, json={"agent": "codex", "native_id": nid}, headers=H).status_code == 404     # wrong agent
+    assert c.post(url, json={"agent": "claude", "native_id": nid}, headers={**H, "origin": "http://evil.example"}).status_code == 403
+    assert c.post(url, json={"agent": "claude", "native_id": nid}).status_code == 401
+    r = c.post(url, json={"agent": "claude", "native_id": nid}, headers=H)
+    assert r.status_code == 200 and opened == [("claude", nid, "open")]
+
+
+def test_backfill_maps_recorded_ids_and_skips_ephemeral():
+    sid = create(mode="direct", coordinator="claude", request="Write one line.")
+    s = wait_any(sid)
+    nid = s["tasks"][0]["runtime_session"]
+    server.store.meta.execute("DELETE FROM native_threads WHERE session_id=?", (sid,))
+    server.store.meta.commit()
+    assert native.backfill(server.store) >= 1
+    rec = [x for x in server.store.natives(sid) if x["native_id"] == nid]
+    assert rec and rec[0]["source"] == "recovered"
+
+
+# ---------------------------------------------------------------- user messages
+def test_message_to_everyone_reaches_each_agent():
+    sid = create(request=PLAN_REQ, settings={"confirm_calls": 1})
+    assert c.get(f"/api/sessions/{sid}", headers=H).json()["status"] == "awaiting_confirmation"
+    c.post(f"/api/sessions/{sid}/messages", json={"text": "UNIQUE-NOTE-42 keep it warm", "target": "all", "kind": "message"},
+           headers=H)
+    c.post(f"/api/sessions/{sid}/control", json={"action": "confirm"}, headers=H)
+    s = wait_any(sid)
+    r1 = [t for t in s["tasks"] if t["step_key"].startswith("d1-")]
+    briefs = {tid: b["objective"] for _, tid, b in calls_for(sid)}
+    assert all("UNIQUE-NOTE-42" in briefs[t["id"]] for t in r1), "a message to everyone must reach every agent"
+
+
+# ---------------------------------------------------------------- routing and plan parsing
+def test_plan_parser_arabic_english_and_traps():
+    p = plan.parse("‏كلود: اقترح فكرة\nكودكس — احسب\nناقشوا في ٣ جولات")
+    assert p["rounds"] == 3 and set(p["assignments"]) == {"claude", "codex"}
+    assert plan.parse("We had two rounds of interviews; ideas please")["rounds"] is None
+    assert plan.parse("In round 2 everyone critiques")["rounds"] is None
+    assert plan.parse("> Claude: quoted\nplain")["assignments"] == {}
+    assert plan.parse("Round 1:\n- Claude: A\nRound 2:\n- Codex: verify at the end")["assignments"] == {"claude": "A"}
+    assert plan.parse("Use 3 rounds. Also 2 rounds.")["notes"]
+
+
+def test_agent_names_are_not_capabilities():
+    r = router.decide("Ask Codex and agy what they think about a short story idea for the team.")
+    assert r["capability_hits"]["codex"] == 0
+    assert router.planned_calls(router.decide(PLAN_REQ), {"max_rounds": 3}) == 8
+
+
+# ---------------------------------------------------------------- desktop lifecycle endpoints
+def test_live_and_shutdown_endpoints():
+    assert c.get("/api/live", headers=H).json()["count"] >= 0
+    assert c.post("/api/shutdown", json={}).status_code == 401
+    flag = []
+    server.on_shutdown_request = lambda: flag.append(1)
+    try:
+        server.shutdown_all("test")
+        assert flag == [1]
+    finally:
+        server._shutting.clear()
+        server.on_shutdown_request = None
+    h = c.get("/api/health", headers=H).json()
+    assert "lifecycle" in h

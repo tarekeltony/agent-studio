@@ -21,7 +21,7 @@ from studio.orchestrator import Manager  # noqa: E402
 
 H = {"X-Studio-Token": "test-token"}
 c = TestClient(server.app)
-TERMINAL = {"verified", "completed_unverified", "partial", "blocked", "failed", "cancelled", "interrupted"}
+TERMINAL = {"verified", "completed_unverified", "partial", "blocked", "failed", "cancelled", "interrupted", "checked_with_gaps"}
 
 
 def create(**kw):
@@ -232,7 +232,7 @@ def test_team_and_discussion_modes():
     sid = create(mode="discussion", coordinator="codex", request="[fixture:object] Debate the capacity figure",
                  settings={"max_rounds": 2, "confirm_calls": 99})
     s = wait(sid)
-    assert any("objection" in u for u in s["outcome"]["unresolved"])
+    assert s["outcome"]["objections_raised"]          # v2: raw objections are a record, not "still open" issues
 
 
 # ---------------------------------------------------------------- artifacts, privacy, inputs

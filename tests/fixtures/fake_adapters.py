@@ -1,4 +1,3 @@
-import sys
 """TEST FIXTURE ONLY. Deterministic fake agents for failure and ordering tests.
 
 Never used by a live session: the service loads this module only when STUDIO_TEST_FIXTURES=1, and every session it
@@ -13,7 +12,20 @@ Each answer echoes a unique token per agent so blind-review leak tests can searc
 import json
 import threading
 import time
+import uuid
 from pathlib import Path
+
+FAKE_TRANSCRIPTS = {}   # native id -> {"agent", "bytes", "mtime"}: stands in for the agents' own history files
+
+
+def fake_locate(agent, native_id):
+    t = FAKE_TRANSCRIPTS.get(native_id)
+    return {"path": f"FIXTURE://{agent}/{native_id}", "bytes": t["bytes"], "mtime": t["mtime"]} if t and t["agent"] == agent else None
+
+
+def _install_locator():
+    from studio import native
+    native.FIXTURE_LOCATOR = fake_locate
 
 
 class FakeHandle:
@@ -29,13 +41,20 @@ class FakeHandle:
         s = self.spec
         obj = s.brief.get("objective", "")
         self.on_event({"type": "runtime.started", "pid": 0, "streaming": True, "granularity": "fixture"})
-        self.on_event({"type": "runtime.session", "session_id": f"fixture-{s.agent}", "model": f"fixture-{s.agent}",
+        nid = None if s.no_native_history else (s.resume_session or s.new_session_id or str(uuid.uuid4()))
+        self.native_id = nid
+        if nid:
+            t = FAKE_TRANSCRIPTS.setdefault(nid, {"agent": s.agent, "bytes": 0, "mtime": 0.0, "turns": 0})
+            t["bytes"] += 100
+            t["mtime"] = round(time.time(), 3)
+            t["turns"] += 1
+        self.on_event({"type": "runtime.session", "session_id": nid, "model": f"fixture-{s.agent}",
                        "model_source": "TEST FIXTURE"})
         if "[fixture:timeout]" in obj:
             if not self.cancelled.wait(30):
                 self.result = {"transport": "timeout", "task_status": "timeout_partial", "result_text": "", "duration_s": 30}
             return
-        if "[fixture:fail]" in obj:
+        if "[fixture:fail]" in obj or f"[fixture:fail-{s.agent}]" in obj:
             self.result = {"transport": "exit_1", "task_status": "unreported", "result_text": "", "stderr_tail": "FIXTURE failure"}
             return
         if "[fixture:blocked]" in obj:
@@ -56,9 +75,13 @@ class FakeHandle:
         if "verdict" in obj:
             pr["verdict"] = "FAIL" if "[fixture:verify-fail]" in obj else "PASS"
             pr["criteria"] = [{"criterion": "fixture criterion", "met": pr["verdict"] == "PASS", "evidence": "fixture"}]
+            if "[fixture:unchecked]" in obj:
+                pr["criteria"].append({"criterion": "fixture criterion that cannot be checked", "met": None, "evidence": "no data"})
         if "position" in obj:
             pr["position"] = "object" if "[fixture:object]" in obj else "agree"
             pr["objections"] = ["fixture objection"] if pr["position"] == "object" else []
+        if "[fixture:consult]" in obj:
+            pr["consult"] = {"agent": "claude" if s.agent != "claude" else "codex", "question": "fixture question"}
         if "workstreams" in obj:
             pr["workstreams"] = [{"id": "w1", "owner": "codex", "objective": "compute totals", "acceptance": "numbers"},
                                  {"id": "w2", "owner": "agy", "objective": "write note", "acceptance": "short"}]
@@ -82,7 +105,7 @@ class FakeHandle:
         self.on_event({"type": "usage", "usage": {"tokens": 1234}, "cost_source": "TEST FIXTURE (not a real measurement)"})
         self.result = {"transport": "ok", "task_status": "done", "result_text": text + "\n```peer-result\n" + json.dumps(pr) + "\n```",
                        "peer_result": pr, "artifacts": arts, "duration_s": 0, "usage": {"tokens": 1234},
-                       "workspace": str(ws) if ws else "",
+                       "workspace": str(ws) if ws else "", "native_session": self.native_id,
                        "enforcement": "TEST FIXTURE (no real enforcement)", "tripwire": "ok (originals unchanged)"}
 
     def wait(self):
@@ -101,8 +124,13 @@ class FakeAdapter:
 
     def __init__(self):
         self.calls = []   # (agent, task_id, brief) for inspection by tests
+        self.specs = []   # full call specs (native thread flags) for inspection by tests
+        _install_locator()
 
     def start(self, spec, on_event):
         spec.validate()
         self.calls.append((spec.agent, spec.task_id, json.loads(json.dumps(spec.brief))))
+        self.specs.append({"agent": spec.agent, "task_id": spec.task_id, "resume": spec.resume_session,
+                           "new_id": spec.new_session_id, "title": spec.title, "workspace": spec.workspace,
+                           "no_native": spec.no_native_history})
         return FakeHandle(spec, on_event)

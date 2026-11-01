@@ -19,7 +19,8 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from . import config, router
+from . import config, native, router
+from . import plan as planmod
 from .adapters import CallSpec
 
 PII = re.compile(r"(\b[\w.+-]+@[\w-]+\.[\w.]+\b|\+?\d[\d \-]{8,}\d|\b(salar(y|ies)|iban|passport|national[ _-]?id|iqama|"
@@ -64,6 +65,19 @@ def classify(env, text):
     return "partial"   # partial, timeout_partial, unreported (answered without the contract), missing artifacts
 
 
+def ctx_tokens(u):
+    """Approximate size of the context a call carried (input side), from whatever the runtime reported."""
+    u = u or {}
+    t = u.get("tokens")
+    if isinstance(t, dict):
+        return int((t.get("input_tokens") or 0) + (t.get("cache_read_input_tokens") or 0) + (t.get("cache_creation_input_tokens") or 0)
+                   + (t.get("cache_read_tokens") or 0))
+    d = u.get("token_detail") or u.get("usage") or {}
+    if isinstance(d, dict) and d:
+        return int((d.get("input_tokens") or 0) + (d.get("cached_input_tokens") or 0) + (d.get("cache_read_tokens") or 0))
+    return int(t) if isinstance(t, (int, float)) else 0
+
+
 def sha256(p):
     h = hashlib.sha256()
     with open(p, "rb") as f:
@@ -80,10 +94,12 @@ class SessionRunner:
         self.synth_now = False
         self.busy = False
         self.handles = {}
+        self.blind_round = False
+        self.independence_risk = []
         self.inbox = []           # queued user messages (dicts)
         self.lock = threading.RLock()
         self.call_count = 0
-        self.resume_ids = {}      # agent -> runtime session id (continuity where safe)
+        self.threads = {}         # native thread key -> {native_id, busy, mode, fp, tokens, kind}
 
     # ------------------------------------------------------------------ small helpers
     @property
@@ -112,7 +128,7 @@ class SessionRunner:
 
     # ------------------------------------------------------------------ the one way an agent is invoked
     def call(self, agent, role, msg_type, task, round, step_key, context=None, expected=None, recipient=None,
-             extra_contract="", allow_consult=False, follow_up=False):
+             extra_contract="", allow_consult=False, follow_up=False, thread="main"):
         reuse = self.store.find_step(self.sid, step_key)
         if reuse and not follow_up:
             io = self.store.task_io(self.sid, reuse["id"])
@@ -171,16 +187,19 @@ class SessionRunner:
                 "context_chars": len(context or ""), "has_body": True},
                 body={"text": task, "context": context or "", "brief": brief_json})
         for u in updates:
-            self.ev("user.applied", task_id=task_id, meta={"message_seq": u["event_seq"], "agent": agent})
-        resume = ""
-        if follow_up and st.get("resume_sessions") and agent in ("claude", "agy"):
-            resume = self.resume_ids.get(agent, "")
+            self.ev("user.applied", task_id=task_id, meta={"message_seq": u["event_seq"], "agent": agent,
+                    "note": f"delivered to {config.AGENT_LABEL[agent]} with this call"})
+        ns = self.native_plan(agent, perm, role, thread)
         spec = CallSpec(agent=agent, brief=brief_json, task_id=task_id, caller=f"studio-{s['coordinator']}",
                         perm_mode=perm, timeout_s=int(st["timeout_s"]), web=bool(st.get("web")),
                         allow_mcp=list(st["allow_mcp"].get(agent) or []),
                         sensitive_ok=(s["settings"].get("sensitive_authorization") or ""),
                         external_ok=(s["settings"].get("external_authorization") or ""),
-                        resume_session=resume, budget_usd=st.get("claude_budget_usd") if agent == "claude" else None)
+                        resume_session=ns["resume"], budget_usd=st.get("claude_budget_usd") if agent == "claude" else None,
+                        new_session_id=ns["new_id"], workspace=str(ns["folder"]), title=ns["title"],
+                        no_native_history=ns["no_native"])
+        if recipient is None:
+            recipient = "you" if agent == s["coordinator"] else s["coordinator"]
         t0 = time.time()
         self.store.update_task(task_id, status="running", started=t0)
         usage = {}
@@ -194,8 +213,6 @@ class SessionRunner:
             elif t == "runtime.session":
                 self.store.update_task(task_id, model=e.get("model"), model_source=e.get("model_source"),
                                        runtime_session=e.get("session_id"))
-                if e.get("session_id") and agent in ("claude", "agy"):
-                    self.resume_ids[agent] = e["session_id"]
                 self.ev("runtime.session", kind="runtime", sender=agent, round=round, task_id=task_id,
                         meta={k: e.get(k) for k in ("model", "model_source", "permission_mode")})
             elif t == "output.chunk":
@@ -203,6 +220,8 @@ class SessionRunner:
                         meta={"withheld": e.get("withheld"), "count": e.get("count"), "has_body": not e.get("withheld")},
                         body=None if e.get("withheld") else {"text": e.get("text", "")})
             elif t in ("tool.started", "tool.completed", "runtime.denial", "runtime.error", "runtime.reasoning_step"):
+                if t == "tool.started":
+                    self.audit_independence(agent, task_id, round, (e.get("summary") or "") + " " + str(e.get("output") or ""))
                 self.ev(t, kind="runtime", sender=agent, round=round, task_id=task_id,
                         meta={k: e.get(k) for k in ("tool", "tool_id", "status", "exit_code", "note")} | {"has_body": True},
                         body={"summary": e.get("summary", ""), "output": e.get("output", "")})
@@ -238,6 +257,7 @@ class SessionRunner:
         finally:
             if slot:
                 slot.release()
+            self.native_after(task_id, agent, ns, locals().get("env") or {}, usage)
         text = env.get("result_text") or ""
         pr = env.get("peer_result") or {}
         status = classify(env, text)
@@ -264,6 +284,8 @@ class SessionRunner:
                      "cancelled": "terminated by you", "failed": "the call failed"}.get(status, "")})
         self.register_artifacts(task_id, agent, env)
         res = Result(task_id, agent, status, text, pr, env)
+        if self.blind_round and allow_consult:
+            allow_consult = False      # round 1 is independent: no agent may consult another before it closes
         if allow_consult and isinstance(pr.get("consult"), dict) and status in ("completed", "partial"):
             res = self.consult(res, role, msg_type, task, round, step_key, recipient)
         return res
@@ -280,11 +302,13 @@ class SessionRunner:
             return res
         self.ev("consult.routed", task_id=res.task_id, sender="router", recipient=target, meta={
             "from": res.agent, "note": "routed by the studio; the requesting agent did not call anyone itself"})
-        ans = self.call(target, f"consulted by {config.AGENT_LABEL[res.agent]}", "question", q, round, step_key + "-consult",
+        ans = self.call(target, f"consulted by {config.AGENT_LABEL[res.agent]}", "answer", q, round, step_key + "-consult",
                         recipient=res.agent)
+        answer = ans.text if ans.ok and ans.text.strip() else (
+            f"(no usable answer: the call ended with status '{ans.status}'. State in your result that this input is missing.)")
         follow = self.call(res.agent, role, "response", task + "\n\nYou asked another agent a question. Use the answer below "
                            "and give your complete, final answer to the task.", round, step_key + "-after-consult",
-                           context=f"### Your question to {config.AGENT_LABEL[target]}\n{q}\n\n### Answer\n{ans.text}",
+                           context=f"### Your question to {config.AGENT_LABEL[target]}\n{q}\n\n### Answer (status: {ans.status})\n{answer}",
                            recipient=recipient)
         return follow if follow.ok else res
 
@@ -326,10 +350,23 @@ class SessionRunner:
 
     # ------------------------------------------------------------------ user participation
     def take_inbox(self, agent):
+        """Messages for this agent. A message to everyone is delivered to EACH participant once (not consumed by the
+        first agent that happens to be dispatched); it leaves the queue when every participant has received it."""
         with self.lock:
-            coord = self.s["coordinator"]
-            mine = [m for m in self.inbox if m["target"] in (agent, "all") or (m["target"] == "coordinator" and agent == coord)]
-            self.inbox = [m for m in self.inbox if m not in mine]
+            s = self.s
+            coord = s["coordinator"]
+            parts = set((s.get("routing") or {}).get("participants") or [coord])
+            mine = []
+            for m in self.inbox:
+                got = m.setdefault("delivered", [])
+                if agent in got:
+                    continue
+                if m["target"] == agent or m["target"] == "all" or (m["target"] == "coordinator" and agent == coord):
+                    got.append(agent)
+                    mine.append(m)
+            self.inbox = [m for m in self.inbox if not (
+                (m["target"] == "all" and parts <= set(m.get("delivered", []))) or
+                (m["target"] != "all" and m.get("delivered")))]
         return mine
 
     def post_user(self, target, kind, text, reply_to=None):
@@ -366,6 +403,100 @@ class SessionRunner:
                         "is kept, not discarded; new dispatches and the final verification use the new version",
                 "has_body": True}, body={"constraints": nb.get("constraints"), "acceptance": nb.get("acceptance")})
         return v
+
+    # ------------------------------------------------------------------ native agent history
+    def native_plan(self, agent, perm, role, thread):
+        """Decide, before launch, which native session this call uses. One thread per agent per Studio session,
+        continued while that is safe; a separate session for the independent verifier, for a second parallel call of
+        the same agent, for Codex outside read mode, after the user continued the thread elsewhere, or when the
+        thread's context has grown large. Sensitive sessions keep nothing natively unless explicitly authorised."""
+        s = self.s
+        st = self.settings()
+        folder = config.DATA / "native" / self.sid / agent
+        title = f"Agent Studio · {(s.get('title') or 'session')[:60]} · {role}"
+        out = {"resume": "", "new_id": "", "folder": folder, "title": title, "key": None, "kind": "thread",
+               "no_native": bool(s.get("sensitive")) and not (s["settings"].get("native_history_authorization") or "")}
+        if out["no_native"]:
+            out["kind"] = "none (sensitive session: not kept in the agent's own history)"
+            return out
+        key = agent if thread == "main" else f"{agent}:{thread}-{uuid.uuid4().hex[:4]}"
+        with self.lock:
+            th = self.threads.get(key)
+            can = bool(th and not th["busy"] and th.get("native_id") and th["mode"] == perm and st.get("resume_sessions", True)
+                       and not (agent == "codex" and perm != "read"))
+            if can:
+                fp = native.fingerprint(agent, th["native_id"])
+                if th.get("fp") and fp and fp != th["fp"]:
+                    self.ev("native.user_continued", meta={"agent": agent, "native_id": th["native_id"],
+                            "note": "this conversation changed outside Studio since Studio last used it; Studio starts a "
+                                    "new linked session and gives it the full context instead of writing into yours"})
+                    can = False
+                elif th.get("tokens", 0) > 150000:
+                    self.ev("native.rollover", meta={"agent": agent, "native_id": th["native_id"], "tokens": th["tokens"],
+                            "note": "the agent's conversation is large; a new linked session starts with the full context"})
+                    can = False
+            if can:
+                th["busy"] = True
+                out.update(resume=th["native_id"], key=key, kind="continued")
+                return out
+            if th and th["busy"]:
+                key = f"{agent}:parallel-{uuid.uuid4().hex[:4]}"
+            new = {"native_id": None, "busy": True, "mode": perm, "fp": None, "tokens": 0,
+                   "kind": "thread" if key == agent else "separate"}
+            if agent == "claude":
+                new["native_id"] = out["new_id"] = str(uuid.uuid4())
+            self.threads[key] = new
+            out.update(key=key, kind=new["kind"])
+        return out
+
+    def native_after(self, task_id, agent, ns, env, usage):
+        """Record the native session a finished call really used (ids only). Never invents an id."""
+        if ns["no_native"] or not ns["key"]:
+            return
+        nid = env.get("native_session") or (self.store.task(task_id) or {}).get("runtime_session") or None
+        loc = None
+        with self.lock:
+            th = self.threads.get(ns["key"])
+            if th is None:
+                return
+            if ns["resume"] and nid and nid != ns["resume"]:
+                self.ev("native.mismatch", task_id=task_id, meta={"agent": agent, "expected": ns["resume"], "got": nid,
+                        "note": "the agent returned a different session id; recorded as a separate session"})
+            if nid:
+                th["native_id"] = nid
+            th["busy"] = False
+            loc = native.locate(agent, th["native_id"]) if th.get("native_id") else None
+            th["fp"] = [loc["bytes"], round(loc["mtime"], 3)] if loc else None
+            th["tokens"] = ctx_tokens(usage) or th.get("tokens", 0)
+            if not loc:            # nothing was saved under this id (failed first call): never resume it
+                self.threads.pop(ns["key"], None)
+        if not nid or not native.UUID.match(nid):
+            return
+        kind = {"continued": "one conversation per agent (continued)", "thread": "one conversation per agent",
+                "separate": "separate conversation"}.get(ns["kind"], ns["kind"])
+        if ":verifier" in ns["key"]:
+            kind = "separate conversation (independent verifier)"
+        perm = (self.store.task(task_id) or {}).get("perm_mode")
+        cont = (native.CONTINUATION[agent] if not (agent == "codex" and perm != "read")
+                else "not continued: Codex outside read mode starts a new session per call")
+        self.store.native_upsert(self.sid, agent, nid, kind, ns["title"], ns["folder"], task_id, "kept by the agent CLI", cont)
+        self.store.update_task(task_id, runtime_session=nid)
+        self.ev("native.recorded", task_id=task_id, meta={"agent": agent, "native_id": nid, "continued": bool(ns["resume"]),
+                "transcript_found": bool(loc), "kind": kind})
+
+    def audit_independence(self, agent, task_id, round, text):
+        """Flag (never hide) a tool call that reaches for other agents' work during an independent round."""
+        if not self.blind_round or not text:
+            return
+        t = text.lower().replace("/", "\\")
+        marks = ["content.sqlite", "meta.sqlite", "\\deliverables\\", ".claude\\projects", ".codex\\sessions",
+                 "antigravity-cli\\conversations"] + [f"\\native\\{self.sid.lower()}\\{o}" for o in config.AGENTS if o != agent]
+        hit = next((m for m in marks if m in t), None)
+        if hit:
+            self.independence_risk.append({"agent": agent, "task": task_id, "mark": hit})
+            self.ev("independence.at_risk", task_id=task_id, round=round, meta={"agent": agent, "matched": hit,
+                    "note": "during an independent round this agent ran a tool that touches a place where other agents' "
+                            "work or histories are stored; round 1 is reported as not guaranteed independent"})
 
     # ------------------------------------------------------------------ control
     def pause(self):
@@ -494,46 +625,84 @@ class SessionRunner:
                 r.agent: r.pr.get("position") for r in r2}})
         self.synthesize(coord, r1, r2, 3)
 
+    def ledger_block(self, entries, limit=6000):
+        out = []
+        for rnd, r in entries:
+            body = r.text.strip()[:limit] if r.ok and r.text.strip() else f"(no answer: {r.status}; treat as unknown, not as agreement)"
+            out.append(f"### Round {rnd}: {config.AGENT_LABEL[r.agent]} (status: {r.status})\n{body}")
+        return "\n\n".join(out)
+
     def run_discussion(self, route):
+        """Plan-driven discussion. Round 1: every participant works independently and in parallel (its own task from
+        the user's plan, or the request from its own angle); no consults. Rounds 2..N: every participant sees all
+        contributions so far (its own included), names specific weaknesses, answers criticism of its own work and
+        revises. Then the coordinator writes the final deliverable from the full ledger, and a verifier checks it."""
         coord = route["coordinator"]
-        resp = [a for a in route["participants"] if a != coord]
+        parts = route["participants"]
         st = self.settings()
-        prop = self.call(coord, "proposer", "proposal", "Make a concrete proposal that answers the session request.", 1, "d1-proposal",
-                         allow_consult=True)
-        history = [prop]
-        unresolved = []
-        rnd = 1
-        while rnd < int(st["max_rounds"]) and prop.ok and not self.synth_now:
-            rnd += 1
-            ctx = self.results_block([prop], "Current proposal")
-            crit = self.parallel([(a, "respondent", "critique",
-                                   "Critique the current proposal. Check its facts against the sources. Add to your peer-result "
-                                   "block: \"position\": \"agree\" or \"object\", and \"objections\": [specific, checkable points].",
-                                   rnd, f"d{rnd}-critique-{a}", ctx) for a in resp], st)
-            history += crit
-            objecting = [c for c in crit if c.ok and str(c.pr.get("position", "")).lower() != "agree"]
-            unresolved = [f"{config.AGENT_LABEL[c.agent]}: {o}" for c in objecting for o in (c.pr.get("objections") or ["objects (no detail)"])]
-            self.ev("round.completed", round=rnd, meta={"label": "critique round complete", "positions": {
-                c.agent: c.pr.get("position") or c.status for c in crit}})
-            if not objecting:
-                self.ev("discussion.converged", round=rnd, meta={"note": "every respondent agreed"})
+        pl = route.get("plan") or {}
+        rounds = max(1, min(int(pl.get("rounds") or route.get("rounds") or 2), int(st["max_rounds"])))
+        sources = bool(self.brief().get("attachments"))
+        angle = {"claude": "story, wording and judgement", "codex": "feasibility, structure and anything that can be checked",
+                 "agy": "visual direction and an outside view"}
+        jobs = []
+        for a in parts:
+            own = (pl.get("assignments") or {}).get(a)
+            task = (f"Round 1 of {rounds}: independent contribution. Your task from Tarek's plan: {own}" if own else
+                    f"Round 1 of {rounds}: independent contribution. Answer the session request from your own angle "
+                    f"({angle.get(a, 'your strengths')}).")
+            task += ("\nYou have not seen any other agent's work and must not look for it (no Agent Studio data, no other "
+                     "agent's history). Work only from the request" + (" and the attached sources." if sources else "."))
+            jobs.append((a, "round 1: independent contribution", "proposal", task, 1, f"d1-{a}"))
+        self.blind_round = True
+        try:
+            r1 = self.parallel(jobs, st, recipient="all")
+        finally:
+            self.blind_round = False
+        ledger = [(1, r) for r in r1]
+        self.ev("round.completed", round=1, meta={"label": "independent contributions complete",
+                "statuses": {r.agent: r.status for r in r1},
+                "independence": "at risk" if self.independence_risk else "no cross-reads observed"})
+        objections = []
+        for rnd in range(2, rounds + 1):
+            if self.synth_now:
+                self.ev("round.skipped", round=rnd, meta={"note": "you asked to finish now: remaining rounds skipped"})
                 break
-            if rnd >= int(st["max_rounds"]) or self.synth_now:
+            active = list(dict.fromkeys(r.agent for (_, r) in ledger if r.ok))
+            if len(active) < 2:
+                self.ev("round.skipped", round=rnd, meta={"note": "fewer than two usable contributions: nothing to discuss"})
                 break
-            prop = self.call(coord, "proposer", "response", "Respond to the objections below: accept, reject with evidence, "
-                             "and give your revised proposal.", rnd, f"d{rnd}-response",
-                             context=self.results_block(objecting, "Objection"), allow_consult=True)
-            history.append(prop)
-        if unresolved:
-            self.ev("discussion.limit", meta={"note": "stopped with unresolved objections (round limit or synthesis requested)",
-                                              "unresolved": unresolved})
-        self.unresolved_extra = unresolved
-        dec = self.call(coord, "decision owner", "decision",
-                        "Write the final decision. State which objections you accepted, which remain unresolved and why.",
-                        rnd + 1, "decision", context=self.results_block(history, "Discussion message"))
-        self.set_final(dec, "decision")
-        if dec.ok:
-            self.verify(route.get("verifier") or resp[0], dec, rnd + 2)
+            ctx = self.ledger_block(ledger)
+            task = (f"Round {rnd} of {rounds}: critique and revise. Read every contribution below (yours included). "
+                    "Name the most important weakness in the OTHER agents' contributions as specific, checkable points"
+                    + (" (check facts against the attached sources)" if sources else "") +
+                    ", say what you accept from them, answer any criticism of your own work, and give your revised "
+                    "contribution. Do not simply agree. Add to your peer-result block: \"position\": \"agree\" or "
+                    "\"object\", \"objections\": [...], \"accepted\": [...].")
+            crit = self.parallel([(a, f"round {rnd}: critique and revision", "critique", task, rnd, f"d{rnd}-{a}", ctx)
+                                  for a in active], st, recipient="all")
+            ledger += [(rnd, c) for c in crit]
+            for c in crit:
+                if c.ok:
+                    objections += [f"{config.AGENT_LABEL[c.agent]} (round {rnd}): {o}" for o in (c.pr.get("objections") or [])]
+            positions = {c.agent: (c.pr.get("position") or "not stated") if c.ok else f"unknown ({c.status})" for c in crit}
+            self.ev("round.completed", round=rnd, meta={"label": f"round {rnd} complete", "positions": positions})
+            if (len(crit) == len(parts) and all(c.ok for c in crit)
+                    and all(str(c.pr.get("position", "")).lower() == "agree" for c in crit)):
+                self.ev("discussion.converged", round=rnd, meta={"note": "every participant answered and agreed"})
+                break
+        self.objections_raised = objections
+        syn = self.call(coord, "final synthesis", "decision",
+                        "Write the final deliverable for the session request, using the whole discussion below. Meet every "
+                        "item Tarek asked for. Credit where each adopted idea came from. Add to your peer-result block: "
+                        "\"changes_by_agent\": {\"claude\": [...], \"codex\": [...], \"agy\": [...]} (what changed because "
+                        "of each agent; only real changes), and \"unresolved\": [...] (disagreements that are still open, "
+                        "with who holds which view). Never claim agreement from an agent that did not give it.",
+                        rounds + 1, "synthesis", context=self.ledger_block(ledger), recipient="you")
+        self.set_final(syn, "final answer")
+        self.ledger = ledger
+        if syn.ok:
+            self.verify(route.get("verifier") or next(a for a in parts if a != coord), syn, rounds + 2, ledger=ledger)
 
     def run_team(self, route):
         coord = route["coordinator"]
@@ -622,30 +791,42 @@ class SessionRunner:
             if it not in self.inbox:
                 continue
             ctx = ""
+            if target in (it.get("delivered") or []):     # already delivered earlier: show it again explicitly
+                ctx = f"### Tarek's message (also given to you earlier)\n[{it['kind']}] {it['text']}\n\n"
             if it.get("reply_to"):
                 ref = next((e for e in self.store.events(self.sid, after=int(it["reply_to"]) - 1, limit=1)), None)
                 if ref and ref.get("body"):
                     ctx = f"### The message Tarek refers to ({config.AGENT_LABEL.get(ref['sender'], ref['sender'])})\n{ref['body'].get('text', '')}"
             final = getattr(self, "final", None)
             if final and final.text and not ctx:
-                ctx = f"### Current final result\n{final.text[:6000]}"
-            r = self.call(target, "follow-up", "response", "Respond to Tarek's message in the updates section. If it changes "
-                          "the deliverable, give the revised deliverable in full.", 50, f"follow-{it['event_seq']}",
-                          context=ctx, follow_up=True)
+                ctx += f"### Current final result\n{final.text[:6000]}"
+            try:
+                r = self.call(target, "follow-up", "response", "Respond to Tarek's message. If it changes "
+                              "the deliverable, give the revised deliverable in full.", 50, f"follow-{it['event_seq']}",
+                              context=ctx.strip() or None, follow_up=True)
+            finally:
+                with self.lock:   # a follow-up answers each message once: it always leaves the queue (no re-run loop)
+                    self.inbox = [m for m in self.inbox if m is not it]
             if r.ok and it["kind"] in ("correction", "constraint", "message", "source") and target == coord:
                 self.set_final(r, "revised by follow-up")
 
     # ------------------------------------------------------------------ verification and final result
-    def verify(self, verifier, res, rnd):
+    def verify(self, verifier, res, rnd, ledger=None):
         if verifier == res.agent:
             verifier = next(a for a in config.AGENTS if a != res.agent)
         b = self.brief()
+        ctx = (f"### Tarek's request (check every item he asked for)\n{b.get('request', '')}\n\n"
+               f"### Acceptance criteria\n{b.get('acceptance') or '(none given separately: use the request itself)'}\n\n"
+               f"### Deliverable by {config.AGENT_LABEL[res.agent]}\n{res.text}")
+        if ledger:
+            ctx += ("\n\n### Discussion record (use ONLY to check claims about the process, e.g. who suggested what)\n"
+                    + self.ledger_block(ledger, limit=2500))
         v = self.call(verifier, "independent verifier", "verification",
-                      "Verify the deliverable below against the acceptance criteria and the sources. Recompute any number "
-                      "you can. Add to your peer-result block: \"verdict\": \"PASS\" or \"FAIL\", and \"criteria\": "
+                      "Verify the deliverable against Tarek's request and the acceptance criteria. Recompute any number you "
+                      "can. For each criterion say met true or false; if you cannot check it with what you have, say met "
+                      "null and why. Add to your peer-result block: \"verdict\": \"PASS\" or \"FAIL\", and \"criteria\": "
                       "[{\"criterion\": \"...\", \"met\": true, \"evidence\": \"...\"}].", rnd, f"verify-{res.task_id[-4:]}",
-                      context=f"### Deliverable by {config.AGENT_LABEL[res.agent]}\n{res.text}\n\n### Acceptance criteria\n"
-                              f"{b.get('acceptance') or '(none given: check correctness against the request and sources)'}")
+                      context=ctx, recipient="you", thread="verifier")
         self.verification = v
 
     def finalize(self, cancelled=False, error=None):
@@ -662,11 +843,14 @@ class SessionRunner:
                 issues.append(f"{config.AGENT_LABEL[t['agent']]} {t['role']}: {t['status']}"
                               + (f" ({(t['outcome'] or {}).get('error')})" if (t['outcome'] or {}).get("error") else ""))
         if final:
-            issues += [f"{config.AGENT_LABEL[final.agent]} reports unresolved: {u}" for u in (final.pr.get("unresolved") or [])]
+            issues += [f"{config.AGENT_LABEL[final.agent]}: still open: {u}" for u in (final.pr.get("unresolved") or [])]
+        unchecked = []
         if ver:
-            issues += [f"verifier: criterion not met: {c.get('criterion')} ({c.get('evidence', '')})"
-                       for c in ver.pr.get("criteria") or [] if isinstance(c, dict) and not c.get("met")]
-        issues += getattr(self, "unresolved_extra", []) or []
+            crit = [c for c in ver.pr.get("criteria") or [] if isinstance(c, dict)]
+            issues += [f"verifier: not met: {c.get('criterion')} ({c.get('evidence', '')})" for c in crit if c.get("met") is False]
+            unchecked = [c.get("criterion") for c in crit if c.get("met") is None]
+            issues += [f"verifier could not check: {c}" for c in unchecked]
+            issues += [f"{config.AGENT_LABEL[ver.agent]} (verifier): {u}" for u in (ver.pr.get("unresolved") or [])]
         issues += [f"input files changed during task {t}" for t in tripwire_bad]
         if cancelled:
             status = "cancelled"
@@ -678,6 +862,8 @@ class SessionRunner:
             status = final.status if final.status != "timeout" else "partial"
         elif s["routing"].get("pattern") == "direct" or not ver:
             status = "completed_unverified" if final.status == "completed" else "partial"
+        elif verdict == "PASS" and final.status == "completed" and not tripwire_bad and ver.ok and unchecked:
+            status = "checked_with_gaps"
         elif verdict == "PASS" and final.status == "completed" and not tripwire_bad and ver.ok:
             status = "verified"
         else:
@@ -707,7 +893,12 @@ class SessionRunner:
         outcome = {"status": status, "final_task": final.task_id if final else None, "final_agent": final.agent if final else None,
                    "final_label": getattr(self, "final_label", None), "final_artifact": final_aid,
                    "verification": {"by": ver.agent, "task": ver.task_id, "verdict": verdict or "none",
-                                    "criteria": ver.pr.get("criteria") or [], "status": ver.status} if ver else None,
+                                    "criteria": ver.pr.get("criteria") or [], "status": ver.status,
+                                    "participant": any(t["agent"] == ver.agent and t["id"] != ver.task_id for t in tasks),
+                                    "unchecked": unchecked} if ver else None,
+                   "objections_raised": getattr(self, "objections_raised", []) or [],
+                   "changes_by_agent": (final.pr.get("changes_by_agent") if final and isinstance(final.pr.get("changes_by_agent"), dict) else {}),
+                   "independence_risk": self.independence_risk,
                    "system_checks": {"tripwire_violations": tripwire_bad, "tasks": len(tasks),
                                      "task_statuses": {t["id"]: t["status"] for t in tasks}},
                    "unresolved": issues, "usage": usage, "error": error}
@@ -750,6 +941,9 @@ class Manager:
                              "content_note": "conversation content is kept in memory only and lost on restart"
                                              if retention == "ephemeral" else "conversation content is stored locally"})
         self.store.add_event(sid, "session.routed", meta={**route, "has_body": False})
+        if (route.get("plan") or {}).get("explicit"):
+            self.store.add_event(sid, "plan.understood", meta={**route["plan"], "pattern": route["pattern"],
+                                 "note": "read from your request; correct it with a message if this is not what you meant"})
         if planned > int(st["confirm_calls"]) and not confirmed:
             self.store.update_session(sid, status="awaiting_confirmation")
             self.store.add_event(sid, "confirmation.required", meta={
@@ -766,8 +960,15 @@ class Manager:
             self.runner(sid).start()
 
     def recover(self):
-        """After a restart: running sessions become 'interrupted'; nothing is re-dispatched automatically."""
+        """After a restart: running sessions become 'interrupted'; nothing is re-dispatched automatically.
+        Also maps native session ids already recorded on earlier tasks (ids only; ephemeral sessions skipped)."""
         import subprocess
+        try:
+            n = native.backfill(self.store)
+            if n:
+                self.store.diag("native backfill", mapped=n)
+        except Exception as ex:
+            self.store.diag("native backfill failed", err=str(ex))
         for s in self.store.sessions(limit=1000):
             if s["status"] not in ("running", "paused", "created"):
                 continue
@@ -781,7 +982,8 @@ class Manager:
                     notes.append(f"{t['id']}: ask_peer logged '{found.get('task_status')}' after the studio stopped; "
                                  "its answer was not captured")
                 else:
-                    notes.append(f"{t['id']}: process state unknown when the studio stopped")
+                    notes.append(f"{t['id']}: outcome unknown (the studio stopped while it ran); it is not re-run "
+                                 "automatically. Check the agent's own history before re-running it")
                 if pid:
                     out = subprocess.run(["powershell", "-NoProfile", "-Command",
                                           f"(Get-CimInstance Win32_Process -Filter 'ProcessId={int(pid)}').CommandLine"],
@@ -791,6 +993,11 @@ class Manager:
                         notes.append(f"{t['id']}: orphaned process tree {pid} terminated (owned by this session)")
                 self.store.update_task(t["id"], status="interrupted")
             self.store.update_session(s["id"], status="interrupted")
+            for t in self.store.tasks(s["id"]):
+                if t["status"] == "interrupted" and t.get("runtime_session"):
+                    loc = native.locate(t["agent"], t["runtime_session"])
+                    notes.append(f"{t['id']}: the agent's own conversation {t['runtime_session']} "
+                                 + ("exists; open it to see how far it got" if loc else "was not found"))
             self.store.add_event(s["id"], "session.interrupted", meta={
                 "notes": notes, "content_available": s["content_available"],
                 "note": "the studio restarted; resume continues from the last checkpoint (completed steps are reused, not re-run)"

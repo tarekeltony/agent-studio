@@ -37,6 +37,10 @@ class CallSpec:
     external_ok: str = ""
     resume_session: str = ""
     budget_usd: float = None
+    new_session_id: str = ""        # claude: start the native session with this UUID
+    workspace: str = ""             # stable per-agent folder under <data>/native/<session>/<agent>
+    title: str = ""                 # "Agent Studio · <title> · <role>": first prompt line and Claude session name
+    no_native_history: bool = False # sensitive sessions: keep nothing in the agent's own history
 
     def validate(self):
         if self.agent not in config.AGENTS:
@@ -50,6 +54,15 @@ class CallSpec:
             raise ValueError("timeout out of range")
         if self.resume_session and not all(c.isalnum() or c == "-" for c in self.resume_session):
             raise ValueError("invalid session id")
+        if self.new_session_id and not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", self.new_session_id):
+            raise ValueError("invalid new session id")
+        if self.workspace:
+            from pathlib import Path
+            ws = Path(self.workspace).resolve()
+            if not ws.is_relative_to((config.DATA / "native").resolve()):
+                raise ValueError("workspace must be inside the Studio native folder")
+        if self.title and ("\n" in self.title or len(self.title) > 160):
+            raise ValueError("invalid title")
 
 
 class Handle:
@@ -165,6 +178,15 @@ class LiveAdapter:
             cmd += ["--resume-session", spec.resume_session]
         if spec.budget_usd:
             cmd += ["--budget-usd", str(float(spec.budget_usd))]
+        if spec.workspace:
+            os.makedirs(spec.workspace, exist_ok=True)
+            cmd += ["--workspace", spec.workspace]
+        if spec.title:
+            cmd += ["--title", spec.title]
+        if spec.new_session_id and spec.agent == "claude" and not spec.resume_session:
+            cmd += ["--new-session-id", spec.new_session_id]
+        if spec.no_native_history:
+            cmd.append("--no-native-history")
         env = {k: v for k, v in os.environ.items() if k not in ("PEER_DEPTH", "PEER_SELF")}  # the service is not a peer
         env["PYTHONIOENCODING"] = "utf-8"
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, text=True,
