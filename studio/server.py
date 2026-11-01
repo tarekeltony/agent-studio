@@ -1,0 +1,439 @@
+import sys
+"""Local web service. Loopback only, per-start session token, Host and Origin validation, no shell endpoint.
+
+All mutation endpoints require the X-Studio-Token header (or ?token= for EventSource/downloads) AND a same-origin
+request. File access is limited to uploads, approved roots and registered deliverables.
+"""
+import asyncio
+import copy
+import json
+import os
+import re
+import secrets
+import time
+import uuid
+from pathlib import Path
+
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, StreamingResponse
+
+from . import config, health, router
+from .adapters import CallSpec, load_adapter
+from .orchestrator import Manager
+from .store import Store
+
+TOKEN = os.environ.get("STUDIO_TOKEN_OVERRIDE") or secrets.token_urlsafe(32)
+store = Store()
+adapter = load_adapter()
+mgr = Manager(store, adapter)
+app = FastAPI(title="Agent Studio", docs_url=None, redoc_url=None, openapi_url=None)
+SETTINGS_FILE = config.DATA / "settings.json"
+
+
+def allowed_hosts():
+    return {f"127.0.0.1:{config.PORT}", f"localhost:{config.PORT}", "testserver"}
+
+
+@app.middleware("http")
+async def guard(request: Request, call_next):
+    host = request.headers.get("host", "")
+    if host not in allowed_hosts():                        # DNS-rebinding protection
+        return PlainTextResponse("host not allowed", status_code=403)
+    path = request.url.path
+    if path.startswith("/api/"):
+        tok = request.headers.get("x-studio-token") or request.query_params.get("token")
+        if not tok or not secrets.compare_digest(tok, TOKEN):
+            return JSONResponse({"error": "missing or invalid studio token"}, status_code=401)
+        if request.method not in ("GET", "HEAD"):
+            origin = request.headers.get("origin")
+            if origin and origin not in {f"http://127.0.0.1:{config.PORT}", f"http://localhost:{config.PORT}"}:
+                return JSONResponse({"error": "cross-origin request refused"}, status_code=403)
+            if request.headers.get("sec-fetch-site") in ("cross-site",):
+                return JSONResponse({"error": "cross-site request refused"}, status_code=403)
+    resp = await call_next(request)
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    resp.headers["Referrer-Policy"] = "no-referrer"
+    resp.headers["Content-Security-Policy"] = ("default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+                                               "connect-src 'self'; frame-ancestors 'none'")
+    return resp
+
+
+def load_settings():
+    try:
+        return copy.deepcopy({**config.DEFAULT_SETTINGS, **json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))})
+    except Exception:
+        return copy.deepcopy(config.DEFAULT_SETTINGS)   # deep copy: nested modes/allow_mcp must never be shared between sessions
+
+
+def clean_settings(d):
+    st = load_settings()
+    for k in ("max_rounds", "max_parallel", "timeout_s", "confirm_calls", "max_calls_hard"):
+        if k in d and d[k] is not None:
+            st[k] = int(d[k])
+    st["max_rounds"] = max(1, min(st["max_rounds"], 8))
+    st["max_parallel"] = max(1, min(st["max_parallel"], 3))
+    st["timeout_s"] = max(60, min(st["timeout_s"], 3600))
+    st["max_calls_hard"] = max(1, min(st.get("max_calls_hard", 40), 80))
+    if "claude_budget_usd" in d:
+        st["claude_budget_usd"] = float(d["claude_budget_usd"]) if d["claude_budget_usd"] not in (None, "") else None
+    if "web" in d:
+        st["web"] = bool(d["web"])
+    if "resume_sessions" in d:
+        st["resume_sessions"] = bool(d["resume_sessions"])
+    if isinstance(d.get("modes"), dict):
+        for a, m in d["modes"].items():
+            if a in config.AGENTS and m in ("read", "work", "full"):
+                st["modes"][a] = m
+    if isinstance(d.get("allow_mcp"), dict):
+        for a, lst in d["allow_mcp"].items():
+            if a in config.AGENTS and isinstance(lst, list):
+                st["allow_mcp"][a] = [x for x in lst if isinstance(x, str) and re.fullmatch(r"[\w\-]{1,120}", x)]
+    if isinstance(d.get("approved_roots"), list):
+        st["approved_roots"] = [str(Path(p)) for p in d["approved_roots"] if isinstance(p, str) and Path(p).is_dir()]
+    return st
+
+
+# ---------------------------------------------------------------- pages
+@app.get("/", response_class=HTMLResponse)
+def index():
+    html = (config.WEB / "index.html").read_text(encoding="utf-8")
+    fixture = getattr(adapter, "is_fixture", False)
+    return html.replace("__STUDIO_TOKEN__", TOKEN).replace("__FIXTURE__", "1" if fixture else "0")
+
+
+@app.get("/static/{name}")
+def static(name: str):
+    if not re.fullmatch(r"[\w.\-]+\.(css|js|svg|png)", name):
+        raise HTTPException(404)
+    p = config.WEB / name
+    if not p.is_file():
+        raise HTTPException(404)
+    return FileResponse(p, headers={"Cache-Control": "no-cache"})
+
+
+# ---------------------------------------------------------------- health and settings
+@app.get("/api/health")
+def api_health(force: int = 0):
+    return {"agents": health.snapshot(bool(force)), "adapter": adapter.name, "fixture": getattr(adapter, "is_fixture", False),
+            "bind": f"{config.HOST}:{config.PORT}"}
+
+
+@app.post("/api/agents/{agent}/check")
+def api_check(agent: str):
+    if agent not in config.AGENTS:
+        raise HTTPException(404)
+    tid = f"check-{agent}-{uuid.uuid4().hex[:6]}"
+    events = []
+    spec = CallSpec(agent=agent, brief={"objective": "Connection check. Reply with the single word READY. Do not use tools."},
+                    task_id=tid, caller="studio-health", timeout_s=180)
+    h = adapter.start(spec, events.append)
+    env = h.wait()
+    model = next((e.get("model") for e in events if e.get("type") == "runtime.session"), None)
+    ok = env.get("transport") == "ok" and "READY" in (env.get("result_text") or "").upper()
+    return {"agent": agent, "connected": ok, "transport": env.get("transport"), "task_status": env.get("task_status"),
+            "duration_s": env.get("duration_s"), "model_reported": model, "usage": env.get("usage"),
+            "error": env.get("error") or (env.get("stderr_tail") or "")[-200:], "task_id": tid}
+
+
+@app.get("/api/settings")
+def get_settings():
+    return load_settings()
+
+
+@app.put("/api/settings")
+async def put_settings(request: Request):
+    st = clean_settings(await request.json())
+    SETTINGS_FILE.write_text(json.dumps(st, indent=1), encoding="utf-8")
+    return st
+
+
+@app.post("/api/route-preview")
+async def route_preview(request: Request):
+    d = await request.json()
+    r = router.decide(d.get("request", ""), d.get("attachments") or [], d.get("mode", "auto"), d.get("coordinator", "auto"),
+                      d.get("constraints", ""), d.get("acceptance", ""))
+    r["planned_calls"] = router.planned_calls(r, load_settings())
+    return r
+
+
+# ---------------------------------------------------------------- uploads and sources
+@app.post("/api/uploads")
+async def upload(file: UploadFile = File(...), session_hint: str = Form("new")):
+    name = re.sub(r"[^\w.\- ]", "_", Path(file.filename or "file").name)[:120]
+    d = config.DATA / "uploads" / time.strftime("%Y%m%d") / uuid.uuid4().hex[:8]
+    d.mkdir(parents=True, exist_ok=True)
+    p = d / name
+    data = await file.read()
+    if len(data) > 50 * 1024 * 1024:
+        raise HTTPException(413, "file larger than 50 MB")
+    p.write_bytes(data)
+    return {"path": str(p), "name": name, "bytes": len(data)}
+
+
+@app.post("/api/sources/by-path")
+async def source_by_path(request: Request):
+    d = await request.json()
+    p = Path(d.get("path", "")).resolve()
+    roots = [Path(r).resolve() for r in load_settings()["approved_roots"]]
+    if not p.is_file() or not any(str(p).lower().startswith(str(r).lower() + os.sep) for r in roots):
+        raise HTTPException(403, "only files inside an approved root (Settings) can be attached by path")
+    return {"path": str(p), "name": p.name, "bytes": p.stat().st_size}
+
+
+def check_attachments(atts):
+    roots = [config.DATA / "uploads"] + [Path(r) for r in load_settings()["approved_roots"]]
+    out = []
+    for a in atts or []:
+        p = Path(a.get("path", "")).resolve()
+        if not p.is_file() or not any(str(p).lower().startswith(str(r.resolve()).lower()) for r in roots):
+            raise HTTPException(403, f"attachment outside uploads and approved roots: {p.name}")
+        out.append({"path": str(p), "name": p.name, "bytes": p.stat().st_size})
+    return out
+
+
+# ---------------------------------------------------------------- sessions
+@app.get("/api/sessions")
+def list_sessions(q: str = "", status: str = "all"):
+    out = []
+    for s in store.sessions(q or None, status):
+        out.append({k: s[k] for k in ("id", "title", "created", "updated", "status", "mode", "coordinator", "retention",
+                                       "sensitive", "fixture", "content_available")})
+    return out
+
+
+@app.post("/api/sessions")
+async def create_session(request: Request):
+    d = await request.json()
+    req = (d.get("request") or "").strip()
+    if not req:
+        raise HTTPException(400, "request is empty")
+    mode = d.get("mode", "auto")
+    coord = d.get("coordinator", "auto")
+    if mode not in ("auto", "team", "review", "discussion", "direct") or coord not in ("auto", *config.AGENTS):
+        raise HTTPException(400, "invalid mode or coordinator")
+    if mode == "direct" and coord == "auto":
+        coord = "auto"
+    st = clean_settings(d.get("settings") or {})
+    # Modes without an enforced write boundary (Codex work, any full, Claude work + shell) need an explicit,
+    # per-session acknowledgement: a dropdown default must never silently select them.
+    unenforced = [f"{a} {m}" for a, m in st["modes"].items() if m == "full" or (a == "codex" and m == "work")]
+    if unenforced and not d.get("unenforced_ack"):
+        raise HTTPException(400, f"{', '.join(unenforced)} has no enforced write boundary. Tick the acknowledgement for "
+                                 "this session, or use read mode (enforced for all three agents).")
+    st["unenforced_ack"] = bool(unenforced)
+    st["sensitive_authorization"] = (d.get("sensitive_authorization") or "").strip()[:300]
+    st["external_authorization"] = (d.get("external_authorization") or "").strip()[:300]
+    sensitive = bool(d.get("sensitive")) or bool(st["sensitive_authorization"])
+    retention = d.get("retention") if d.get("retention") in ("persist", "ephemeral") else None
+    if sensitive and retention == "persist" and not d.get("persistence_approved"):
+        retention = "ephemeral"
+    sid = mgr.create(req, mode, coord, d.get("constraints", ""), d.get("acceptance", ""),
+                     check_attachments(d.get("attachments")), st, sensitive, retention, confirmed=bool(d.get("confirmed")))
+    return {"id": sid}
+
+
+@app.get("/api/sessions/{sid}")
+def get_session(sid: str):
+    s = store.session(sid)
+    if not s:
+        raise HTTPException(404)
+    s["settings"] = {k: v for k, v in s["settings"].items() if k not in ("sensitive_authorization", "external_authorization")} | {
+        "sensitive_authorized": bool(s["settings"].get("sensitive_authorization")),
+        "external_authorized": bool(s["settings"].get("external_authorization"))}
+    s["tasks"] = store.tasks(sid)
+    s["artifacts"] = store.artifacts(sid)
+    s["brief"] = store.brief(sid)
+    s["brief_versions"] = store.brief_versions(sid)
+    s["original_brief"] = store.brief(sid, 1)
+    s["last_seq"] = store.last_seq(sid)
+    r = mgr.runners.get(sid)
+    s["live"] = {"busy": bool(r and r.busy), "paused": bool(r and r.paused),
+                 "queued_messages": [{"target": m["target"], "kind": m["kind"], "seq": m["event_seq"]} for m in (r.inbox if r else [])]}
+    return s
+
+
+@app.get("/api/sessions/{sid}/events")
+def get_events(sid: str, after: int = 0):
+    if not store.session(sid):
+        raise HTTPException(404)
+    return store.events(sid, after)
+
+
+@app.get("/api/sessions/{sid}/stream")
+async def stream(sid: str, request: Request, after: int = 0, limit: int = 0):
+    """SSE. Resumes after Last-Event-ID (or ?after=), so reconnects never duplicate events. ?limit=N closes after N
+    events (used by tests and one-shot clients; browsers leave it unset)."""
+    if not store.session(sid):
+        raise HTTPException(404)
+    last = int(request.headers.get("last-event-id") or after or 0)
+
+    async def gen():
+        nonlocal last
+        yield "retry: 2000\n\n"
+        idle, sent = 0, 0
+        while True:
+            if await request.is_disconnected():
+                break
+            evs = store.events(sid, last, limit=500)
+            for e in evs:
+                last = e["seq"]
+                sent += 1
+                yield f"id: {e['seq']}\nevent: studio\ndata: {json.dumps(e, ensure_ascii=False)}\n\n"
+                if limit and sent >= limit:
+                    return
+            if not evs:
+                idle += 1
+                if idle % 30 == 0:
+                    yield ": keepalive\n\n"
+                await asyncio.sleep(0.4)
+            else:
+                idle = 0
+    return StreamingResponse(gen(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+@app.post("/api/sessions/{sid}/messages")
+async def post_message(sid: str, request: Request):
+    d = await request.json()
+    if not store.session(sid):
+        raise HTTPException(404)
+    target = d.get("target", "coordinator")
+    kind = d.get("kind", "message")
+    if target not in ("coordinator", "all", *config.AGENTS) or kind not in ("message", "source", "correction", "constraint", "question"):
+        raise HTTPException(400, "invalid target or kind")
+    text = (d.get("text") or "").strip()
+    atts = check_attachments(d.get("attachments"))
+    if atts:
+        b = store.brief(sid)
+        nb = {k: v for k, v in b.items() if k != "version"}
+        nb["attachments"] = (nb.get("attachments") or []) + atts
+        store.put_brief(sid, b["version"] + 1, nb)
+        store.add_event(sid, "source.added", sender="you", meta={"files": [a["name"] for a in atts], "brief_version": b["version"] + 1})
+        text = (text + "\n" if text else "") + "New source file(s) attached: " + ", ".join(a["name"] for a in atts)
+    if not text:
+        raise HTTPException(400, "empty message")
+    e = mgr.runner(sid).post_user(target, kind, text, d.get("reply_to"))
+    return {"seq": e["seq"]}
+
+
+@app.post("/api/sessions/{sid}/brief")
+async def update_brief(sid: str, request: Request):
+    d = await request.json()
+    v = mgr.runner(sid).update_brief(d.get("constraints"), d.get("acceptance"))
+    return {"version": v}
+
+
+@app.post("/api/sessions/{sid}/control")
+async def control(sid: str, request: Request):
+    d = await request.json()
+    act = d.get("action")
+    r = mgr.runner(sid)
+    if act == "pause":
+        r.pause()
+    elif act == "resume":
+        r.resume()
+    elif act == "cancel":
+        r.cancel()
+    elif act == "synthesize":
+        r.request_synthesis()
+    elif act == "confirm":
+        mgr.confirm(sid)
+    else:
+        raise HTTPException(400, "unknown action")
+    return {"ok": True}
+
+
+@app.get("/api/sessions/{sid}/export")
+def export(sid: str, format: str = "md"):
+    s = store.session(sid)
+    if not s:
+        raise HTTPException(404)
+    evs = store.events(sid)
+    if format == "json":
+        data = {"session": s, "brief_versions": [store.brief(sid, v) for v in store.brief_versions(sid)],
+                "tasks": store.tasks(sid), "artifacts": store.artifacts(sid), "events": evs}
+        return JSONResponse(data, headers={"Content-Disposition": f'attachment; filename="{sid}.json"'})
+    lines = [f"# {s['title']}", "", f"- Session: {sid}", f"- Status: {s['status']}", f"- Pattern: {s['mode']}, coordinator {s['coordinator']}",
+             f"- Retention: {s['retention']}", ""]
+    b = store.brief(sid, 1)
+    if b:
+        lines += ["## Original request", b.get("request", ""), "", "## Acceptance criteria", b.get("acceptance") or "(none)", ""]
+    else:
+        lines += ["## Original request", "(content not retained)", ""]
+    for e in evs:
+        if e["type"] in ("agent.message", "user.message", "final.result", "assignment.dispatched"):
+            who = e["sender"]
+            txt = (e.get("body") or {}).get("text") if e.get("body") else "(content not retained)"
+            lines += [f"### [{e['seq']}] {who} to {e['recipient'] or '-'} ({e['type']}, {e['msg_type'] or ''}, round {e['round']})", txt or "", ""]
+        elif e["type"].startswith(("task.", "control.", "brief.", "artifact.")):
+            lines.append(f"- [{e['seq']}] {e['type']} {json.dumps(e['meta'], ensure_ascii=False)[:300]}")
+    return PlainTextResponse("\n".join(lines), headers={"Content-Disposition": f'attachment; filename="{sid}.md"'})
+
+
+@app.delete("/api/sessions/{sid}")
+def delete_session(sid: str, keep_deliverables: int = 1):
+    r = mgr.runners.get(sid)
+    if r and r.busy:
+        raise HTTPException(409, "cancel the session before deleting it")
+    if not keep_deliverables:
+        import shutil
+        shutil.rmtree(config.DATA / "deliverables" / sid, ignore_errors=True)
+    store.delete_session(sid)
+    mgr.runners.pop(sid, None)
+    return {"deleted": sid, "deliverables_kept": bool(keep_deliverables)}
+
+
+@app.delete("/api/history")
+def clear_history(content_only: int = 1):
+    busy = [sid for sid, r in mgr.runners.items() if r.busy]
+    if busy:
+        raise HTTPException(409, "sessions are running")
+    if content_only:
+        store.clear_content()
+        return {"cleared": "conversation content (metadata kept)"}
+    for s in store.sessions(limit=10000):
+        store.delete_session(s["id"])
+    return {"cleared": "all sessions (deliverables kept on disk)"}
+
+
+@app.get("/api/history/handoffs")
+def handoffs(limit: int = 100):
+    recs = []
+    for p in sorted(config.TEAM_LOGS.glob("*.jsonl"))[-2:]:
+        for line in open(p, encoding="utf-8", errors="ignore"):
+            try:
+                recs.append(json.loads(line))
+            except ValueError:
+                pass
+    return {"note": "metadata only: ask_peer logs never keep message content", "records": recs[-limit:][::-1]}
+
+
+# ---------------------------------------------------------------- artifacts
+def artifact_or_404(aid):
+    a = store.artifact(aid)
+    if not a:
+        raise HTTPException(404)
+    p = Path(a["path"]).resolve()
+    if not str(p).lower().startswith(str((config.DATA / "deliverables").resolve()).lower()) or not p.is_file():
+        raise HTTPException(404)
+    return a, p
+
+
+@app.get("/api/artifacts/{aid}/download")
+def download(aid: str):
+    a, p = artifact_or_404(aid)
+    return FileResponse(p, filename=f"v{a['version']}-{a['name']}", headers={"X-Content-Type-Options": "nosniff"})
+
+
+@app.get("/api/artifacts/{aid}/preview")
+def preview(aid: str):
+    a, p = artifact_or_404(aid)
+    if p.suffix.lower() in (".md", ".txt", ".csv", ".json", ".py", ".log") and p.stat().st_size < 400_000:
+        return {"kind": "text", "text": p.read_text(encoding="utf-8", errors="replace"), "pii": bool(a["pii"])}
+    return {"kind": "binary", "note": "no inline preview for this file type; download or open the folder", "pii": bool(a["pii"])}
+
+
+@app.post("/api/artifacts/{aid}/open-folder")
+def open_folder(aid: str):
+    a, p = artifact_or_404(aid)
+    os.startfile(str(p.parent))  # opens Explorer on the deliverables folder only (never executes the file)
+    return {"opened": str(p.parent)}

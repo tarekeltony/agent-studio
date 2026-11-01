@@ -1,0 +1,42 @@
+"""Paths, limits and constants. Data lives under data/ in five separate areas:
+  meta.sqlite      persistent session/task/event/artifact METADATA (no message bodies)
+  content.sqlite   conversation CONTENT (message bodies, briefs); skipped for ephemeral sessions
+  logs/            redacted runtime diagnostics (no content)
+  deliverables/    user deliverables, versioned, never pruned with workspaces
+  tmp/             per-call temporary files (briefs, event streams), deleted after each call
+Agent task workspaces stay where ask_peer.py puts them (~/.ai-context/team/workspaces, 30-day prune).
+"""
+import os
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+DATA = Path(os.environ.get("STUDIO_DATA", ROOT / "data"))
+WEB = ROOT / "web"
+HOME = Path.home()
+ASK_PEER = HOME / ".ai-context" / "scripts" / "ask_peer.py"
+REGISTRY = HOME / ".ai-context" / "CAPABILITIES" / "peer_capabilities.json"
+PEER_ROUTING = HOME / ".ai-context" / "PEER_ROUTING.md"
+TEAM_LOGS = HOME / ".ai-context" / "team" / "logs"
+WORKSPACES = HOME / ".ai-context" / "team" / "workspaces"
+
+AGENTS = ["claude", "codex", "agy"]
+AGENT_LABEL = {"claude": "Claude", "codex": "Codex", "agy": "agy"}
+HOST = "127.0.0.1"          # loopback only; the app is never published to the LAN by default
+PORT = int(os.environ.get("STUDIO_PORT", "8765"))
+
+DEFAULT_SETTINGS = {
+    "max_rounds": 3,            # discussion rounds / review comparison rounds
+    "max_parallel": 3,          # concurrent agent calls per session
+    "timeout_s": 600,           # per-call timeout passed to ask_peer (kill_tree on expiry)
+    "claude_budget_usd": None,  # passed as --max-budget-usd (only Claude supports a budget cap)
+    "confirm_calls": 8,         # planned calls above this need explicit confirmation
+    "max_calls_hard": 40,       # absolute ceiling of agent calls per session (consultations included)
+    "web": False,               # web egress for peers (blocked for sensitive inputs by ask_peer)
+    "modes": {"claude": "read", "codex": "read", "agy": "read"},
+    "allow_mcp": {"claude": [], "codex": [], "agy": []},
+    "approved_roots": [],       # extra folders whose files may be attached by path
+    "resume_sessions": True,    # per-agent continuity where safe (claude, agy); codex is always stateless
+}
+
+for sub in ("logs", "deliverables", "tmp", "uploads"):
+    (DATA / sub).mkdir(parents=True, exist_ok=True)

@@ -1,0 +1,319 @@
+import sys
+"""Session store. Metadata and content are separate databases; ephemeral sessions keep content in memory only.
+
+Events carry a unique id and a per-session monotonically increasing seq. Clients resume with ?after=<seq>, so a
+reconnect never duplicates a message and never triggers a dispatch (dispatches happen only in the orchestrator).
+"""
+import json
+import re
+import sqlite3
+import threading
+import time
+import uuid
+
+from . import config
+
+META_SCHEMA = """
+CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, title TEXT, created REAL, updated REAL, status TEXT,
+  mode TEXT, coordinator TEXT, retention TEXT, sensitive INTEGER, fixture INTEGER, settings TEXT, routing TEXT,
+  outcome TEXT);
+CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY, session_id TEXT, agent TEXT, role TEXT, round INTEGER,
+  step_key TEXT, status TEXT, perm_mode TEXT, enforcement TEXT, started REAL, ended REAL, usage TEXT, model TEXT,
+  model_source TEXT, runtime_session TEXT, outcome TEXT, brief_version INTEGER, created REAL);
+CREATE TABLE IF NOT EXISTS events(id TEXT PRIMARY KEY, session_id TEXT, seq INTEGER, ts REAL, type TEXT, kind TEXT,
+  sender TEXT, recipient TEXT, round INTEGER, task_id TEXT, msg_type TEXT, observed INTEGER, meta TEXT,
+  UNIQUE(session_id, seq));
+CREATE TABLE IF NOT EXISTS artifacts(id TEXT PRIMARY KEY, session_id TEXT, task_id TEXT, owner TEXT, name TEXT,
+  version INTEGER, path TEXT, sha256 TEXT, bytes INTEGER, verification TEXT, pii INTEGER, kind TEXT, created REAL);
+CREATE INDEX IF NOT EXISTS ev_s ON events(session_id, seq);
+"""
+CONTENT_SCHEMA = """
+CREATE TABLE IF NOT EXISTS event_body(event_id TEXT PRIMARY KEY, session_id TEXT, body TEXT);
+CREATE TABLE IF NOT EXISTS briefs(session_id TEXT, version INTEGER, body TEXT, created REAL, PRIMARY KEY(session_id, version));
+CREATE TABLE IF NOT EXISTS task_io(task_id TEXT PRIMARY KEY, session_id TEXT, brief TEXT, result TEXT);
+"""
+
+
+def redact(s, n=120):
+    s = re.sub(r"[\w.+-]+@[\w-]+\.[\w.]+", "<email>", str(s))
+    s = re.sub(r"\d{4,}", "<num>", s)
+    return re.sub(r"\s+", " ", s)[:n]
+
+
+class Store:
+    def __init__(self, data_dir=None):
+        d = data_dir or config.DATA
+        self._paths = {"meta": str(d / "meta.sqlite"), "content": str(d / "content.sqlite")}
+        self._local = threading.local()      # one connection per thread: sqlite connections are not thread-safe
+        self.meta.executescript(META_SCHEMA)
+        self.content.executescript(CONTENT_SCHEMA)
+        self.lock = threading.RLock()        # serialises writes (and seq allocation) across threads
+        self.mem = {}          # ephemeral content: session_id -> {"event": {}, "brief": {}, "task": {}}
+        self.listeners = []    # callables(session_id, seq) for push notification
+        self.log_path = d / "logs" / ("studio-" + time.strftime("%Y-%m") + ".log")
+
+    def _conn(self, which):
+        c = getattr(self._local, which, None)
+        if c is None:
+            c = sqlite3.connect(self._paths[which], timeout=15)
+            c.execute("PRAGMA journal_mode=WAL")
+            c.execute("PRAGMA busy_timeout=15000")
+            setattr(self._local, which, c)
+        return c
+
+    @property
+    def meta(self):
+        return self._conn("meta")
+
+    @property
+    def content(self):
+        return self._conn("content")
+
+    # ---------------------------------------------------------------- diagnostics (redacted, never content)
+    def diag(self, msg, **kw):
+        line = time.strftime("%Y-%m-%dT%H:%M:%S") + " " + msg + " " + " ".join(f"{k}={redact(v, 80)}" for k, v in kw.items())
+        with open(self.log_path, "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+
+    # ---------------------------------------------------------------- sessions
+    def ephemeral(self, sid):
+        r = self.meta.execute("SELECT retention FROM sessions WHERE id=?", (sid,)).fetchone()
+        return bool(r and r[0] == "ephemeral")
+
+    def create_session(self, title, mode, coordinator, retention, sensitive, settings, fixture=False):
+        sid = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
+        with self.lock:
+            self.meta.execute("INSERT INTO sessions VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                              (sid, title, time.time(), time.time(), "created", mode, coordinator, retention,
+                               int(sensitive), int(fixture), json.dumps(settings), "{}", "{}"))
+            self.meta.commit()
+            if retention == "ephemeral":
+                self.mem[sid] = {"event": {}, "brief": {}, "task": {}}
+        return sid
+
+    def update_session(self, sid, **kw):
+        with self.lock:
+            for k, v in kw.items():
+                if isinstance(v, (dict, list)):
+                    v = json.dumps(v)
+                self.meta.execute(f"UPDATE sessions SET {k}=?, updated=? WHERE id=?", (v, time.time(), sid))
+            self.meta.commit()
+
+    def session(self, sid):
+        r = self.meta.execute("SELECT * FROM sessions WHERE id=?", (sid,)).fetchone()
+        if not r:
+            return None
+        cols = [c[0] for c in self.meta.execute("SELECT * FROM sessions LIMIT 0").description]
+        s = dict(zip(cols, r))
+        for k in ("settings", "routing", "outcome"):
+            s[k] = json.loads(s[k] or "{}")
+        s["content_available"] = (s["retention"] != "ephemeral") or (sid in self.mem)
+        return s
+
+    def sessions(self, q=None, status=None, limit=200):
+        rows = self.meta.execute("SELECT id FROM sessions ORDER BY created DESC LIMIT ?", (limit,)).fetchall()
+        out = []
+        for (sid,) in rows:
+            s = self.session(sid)
+            if status and status != "all":
+                groups = {"active": ("running", "paused", "awaiting_confirmation", "created"),
+                          "attention": ("blocked", "failed", "interrupted", "partial", "awaiting_confirmation", "completed_unverified"),
+                          "verified": ("verified",), "cancelled": ("cancelled",)}
+                if s["status"] not in groups.get(status, (status,)):
+                    continue
+            if q and q.lower() not in (s["title"] or "").lower() and q.lower() not in sid:
+                continue
+            out.append(s)
+        return out
+
+    def delete_session(self, sid):
+        with self.lock:
+            for t in ("events", "tasks", "artifacts", "sessions"):
+                self.meta.execute(f"DELETE FROM {t} WHERE {'id' if t == 'sessions' else 'session_id'}=?", (sid,))
+            for t in ("event_body", "briefs", "task_io"):
+                self.content.execute(f"DELETE FROM {t} WHERE session_id=?", (sid,))
+            self.meta.commit()
+            self.content.commit()
+            self.mem.pop(sid, None)
+
+    def clear_content(self, sid=None):
+        """Removes conversation content but keeps metadata (history then shows 'content not retained')."""
+        with self.lock:
+            if sid:
+                for t in ("event_body", "briefs", "task_io"):
+                    self.content.execute(f"DELETE FROM {t} WHERE session_id=?", (sid,))
+                self.mem.pop(sid, None)
+            else:
+                for t in ("event_body", "briefs", "task_io"):
+                    self.content.execute(f"DELETE FROM {t}")
+                self.mem.clear()
+            self.content.commit()
+
+    # ---------------------------------------------------------------- content helpers
+    def _put(self, sid, table, key, body):
+        if self.ephemeral(sid):
+            if sid in self.mem:
+                self.mem[sid][table][key] = body
+            return
+        with self.lock:
+            if table == "event":
+                self.content.execute("INSERT OR REPLACE INTO event_body VALUES(?,?,?)", (key, sid, json.dumps(body)))
+            elif table == "brief":
+                self.content.execute("INSERT OR REPLACE INTO briefs VALUES(?,?,?,?)", (sid, key, json.dumps(body), time.time()))
+            elif table == "task":
+                cur = self.content.execute("SELECT brief, result FROM task_io WHERE task_id=?", (key,)).fetchone()
+                brief = body.get("brief", json.loads(cur[0]) if cur and cur[0] else None)
+                result = body.get("result", json.loads(cur[1]) if cur and cur[1] else None)
+                self.content.execute("INSERT OR REPLACE INTO task_io VALUES(?,?,?,?)",
+                                     (key, sid, json.dumps(brief), json.dumps(result)))
+            self.content.commit()
+
+    def _get(self, sid, table, key):
+        if self.ephemeral(sid):
+            return (self.mem.get(sid) or {}).get(table, {}).get(key)
+        if table == "event":
+            r = self.content.execute("SELECT body FROM event_body WHERE event_id=?", (key,)).fetchone()
+        elif table == "brief":
+            r = self.content.execute("SELECT body FROM briefs WHERE session_id=? AND version=?", (sid, key)).fetchone()
+        else:
+            r = self.content.execute("SELECT brief, result FROM task_io WHERE task_id=?", (key,)).fetchone()
+            return {"brief": json.loads(r[0]) if r and r[0] else None, "result": json.loads(r[1]) if r and r[1] else None} if r else None
+        return json.loads(r[0]) if r else None
+
+    def put_brief(self, sid, version, body):
+        self._put(sid, "brief", version, body)
+
+    def brief(self, sid, version=None):
+        if version is None:
+            if self.ephemeral(sid):
+                vs = list((self.mem.get(sid) or {}).get("brief", {}).keys())
+                version = max(vs) if vs else None
+            else:
+                r = self.content.execute("SELECT MAX(version) FROM briefs WHERE session_id=?", (sid,)).fetchone()
+                version = r[0] if r else None
+            if version is None:
+                return None
+        b = self._get(sid, "brief", version)
+        if b is not None:
+            b = dict(b, version=version)
+        return b
+
+    def brief_versions(self, sid):
+        if self.ephemeral(sid):
+            return sorted((self.mem.get(sid) or {}).get("brief", {}).keys())
+        return [r[0] for r in self.content.execute("SELECT version FROM briefs WHERE session_id=? ORDER BY version", (sid,))]
+
+    def put_task_io(self, sid, task_id, **body):
+        self._put(sid, "task", task_id, body)
+
+    def task_io(self, sid, task_id):
+        return self._get(sid, "task", task_id)
+
+    # ---------------------------------------------------------------- events
+    def add_event(self, sid, type, kind="system", sender="router", recipient=None, round=None, task_id=None,
+                  msg_type=None, observed=True, meta=None, body=None):
+        with self.lock:
+            r = self.meta.execute("SELECT COALESCE(MAX(seq),0) FROM events WHERE session_id=?", (sid,)).fetchone()
+            seq = r[0] + 1
+            eid = uuid.uuid4().hex
+            self.meta.execute("INSERT INTO events VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                              (eid, sid, seq, time.time(), type, kind, sender, recipient, round, task_id, msg_type,
+                               int(bool(observed)), json.dumps(meta or {})))
+            self.meta.commit()
+            if body is not None:
+                self._put(sid, "event", eid, body)
+            self.diag("event", s=sid, seq=seq, type=type, sender=sender, task=task_id or "")
+        for fn in list(self.listeners):
+            try:
+                fn(sid, seq)
+            except Exception:
+                pass
+        return {"id": eid, "seq": seq}
+
+    def events(self, sid, after=0, limit=5000):
+        rows = self.meta.execute("SELECT id, seq, ts, type, kind, sender, recipient, round, task_id, msg_type, observed, meta "
+                                 "FROM events WHERE session_id=? AND seq>? ORDER BY seq LIMIT ?", (sid, after, limit)).fetchall()
+        out = []
+        for r in rows:
+            e = dict(id=r[0], seq=r[1], ts=r[2], type=r[3], kind=r[4], sender=r[5], recipient=r[6], round=r[7],
+                     task_id=r[8], msg_type=r[9], observed=bool(r[10]), meta=json.loads(r[11] or "{}"))
+            body = self._get(sid, "event", e["id"])
+            e["body"] = body
+            e["content_retained"] = body is not None or not e["meta"].get("has_body")
+            out.append(e)
+        return out
+
+    def last_seq(self, sid):
+        r = self.meta.execute("SELECT COALESCE(MAX(seq),0) FROM events WHERE session_id=?", (sid,)).fetchone()
+        return r[0]
+
+    # ---------------------------------------------------------------- tasks
+    def create_task(self, sid, task_id, agent, role, round, step_key, perm_mode, brief_version):
+        with self.lock:
+            self.meta.execute("INSERT INTO tasks VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                              (task_id, sid, agent, role, round, step_key, "queued", perm_mode, None, None, None, "{}",
+                               None, None, None, "{}", brief_version, time.time()))
+            self.meta.commit()
+
+    def update_task(self, task_id, **kw):
+        with self.lock:
+            for k, v in kw.items():
+                if isinstance(v, (dict, list)):
+                    v = json.dumps(v)
+                self.meta.execute(f"UPDATE tasks SET {k}=? WHERE id=?", (v, task_id))
+            self.meta.commit()
+
+    def tasks(self, sid):
+        cols = [c[0] for c in self.meta.execute("SELECT * FROM tasks LIMIT 0").description]
+        out = []
+        for r in self.meta.execute("SELECT * FROM tasks WHERE session_id=? ORDER BY created", (sid,)):
+            t = dict(zip(cols, r))
+            t["usage"] = json.loads(t["usage"] or "{}")
+            t["outcome"] = json.loads(t["outcome"] or "{}")
+            out.append(t)
+        return out
+
+    def task(self, task_id):
+        cols = [c[0] for c in self.meta.execute("SELECT * FROM tasks LIMIT 0").description]
+        r = self.meta.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
+        if not r:
+            return None
+        t = dict(zip(cols, r))
+        t["usage"] = json.loads(t["usage"] or "{}")
+        t["outcome"] = json.loads(t["outcome"] or "{}")
+        return t
+
+    def find_step(self, sid, step_key):
+        r = self.meta.execute("SELECT id FROM tasks WHERE session_id=? AND step_key=? AND status IN "
+                              "('completed','partial','blocked','failed') ORDER BY created DESC LIMIT 1", (sid, step_key)).fetchone()
+        return self.task(r[0]) if r else None
+
+    # ---------------------------------------------------------------- artifacts
+    def add_artifact(self, sid, task_id, owner, name, version, path, sha, size, verification, pii, kind):
+        aid = uuid.uuid4().hex[:12]
+        with self.lock:
+            self.meta.execute("INSERT INTO artifacts VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                              (aid, sid, task_id, owner, name, version, str(path), sha, size, verification, int(pii), kind, time.time()))
+            self.meta.commit()
+        return aid
+
+    def artifacts(self, sid):
+        cols = [c[0] for c in self.meta.execute("SELECT * FROM artifacts LIMIT 0").description]
+        return [dict(zip(cols, r)) for r in self.meta.execute("SELECT * FROM artifacts WHERE session_id=? ORDER BY created", (sid,))]
+
+    def artifact(self, aid):
+        cols = [c[0] for c in self.meta.execute("SELECT * FROM artifacts LIMIT 0").description]
+        r = self.meta.execute("SELECT * FROM artifacts WHERE id=?", (aid,)).fetchone()
+        return dict(zip(cols, r)) if r else None
+
+    def set_artifact_verification(self, sid, verification, task_id=None):
+        with self.lock:
+            if task_id:
+                self.meta.execute("UPDATE artifacts SET verification=? WHERE session_id=? AND task_id=?", (verification, sid, task_id))
+            else:
+                self.meta.execute("UPDATE artifacts SET verification=? WHERE session_id=?", (verification, sid))
+            self.meta.commit()
+
+    def next_version(self, sid, name):
+        r = self.meta.execute("SELECT COALESCE(MAX(version),0) FROM artifacts WHERE session_id=? AND name=?", (sid, name)).fetchone()
+        return r[0] + 1

@@ -1,0 +1,103 @@
+import sys
+"""TEST FIXTURE ONLY. Deterministic fake agents for failure and ordering tests.
+
+Never used by a live session: the service loads this module only when STUDIO_TEST_FIXTURES=1, and every session it
+creates is flagged 'fixture' and shown with a banner. Outputs say FIXTURE so they can never pass for real agent work.
+
+Behaviour is driven by markers in the brief objective:
+  [fixture:timeout]      sleep until cancelled or 30 s     [fixture:fail]        non-zero exit, no envelope
+  [fixture:malformed]    text without a peer-result block  [fixture:blocked]     refused like a boundary block
+  [fixture:artifact]     writes a file and reports it      [fixture:object]      critique says object
+Each answer echoes a unique token per agent so blind-review leak tests can search later briefs for it.
+"""
+import json
+import threading
+import time
+from pathlib import Path
+
+
+class FakeHandle:
+    def __init__(self, spec, on_event):
+        self.spec, self.on_event = spec, on_event
+        self.cancelled = threading.Event()
+        self.pid = 0
+        self.result = None
+        self.t = threading.Thread(target=self._run, daemon=True)
+        self.t.start()
+
+    def _run(self):
+        s = self.spec
+        obj = s.brief.get("objective", "")
+        self.on_event({"type": "runtime.started", "pid": 0, "streaming": True, "granularity": "fixture"})
+        self.on_event({"type": "runtime.session", "session_id": f"fixture-{s.agent}", "model": f"fixture-{s.agent}",
+                       "model_source": "TEST FIXTURE"})
+        if "[fixture:timeout]" in obj:
+            if not self.cancelled.wait(30):
+                self.result = {"transport": "timeout", "task_status": "timeout_partial", "result_text": "", "duration_s": 30}
+            return
+        if "[fixture:fail]" in obj:
+            self.result = {"transport": "exit_1", "task_status": "unreported", "result_text": "", "stderr_tail": "FIXTURE failure"}
+            return
+        if "[fixture:blocked]" in obj:
+            self.result = {"transport": "refused", "task_status": "blocked_boundary",
+                           "error": "FIXTURE: sensitive input authorized for transfer, but this mode has no enforced write boundary"}
+            return
+        token = f"FIXTURE-ANSWER-{s.agent.upper()}-{s.task_id[-4:]}"
+        self.on_event({"type": "tool.started", "tool": "fixture_tool", "tool_id": "t1", "summary": "fixture computation"})
+        time.sleep(0.15)
+        if self.cancelled.is_set():
+            return
+        self.on_event({"type": "tool.completed", "tool": "fixture_tool", "tool_id": "t1", "status": "ok", "summary": "ok"})
+        text = f"{token}: 6 unique active units, capacity 6500 (FIXTURE output, not a real agent)."
+        for i in range(0, len(text), 20):
+            self.on_event({"type": "output.chunk", "text": text[i:i + 20]})
+        pr = {"status": "done", "summary": "fixture answer", "artifacts": [], "evidence": "fixture", "checks": [],
+              "unresolved": []}
+        if "verdict" in obj:
+            pr["verdict"] = "FAIL" if "[fixture:verify-fail]" in obj else "PASS"
+            pr["criteria"] = [{"criterion": "fixture criterion", "met": pr["verdict"] == "PASS", "evidence": "fixture"}]
+        if "position" in obj:
+            pr["position"] = "object" if "[fixture:object]" in obj else "agree"
+            pr["objections"] = ["fixture objection"] if pr["position"] == "object" else []
+        if "workstreams" in obj:
+            pr["workstreams"] = [{"id": "w1", "owner": "codex", "objective": "compute totals", "acceptance": "numbers"},
+                                 {"id": "w2", "owner": "agy", "objective": "write note", "acceptance": "short"}]
+        if "[fixture:artifact]" in obj:
+            ws = Path(s.brief.get("_fixture_ws") or (Path(__file__).parent / "_out"))
+            ws.mkdir(parents=True, exist_ok=True)
+            f = ws / f"{s.task_id}-result.md"
+            f.write_text("# fixture artifact\n6 units, 6500\n", encoding="utf-8")
+            pr["artifacts"] = [str(f)]
+            arts = [{"path": str(f), "exists": True, "inside_workspace": True, "bytes": f.stat().st_size, "sha256": "x"}]
+        else:
+            arts = []
+        if "[fixture:malformed]" in obj:
+            self.result = {"transport": "ok", "task_status": "unreported", "result_text": text, "peer_result": None,
+                           "duration_s": 0, "usage": {"tokens": 10}, "tripwire": "ok (originals unchanged)"}
+            return
+        self.on_event({"type": "usage", "usage": {"tokens": 1234}, "cost_source": "TEST FIXTURE (not a real measurement)"})
+        self.result = {"transport": "ok", "task_status": "done", "result_text": text + "\n```peer-result\n" + json.dumps(pr) + "\n```",
+                       "peer_result": pr, "artifacts": arts, "duration_s": 0, "usage": {"tokens": 1234},
+                       "enforcement": "TEST FIXTURE (no real enforcement)", "tripwire": "ok (originals unchanged)"}
+
+    def wait(self):
+        self.t.join()
+        if self.cancelled.is_set():
+            return {"transport": "cancelled", "task_status": "cancelled", "error": "cancelled by the user"}
+        return self.result
+
+    def cancel(self):
+        self.cancelled.set()
+
+
+class FakeAdapter:
+    name = "TEST FIXTURE"
+    is_fixture = True
+
+    def __init__(self):
+        self.calls = []   # (agent, task_id, brief) for inspection by tests
+
+    def start(self, spec, on_event):
+        spec.validate()
+        self.calls.append((spec.agent, spec.task_id, json.loads(json.dumps(spec.brief))))
+        return FakeHandle(spec, on_event)
