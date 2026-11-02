@@ -72,10 +72,16 @@ class FakeHandle:
             return
         self.on_event({"type": "tool.completed", "tool": "fixture_tool", "tool_id": "t1", "status": "ok", "summary": "ok"})
         text = f"{token}: 6 unique active units, capacity 6500 (FIXTURE output, not a real agent)."
+        for to in ("claude", "codex", "agy"):      # [fixture:ask-<from>-<to>]: this agent asks another one by name
+            if f"[fixture:ask-{s.agent}-{to}]" in obj:
+                text += f" {dict(claude='Claude', codex='Codex', agy='agy')[to]}, please merge this into the draft."
+                self._next = to
         for i in range(0, len(text), 20):
             self.on_event({"type": "output.chunk", "text": text[i:i + 20]})
         pr = {"status": "done", "summary": "fixture answer", "artifacts": [], "evidence": "fixture", "checks": [],
               "unresolved": []}
+        if getattr(self, "_next", None):
+            pr["next"] = self._next
         if "verdict" in obj:
             pr["verdict"] = "FAIL" if "[fixture:verify-fail]" in obj else "PASS"
             pr["criteria"] = [{"criterion": "fixture criterion", "met": pr["verdict"] == "PASS", "evidence": "fixture"}]

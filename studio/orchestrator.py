@@ -31,7 +31,10 @@ DIALOGUE = re.compile(r"(اتكلموا|تكلموا|اتناقشوا|ناقشو
                       r"talk (to|with|among) (each other|yourselves)|chat (among|with) (yourselves|each other)|"
                       r"discuss (it )?(among|between) yourselves|get to know each other|keep talking|"
                       r"have a conversation)", re.I)
-CONTRACT_BLOCK = re.compile(r"```peer-result[\s\S]*?```")   # protocol metadata appended to every reply
+CONTRACT_BLOCK = re.compile(r"```peer-result[\s\S]*?```")
+# an agent addressed by name in another agent's reply (Latin or Arabic spelling)
+AGENT_NAME = {"claude": re.compile(r"\bclaude\b|كلود", re.I), "codex": re.compile(r"\bcodex\b|كودكس|كوديكس", re.I),
+              "agy": re.compile(r"\bagy\b", re.I)}
 
 CONSULT_NOTE = ("If you genuinely need another agent's input, add to your peer-result block: \"consult\": {\"agent\": "
                 "\"claude|codex|agy\", \"question\": \"...\"}. The router decides whether to ask; you cannot call agents yourself.")
@@ -755,6 +758,24 @@ class SessionRunner:
             last = self.group_turn(a, task, rnd, f"{prefix}-{a}")
         if DIALOGUE.search(text or "") and len(members) > 1:
             self.group_discussion(text, members, prefix, rnd + 1, last)
+        else:
+            self.answer_handoffs(members, prefix, rnd, last)
+
+    def answer_handoffs(self, members, prefix, rnd, last):
+        """When the last speaker asks another agent something BY NAME (and names it as next), that agent answers right
+        away, without waiting for Tarek. A few hops at most per message from Tarek; his new message stops it."""
+        limit = int(self.settings().get("group_handoff_turns", 2))
+        for hop in range(1, limit + 1):
+            if not last or not last.ok or self.tarek_wrote():
+                return
+            want = str(last.pr.get("next") or "").lower()
+            said = CONTRACT_BLOCK.sub("", last.text or "")
+            if want not in members or want == last.agent or not AGENT_NAME[want].search(said):
+                return
+            asker = config.AGENT_LABEL[last.agent]
+            last = self.group_turn(want, self.GROUP_NOTE + f"\n{asker} just addressed you by name. It is your turn: answer "
+                                   f"{asker} directly and do what was asked if your permissions allow it (if they do "
+                                   "not, say exactly what you need from Tarek). Keep it short.", rnd, f"{prefix}-reply{hop}-{want}")
 
     def group_discussion(self, text, members, prefix, rnd, last):
         st = self.settings()

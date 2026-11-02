@@ -679,3 +679,30 @@ def test_settings_changed_mid_conversation_apply_to_the_next_call():
     assert nxt["perm"] == "work" and nxt["web"] is True and nxt["effort"] == "high"
     assert any(e["type"] == "settings.changed" for e in events(sid))
     assert c.patch("/api/sessions/nope/settings", json={"web": True}, headers=H).status_code == 404
+
+
+# ---------------------------------------------------------------- an agent asked by name answers without waiting for Tarek (02-Nov)
+def _group_after(text):
+    sid = create(request="hello")
+    wait_any(sid)
+    seq0 = max(e["seq"] for e in events(sid))
+    c.post(f"/api/sessions/{sid}/messages", json={"text": text, "target": "all", "kind": "message"}, headers=H)
+    time.sleep(0.5)
+    s = wait_idle(sid)
+    seq = max(e["seq"] for e in events(sid) if e["type"] == "user.message")
+    return [t["step_key"].split(f"follow-{seq}-")[-1] for t in s["tasks"] if t["step_key"].startswith(f"follow-{seq}-")]
+
+
+def test_agent_asked_by_name_answers_by_itself():
+    steps = _group_after("go on [fixture:ask-agy-claude]")
+    assert steps[-1] == "reply1-claude", steps          # agy (last) asked Claude: Claude answered without Tarek
+
+
+def test_named_requests_stop_after_two_hops():
+    steps = _group_after("go [fixture:ask-agy-claude] [fixture:ask-claude-codex] [fixture:ask-codex-claude]")
+    assert [s for s in steps if s.startswith("reply")] == ["reply1-claude", "reply2-codex"], steps
+
+
+def test_no_handoff_without_a_named_request():
+    steps = _group_after("just say hi")
+    assert not any(s.startswith("reply") for s in steps), steps
