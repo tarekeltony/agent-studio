@@ -33,7 +33,8 @@ BOUNDARY_STANDING_AUTH = ("Tarek, 02-Nov-2026: standing authorization in Agent S
 DEFAULT_SETTINGS = {
     "max_rounds": 3,            # discussion rounds / review comparison rounds
     "max_parallel": 3,          # concurrent agent calls per session
-    "timeout_s": 600,           # per-call timeout passed to ask_peer (kill_tree on expiry)
+    "timeout_s": 1800,          # per-call limit passed to ask_peer (kill_tree on expiry). 02-Nov: 600 s cut off two
+                                # real Claude research workstreams (opus/high, 174 tool steps) before they finished
     "claude_budget_usd": None,  # passed as --max-budget-usd (only Claude supports a budget cap)
     "confirm_calls": 8,         # planned calls above this need explicit confirmation
     "max_calls_hard": 40,       # absolute ceiling of agent calls per session (consultations included)

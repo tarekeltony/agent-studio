@@ -118,6 +118,8 @@ class FakeHandle:
             self.result = {"transport": "ok", "task_status": "unreported", "result_text": text, "peer_result": None,
                            "duration_s": 0, "usage": {"tokens": 10}, "tripwire": "ok (originals unchanged)"}
             return
+        if arts and arts[0].get("inside_workspace"):    # the agent names its file with a relative link, as real agents do
+            text += f" Saved [the result](./{Path(arts[0]['path']).name})."
         self.on_event({"type": "usage", "usage": {"tokens": 1234}, "cost_source": "TEST FIXTURE (not a real measurement)"})
         self.result = {"transport": "ok", "task_status": "done", "result_text": text + "\n```peer-result\n" + json.dumps(pr) + "\n```",
                        "peer_result": pr, "artifacts": arts, "duration_s": 0, "usage": {"tokens": 1234},

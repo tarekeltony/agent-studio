@@ -72,7 +72,16 @@ function rich(src) {
   div.querySelectorAll('p,li,h1,h2,h3,h4,h5,h6,blockquote,td,th,dt,dd,ol,ul').forEach((el) => el.setAttribute('dir', dirOf(el.textContent)));
   div.querySelectorAll('table').forEach((t) => { t.setAttribute('dir', dirOf(t.textContent)); const w = document.createElement('div'); w.className = 'tbl'; t.replaceWith(w); w.appendChild(t); });
   div.querySelectorAll('pre,code').forEach((c) => c.setAttribute('dir', 'ltr'));
-  div.querySelectorAll('a').forEach((a) => { a.target = '_blank'; a.rel = 'noopener noreferrer'; });
+  div.querySelectorAll('a').forEach((a) => {
+    const href = a.getAttribute('href') || '';
+    if (href && !/^(https?:|mailto:)/i.test(href)) {   // a file the agent names (./x.md, a full path): open it in the app
+      let name = href.replace(/\\/g, '/').split('/').pop().split(/[?#]/)[0];
+      try { name = decodeURIComponent(name); } catch (_) {}
+      a.setAttribute('href', '#'); a.setAttribute('data-agentfile', name); a.title = 'Open ' + name;
+      return;
+    }
+    a.target = '_blank'; a.rel = 'noopener noreferrer';
+  });
   div.setAttribute('dir', dirOf(div.textContent));
   return div.outerHTML;
 }
@@ -503,6 +512,10 @@ function taskBubble(it) {
     return `<div class="msg">${av(it.agent)}<div class="bubble live">${head}<div class="livebar"><span class="spin"></span>${what}…${status === 'running' ? ' ' + since(t.started) : ''}</div>${live}</div></div>`;
   }
   const err = (t.outcome && t.outcome.error) || '';
+  if (status === 'timeout') {
+    const lim = Math.round(((S.sess && S.sess.settings && S.sess.settings.timeout_s) || 600) / 60);
+    return `<div class="msg">${av(it.agent)}<div class="bubble failed">${head}<div class="sub">Stopped at the time limit (${lim} min per call) before it finished. Raise "Time limit per call" in Settings for new conversations.</div></div></div>`;
+  }
   return `<div class="msg">${av(it.agent)}<div class="bubble failed">${head}<div class="sub">${esc(cap(TASK_WORD[status] || status))}${err ? ': ' + esc(err) : ''}</div></div></div>`;
 }
 function userBubble(u) {
@@ -833,6 +846,14 @@ function pickFiles() {
 async function control(action) { try { await post(`/api/sessions/${S.sid}/control`, { action }); scheduleRefresh(); } catch (e) { toast(e.message, true); } }
 function modal(title, body, foot = '') { $('modalTitle').textContent = title; $('modalBody').innerHTML = body; $('modalFoot').innerHTML = foot; $('modalBg').classList.add('open'); }
 function closeModal() { $('modalBg').classList.remove('open'); }
+// A file named in an agent's reply: the newest Agent Studio copy with that name (files are imported from the agent's
+// own folder when its call ends), shown in the preview.
+function openAgentFile(name) {
+  const arts = ((S.sess && S.sess.artifacts) || []).filter((a) => a.name.toLowerCase() === String(name || '').toLowerCase());
+  if (!arts.length) { toast(`${name} is not among this conversation's files yet (Details lists them).`, true); return; }
+  arts.sort((a, b) => (b.version || 0) - (a.version || 0) || (b.created || 0) - (a.created || 0));
+  return previewFile(arts[0].id);
+}
 async function previewFile(id) {
   try {
     const r = await api(`/api/artifacts/${id}/preview`);
@@ -900,6 +921,7 @@ function keepDraft() { if ($('box')) S.draft = $('box').value; }
 // ---------------------------------------------------------------- events
 document.addEventListener('click', async (ev) => {
   const t = ev.target.closest('button, a');
+  if (t && t.matches('a[data-agentfile]')) { ev.preventDefault(); return openAgentFile(t.getAttribute('data-agentfile')); }
   if (!t || t.closest('.rich')) return;     // inside rendered agent text only ordinary link navigation happens
   const d = t.dataset;
   if (d.mention) return pickMention(d.mention);
