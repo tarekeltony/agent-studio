@@ -97,13 +97,13 @@ async function openSession(sid, push = true) {
   Object.assign(S, { sid, sess: null, events: [], lastSeq: 0, native: null, target: 'all', msgAtts: [], focusAgent: null, draft: '', hold: false, lastNote: '', soDraft: null });
   if (push) history.replaceState(null, '', '#' + sid);
   closeRail();
-  if (VM.on) VM.queue = [];   // replies queued for the previous conversation are never spoken here
+  if (VM.on) VM.queue = []; VM.hold.clear();   // replies queued for the previous conversation are never spoken here
   try {
     S.sess = await api(`/api/sessions/${sid}`);
     S.events = await api(`/api/sessions/${sid}/events`);
   } catch (e) { toast('Could not open that conversation: ' + e.message, true); return; }
   S.lastSeq = S.events.length ? S.events[S.events.length - 1].seq : 0;
-  if (VM.on) { VM.fromSeq = S.lastSeq; VM.queue = []; }   // speak only what is said from now on, in this conversation
+  if (VM.on) { VM.fromSeq = S.lastSeq; VM.queue = []; VM.hold.clear(); }   // speak only what is said from now on, in this conversation
   S.nearBottom = !S.sess.outcome;
   renderAll();
   if (S.sess.outcome && S.sess.outcome.final_task && !isGroup(S.sess)) { S.scrolledFinal.delete(sid); scrollToFinal(); } else scrollBottom();
@@ -483,6 +483,9 @@ function taskBubble(it) {
   const head = `<div class="meta"><b>${esc(LABEL[it.agent] || it.agent)}</b>${to ? `<span>→ ${esc(to)}</span>` : ''}<span>${esc(roleTxt)}</span>${mtag}
     ${!['completed', 'running', 'queued'].includes(status) ? `<span class="badge ${bad ? 'bad' : 'warn'}">${esc(TASK_WORD[status] || status)}</span>` : ''}
     <span class="when">${esc(clock((msg && msg.ts) || it.ts))}${t.started && t.ended ? ' · ' + dur(t.ended - t.started) : ''}</span></div>`;
+  if (msg && VM.on && VM.hold.has(it.task)) {
+    return `<div class="msg">${av(it.agent)}<div class="bubble live">${head}<div class="livebar"><span class="spin"></span>${esc(LABEL[it.agent] || it.agent)} is about to speak…</div></div></div>`;
+  }
   if (msg) {
     const text = stripContract((msg.body && msg.body.text) || '');
     const long = text.split('\n').length > 14 || text.length > 1400;
@@ -1018,7 +1021,7 @@ window.matchMedia('(max-width: 1023px)').addEventListener('change', (m) => { if 
 // Hands-free: listens all the time while on; a phrase ends after ~0.9 s of silence; the recording (16 kHz WAV) goes to
 // the LOCAL speech worker; the text is sent as a normal message (mentions work by voice too). Replies are spoken in
 // each agent's own voice in arrival order. Speaking while an agent talks stops it (barge-in).
-const VM = { on: false, state: 'off', fromSeq: 0, queue: [], playing: null, preview: null, level: 0, ctx: null, stream: null, node: null,
+const VM = { hold: new Set(), on: false, state: 'off', fromSeq: 0, queue: [], playing: null, preview: null, level: 0, ctx: null, stream: null, node: null,
   buf: [], pre: [], hearing: false, loud: 0, quiet: 0, floor: 0.01, speaker: '' };
 const VOICE_WORDS = () => ({ listening: 'Listening… just talk', hearing: 'Hearing you…', thinking: 'Turning your words into text…',
   speaking: `${LABEL[VM.speaker] || ''} is speaking (talk to interrupt)` });
@@ -1040,11 +1043,11 @@ VM.start = async function () {
   VM.node = VM.ctx.createScriptProcessor(2048, 1, 1);
   VM.node.onaudioprocess = (ev) => VM.onAudio(ev.inputBuffer.getChannelData(0));
   src.connect(VM.node); VM.node.connect(VM.ctx.destination);
-  VM.on = true; VM.state = 'listening'; VM.fromSeq = S.lastSeq; VM.queue = [];
+  VM.on = true; VM.state = 'listening'; VM.fromSeq = S.lastSeq; VM.queue = []; VM.hold.clear();
   renderComposer();
 };
 VM.stop = function () {
-  VM.on = false; VM.state = 'off'; VM.stopPlayback(); VM.queue = [];
+  VM.on = false; VM.state = 'off'; VM.stopPlayback(); VM.queue = []; VM.hold.clear();
   try { VM.node && VM.node.disconnect(); } catch (_) {}
   try { VM.ctx && VM.ctx.close(); } catch (_) {}
   if (VM.stream) VM.stream.getTracks().forEach((t) => t.stop());
@@ -1064,7 +1067,7 @@ VM.onAudio = function (data) {
   if (rms > thr) { VM.loud += step; VM.quiet = 0; } else { VM.quiet += step; if (!VM.hearing) VM.loud = 0; }
   if (!VM.hearing && VM.loud > 0.18) {
     VM.hearing = true; VM.buf = VM.pre.slice(); VM.pre = []; VM.state = 'hearing';
-    if (speaking) { VM.stopPlayback(); VM.queue = []; }                      // barge-in: Tarek talks, the agent stops
+    if (speaking) { VM.stopPlayback(); VM.queue = []; VM.hold.clear(); }                      // barge-in: Tarek talks, the agent stops
   }
   if (VM.hearing) {
     VM.buf.push(chunk);
@@ -1087,12 +1090,28 @@ VM.finish = async function (chunks) {
   } catch (e) { toast('Voice: ' + e.message, true); }
   if (VM.on) { VM.state = VM.playing ? 'speaking' : 'listening'; voiceRefresh(); }
 };
+// A reply is spoken sentence by sentence: a short first piece is ready fast and the rest are prepared while it plays.
+// In voice mode the reply's text appears when its voice starts (VM.hold), so seeing and hearing go together.
+function speechChunks(text) {
+  const parts = String(text || '').replace(/```[\s\S]*?```/g, ' ').split(/(?<=[.!?؟\n])\s+/).map((s) => s.trim()).filter(Boolean);
+  const out = []; let cur = '';
+  for (const p of parts) {
+    const limit = out.length ? 260 : 120;
+    if (cur && (cur + ' ' + p).length > limit) { out.push(cur); cur = p; } else cur = cur ? cur + ' ' + p : p;
+  }
+  if (cur) out.push(cur);
+  return out;
+}
 VM.enqueue = function (agent, text, taskId) {
-  VM.queue.push({ agent, text, taskId, wav: null });
+  const parts = speechChunks(text);
+  if (!parts.length) return;
+  parts.forEach((t, i) => VM.queue.push({ agent, text: t, taskId, first: i === 0, wav: null }));
+  if (taskId) { VM.hold.add(taskId); scheduleRender(); setTimeout(() => VM.reveal(taskId), 15000); }   // never hidden for long
   VM.prefetch(); VM.next();
 };
+VM.reveal = function (taskId) { if (VM.hold.delete(taskId)) scheduleRender(); };
 VM.prefetch = function () {
-  VM.queue.filter((q) => !q.wav).slice(0, 2).forEach((q) => {
+  VM.queue.filter((q) => !q.wav).slice(0, 3).forEach((q) => {
     q.wav = fetch('/api/voice/speak', { method: 'POST', headers: { 'X-Studio-Token': TOKEN, 'Content-Type': 'application/json' }, body: JSON.stringify({ agent: q.agent, text: q.text, task_id: q.taskId }) })
       .then((r) => (r.ok ? r.blob() : null)).catch(() => null);
   });
@@ -1102,9 +1121,10 @@ VM.next = async function () {
   const q = VM.queue.shift(); VM.prefetch();
   VM.playing = 'loading';
   const blob = await q.wav;
-  if (!blob || !VM.on || VM.playing !== 'loading') { if (VM.playing === 'loading') VM.playing = null; VM.next(); return; }
+  if (!blob || !VM.on || VM.playing !== 'loading') { if (q.first) VM.reveal(q.taskId); if (VM.playing === 'loading') VM.playing = null; VM.next(); return; }
   const au = new Audio(URL.createObjectURL(blob));
   VM.playing = au; VM.speaker = q.agent; VM.state = 'speaking'; voiceRefresh();
+  if (q.first) VM.reveal(q.taskId);      // the text appears as the voice starts
   const done = () => { if (VM.playing === au) { VM.playing = null; VM.speaker = ''; if (VM.on && VM.state === 'speaking') { VM.state = 'listening'; voiceRefresh(); } VM.next(); } };
   au.onended = done; au.onerror = done;
   au.play().catch(done);

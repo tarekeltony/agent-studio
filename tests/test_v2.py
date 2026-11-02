@@ -825,3 +825,22 @@ def test_together_request_as_the_first_message():
     steps = [t["step_key"] for t in s["tasks"]]
     assert sorted(k for k in steps if k.startswith("group-draft-")) == ["group-draft-agy", "group-draft-claude", "group-draft-codex"]
     assert any(k.startswith("group-merge-") for k in steps) and s["outcome"]["final_label"].startswith("made together")
+
+
+# ---------------------------------------------------------------- faster voice: sentence pieces, letter check (02-Nov)
+def test_a_piece_of_the_reply_may_use_gemini_but_nothing_else(monkeypatch):
+    gems = []
+    monkeypatch.setattr(_voice, "speak", lambda agent, text, cid, model=None, gemini=None: (gems.append(gemini) or (b"RIFF", "off")))
+    sid = create(mode="direct", coordinator="claude", request="Write one line.")
+    wait_any(sid)
+    m = next(e for e in events(sid) if e["type"] == "agent.message" and (e.get("body") or {}).get("text"))
+    say = lambda t: c.post("/api/voice/speak", json={"agent": "claude", "text": t, "task_id": m["task_id"]}, headers=H)
+    assert say("6 unique active units,   capacity 6500").status_code == 200        # a piece, spacing differs
+    assert say("6 unique active units, capacity 9999").status_code == 200        # not what the agent wrote
+    assert gems[0] and gems[1] is None
+
+
+def test_letter_match_tolerates_stt_spelling_but_not_rewrites():
+    said = "طب بص، أنا شايف إننا نبدأ بالشغل اللي فاضل من امبارح، وبعدين نشوف هنعمل إيه في العرض عشان لسه مخلصناش."
+    assert _voice.letter_match("تمام، أنا راجعت الأرقام وفيه حالتين", "تمام، أنا رجعت الأرقام وفي حالتين") >= _voice.GEMINI_MATCH_MIN
+    assert _voice.letter_match(said, "حسنا، رأينا أن نبدأ بالشغل الفضل من المبارح. ثم نرى ما في العرض؟ لكي لا تخلصنا.") < _voice.GEMINI_MATCH_MIN

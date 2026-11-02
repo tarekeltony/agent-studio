@@ -251,7 +251,8 @@ def _join_wavs(parts):
 GEMINI_VOICES = [("Charon", "Man, calm and deep"), ("Orus", "Man, firm"), ("Puck", "Man, upbeat"),
                  ("Fenrir", "Man, lively"), ("Kore", "Woman, firm"), ("Aoede", "Woman, easy-going"),
                  ("Leda", "Woman, young"), ("Zephyr", "Woman, bright")]
-GEMINI_MATCH_MIN = 0.6     # word match between the agent's text and what the clip says (local STT); below: local voice
+GEMINI_MATCH_MIN = 0.85    # LETTER match between the text and what the clip says (local STT); below: VoiceStudio.
+# Calibrated 02-Nov: faithful clips 0.96-0.99 (STT spelling only), fusha rewrites 0.59-0.62, prompt read aloud 0.77.
 
 
 def gemini_tts(text, model, name, timeout=40):
@@ -298,6 +299,20 @@ def word_match(said, heard):
     return difflib.SequenceMatcher(None, _norm_words(said), _norm_words(heard)).ratio()
 
 
+def letter_match(said, heard):
+    """Spelling-tolerant: compares letters, so STT spelling (رجعت/راجعت) barely counts and short pieces still pass."""
+    import difflib
+    return difflib.SequenceMatcher(None, "".join(_norm_words(said)), "".join(_norm_words(heard))).ratio()
+
+
+CODE_FENCE = re.compile(r"```[\s\S]*?```")
+
+
+def flat(text):
+    """Text as the page splits it for speech: no code blocks, single spaces."""
+    return " ".join(CODE_FENCE.sub(" ", text or "").split())
+
+
 def speak(agent, text, cid, tashkeel_model=None, gemini=None):
     """Speech for one reply. Returns (wav bytes, note).
     gemini = {"model", "name"}: a Gemini voice says it, checked against the text by local STT; if the words changed
@@ -313,9 +328,9 @@ def speak(agent, text, cid, tashkeel_model=None, gemini=None):
                 heard = (listen(wav, "gemini.wav") or {}).get("text") or ""
             except Exception:
                 return wav, "gemini voice (not checked: local STT unavailable)"
-            score = word_match(t, heard)
+            score = letter_match(t, heard)
             if score >= GEMINI_MATCH_MIN:
-                return wav, f"gemini voice (word match {score:.2f})"
+                return wav, f"gemini voice (match {score:.2f})"
             note = f"gemini changed the words (match {score:.2f}): VoiceStudio used"
         except Exception as ex:
             note = f"gemini voice failed ({type(ex).__name__}): VoiceStudio used"

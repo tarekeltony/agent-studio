@@ -282,7 +282,8 @@ async def voice_speak(request: Request):
     if d.get("task_id"):
         tsid, stored = store.task_message(str(d["task_id"]))
         sess = store.session(tsid) if tsid else None
-        if sess and not sess.get("sensitive") and stored and stored.strip() == text.strip():
+        piece = voice.flat(text)       # the page speaks a reply sentence by sentence: each piece must be part of it
+        if sess and not sess.get("sensitive") and stored and piece and piece in voice.flat(stored):
             if st.get("voice_egyptian_tashkeel"):
                 model = st.get("voice_tashkeel_model")
             if st.get("voice_engine", "gemini") == "gemini":
