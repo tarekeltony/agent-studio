@@ -270,3 +270,22 @@ def test_workspace_check_is_lexical_and_still_strict():
     for bad in (str(config.DATA / "native" / "s1" / ".." / ".." / "x"), "C:/Windows", str(config.DATA / "native") + "-evil/a"):
         with pytest.raises(ValueError):
             CallSpec(**base, workspace=bad).validate()
+
+
+def test_agents_talk_to_each_other_when_asked():
+    """02-Nov: 'اتكلموا مع بعض' got one reply each and then silence. Now they keep talking, each seeing the others."""
+    sid = create(request="صباح الخير يا رجالة، اتعرفوا على بعض واتكلموا مع بعض لحد ما ارجع")
+    s = wait_any(sid)
+    talk = [t for t in s["tasks"] if "-talk" in t["step_key"]]
+    assert {t["agent"] for t in talk} == {"claude", "codex", "agy"}
+    assert max(int(t["step_key"].split("-talk")[1].split("-")[0]) for t in talk) == 3      # group_turns default
+    briefs = {tid: b for _, tid, b in calls_for(sid)}
+    first_talk = next(t for t in talk if t["step_key"] == "group-talk1-claude")
+    ctx = json.dumps(briefs[first_talk["id"]], ensure_ascii=False)
+    assert "The conversation so far" in ctx and "**Codex:**" in ctx and "**agy:**" in ctx
+
+
+def test_plain_greeting_does_not_start_a_dialogue():
+    sid = create(request="صباح الخير")
+    s = wait_any(sid)
+    assert not [t for t in s["tasks"] if "-talk" in t["step_key"]]

@@ -122,6 +122,7 @@ function scheduleRefresh() {
 function phase(step) {
   const s = String(step || '').replace(/-(after-)?consult$/, '');
   let m;
+  if ((m = s.match(/-talk(\d+)-/))) return `Talking among themselves · turn ${m[1]}`;
   if (s === 'd1-proposal') return 'Round 1 · proposal';                 // sessions recorded before v2 (one proposer)
   if ((m = s.match(/^d(\d+)-/))) return m[1] === '1' ? 'Round 1 · independent contributions' : `Round ${m[1]} · critique and revision`;
   if (s === 'decision') return 'Final answer';                          // pre-v2 name of the synthesis step

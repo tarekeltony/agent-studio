@@ -25,6 +25,11 @@ from .adapters import CallSpec
 
 PII = re.compile(r"(\b[\w.+-]+@[\w-]+\.[\w.]+\b|\+?\d[\d \-]{8,}\d|\b(salar(y|ies)|iban|passport|national[ _-]?id|iqama|"
                  r"date of birth|dob)\b)", re.I)
+# Tarek asks the agents to talk among themselves (Arabic, Egyptian Arabic or English).
+DIALOGUE = re.compile(r"(اتكلموا|تكلموا|اتناقشوا|ناقشوا|اتعرفوا|تعرفوا|كلموا بعض|مع بعض|بينكم|"
+                      r"talk (to|with|among) (each other|yourselves)|chat (among|with) (yourselves|each other)|"
+                      r"discuss (it )?(among|between) yourselves|get to know each other|keep talking|"
+                      r"have a conversation)", re.I)
 CONTRACT_BLOCK = re.compile(r"```peer-result[\s\S]*?```")   # protocol metadata appended to every reply
 
 CONSULT_NOTE = ("If you genuinely need another agent's input, add to your peer-result block: \"consult\": {\"agent\": "
@@ -603,6 +608,56 @@ class SessionRunner:
         st = self.settings()
         self.group_replies = self.parallel([(a, "group member", "response", self.GROUP_NOTE + "\nAnswer Tarek's message "
                                              "below.", 1, f"group-{a}") for a in route["participants"]], st, recipient="you")
+        if DIALOGUE.search(self.brief().get("request") or ""):
+            self.group_dialogue(self.group_replies, "group", 1)
+
+    def group_dialogue(self, first, prefix, start_round):
+        """Tarek asked the agents to talk to each other: after the first replies, every member sees what the others
+        said and answers them, round by round, each in its own native thread. Stops when Tarek writes again (his
+        message is handled next), when he presses Stop, when every member says it is done, at the turn limit, or before
+        the per-conversation call limit would be crossed."""
+        st = self.settings()
+        turns = max(0, int(st.get("group_turns", 3)))
+        transcript = [(r.agent, CONTRACT_BLOCK.sub("", r.text).strip()) for r in first if r.ok and r.text.strip()]
+        active = [r.agent for r in first if r.ok]
+        if len(active) < 2:
+            return
+        last = first
+        for n in range(1, turns + 1):
+            with self.lock:
+                waiting = bool(self.inbox)
+            if waiting:
+                self.ev("round.skipped", round=start_round + n, meta={"note": "you wrote again: the agents stop talking among "
+                                                                               "themselves and answer you"})
+                return
+            done = [r.agent for r in last if r.ok and str(r.pr.get("conversation", "")).lower() == "done"]
+            if n > 1 and len(done) == len(active):
+                self.ev("round.skipped", round=start_round + n, meta={"note": "every agent said the conversation is done"})
+                return
+            if self.call_count + len(active) > int(st.get("max_calls_hard", 40)):
+                self.ev("limit.reached", meta={"limit": "max_calls_hard", "value": st.get("max_calls_hard", 40),
+                                               "note": "the agents stopped talking: the call limit for this conversation "
+                                                       "would be crossed"})
+                return
+            ctx = "### The conversation so far (latest last)\n" + "\n\n".join(
+                f"**{config.AGENT_LABEL[a]}:** {t[:2500]}" for a, t in transcript[-12:])
+            task = (self.GROUP_NOTE + "\nTarek asked you to talk with each other while he is away. Reply to what the other "
+                    "agents just said: answer any question put to you, react, build on it, and you may ask one of them "
+                    "something. Do not repeat yourself or summarise the whole conversation. Add to your peer-result block "
+                    "\"conversation\": \"continue\" if you have something left to say or ask, or \"done\" if not.")
+
+            def run(a, n=n, ctx=ctx, task=task):
+                return self.call(a, f"group conversation (turn {n})", "response", task, start_round + n,
+                                 f"{prefix}-talk{n}-{a}", context=ctx, recipient="all", follow_up=True)
+            with ThreadPoolExecutor(max_workers=max(1, int(st["max_parallel"]))) as ex:
+                futs = [ex.submit(run, a) for a in active]
+                last = [f.result() for f in futs]
+            transcript += [(r.agent, CONTRACT_BLOCK.sub("", r.text).strip()) for r in last if r.ok and r.text.strip()]
+            self.ev("round.completed", round=start_round + n, meta={"label": f"the agents talked among themselves (turn {n})",
+                    "statuses": {r.agent: r.status for r in last}})
+            active = [r.agent for r in last if r.ok]
+            if len(active) < 2:
+                return
 
     def run_handoff(self, route):
         coord = route["coordinator"]
@@ -868,6 +923,8 @@ class SessionRunner:
         finally:
             with self.lock:   # answered once by each member: the message always leaves the queue (no re-run loop)
                 self.inbox = [m for m in self.inbox if m is not it]
+        if DIALOGUE.search(it.get("text") or ""):
+            self.group_dialogue(outs, f"follow-{it['event_seq']}", 50)
         if not group:
             r = next((o for o in outs if o.agent == coord), None)
             if r and r.ok and it["kind"] in ("correction", "constraint", "message", "source"):
