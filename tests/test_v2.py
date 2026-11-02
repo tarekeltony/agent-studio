@@ -951,3 +951,12 @@ def test_agy_joins_sensitive_conversations_with_full_access_on(monkeypatch):
     sp = {x["agent"]: x for x in specs_for(sid)}
     assert set(sp) == {"claude", "codex", "agy"}
     assert sp["agy"]["no_native"] is False and sp["claude"]["no_native"] is True and sp["codex"]["no_native"] is True
+
+
+
+def test_agy_rejoins_an_older_sensitive_conversation_once_authorized():
+    route = {"members": ["claude", "codex"], "reasons": ["agy is left out: it always keeps its own history, and this "
+                                                         "sensitive conversation has no authorization for that"]}
+    assert router.members(route, True, "") == ["claude", "codex"]
+    assert router.members(route, True, "standing") == ["claude", "codex", "agy"]
+    assert router.members({"members": ["claude"]}, True, "standing") == ["claude"]   # chosen members stay as chosen

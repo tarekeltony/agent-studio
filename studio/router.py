@@ -67,6 +67,8 @@ def members(route, sensitive=False, native_auth=""):
     m = list(route.get("members") or config.AGENTS)
     if sensitive and not native_auth:
         m = [a for a in m if a != "agy"]
+    elif "agy" not in m and any("agy is left out" in r for r in route.get("reasons") or []):
+        m.append("agy")      # left out only for history; now authorized (Tarek's standing choice, 02-Nov): back in
     return m
 
 
