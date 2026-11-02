@@ -596,7 +596,7 @@ class SessionRunner:
     GROUP_NOTE = ("You are in a group conversation in Agent Studio with Claude, Codex and agy. Agent Studio delivers "
                   "Tarek's messages to everyone they are addressed to and each agent answers separately, so speak for "
                   "yourself only; never say you cannot reach or add the other agents. Keep it conversational and short "
-                  "unless Tarek asks for more.")
+                  "unless Tarek asks for more. Reply in the language Tarek writes in; in Arabic his name is spelled طارق.")
 
     def run_group(self, route):
         """Short conversational message: every member answers for itself, in parallel (Codex keeps its service slot)."""
