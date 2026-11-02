@@ -197,20 +197,76 @@ function model() {
 function taskOf(id) { return ((S.sess && S.sess.tasks) || []).find((t) => t.id === id); }
 
 // ---------------------------------------------------------------- render: rail
+// Per-viewer preferences (sort, hidden panel) live in localStorage; every access is guarded.
+function pref(k, v) { try { if (v === undefined) return localStorage.getItem('as.' + k); localStorage.setItem('as.' + k, v); } catch (_) {} return null; }
+S.sort = pref('sort') || 'new'; S.selecting = false; S.selected = new Set(); S.menuFor = null;
+function sortedSessions() {
+  const list = S.sessions.slice();
+  const by = { new: (a, b) => b.created - a.created, old: (a, b) => a.created - b.created,
+    active: (a, b) => (b.updated || b.created) - (a.updated || a.created),
+    name: (a, b) => (a.title || '').localeCompare(b.title || '', ['ar', 'en'], { sensitivity: 'base' }) }[S.sort] || ((a, b) => b.created - a.created);
+  return list.sort(by);
+}
+function sessItem(s) {
+  const [word, cls] = statusWord(s);
+  const sel = S.selecting ? `<input type="checkbox" class="sess-check" data-check-sid="${esc(s.id)}"${S.selected.has(s.id) ? ' checked' : ''} aria-label="Select ${esc(s.title || 'conversation')}">` : '';
+  const menu = S.menuFor === s.id ? `<div class="sess-menu" role="menu">
+      <button type="button" role="menuitem" data-sess-act="pin" data-for="${esc(s.id)}">${s.pinned ? 'Unpin' : 'Pin to top'}</button>
+      <button type="button" role="menuitem" data-sess-act="rename" data-for="${esc(s.id)}">Rename</button>
+      <button type="button" role="menuitem" class="danger" data-sess-act="delete" data-for="${esc(s.id)}">Delete</button></div>` : '';
+  return `<div class="sess-row${s.id === S.sid ? ' on' : ''}${S.selected.has(s.id) ? ' picked' : ''}">${sel}<button class="sess" data-sid="${esc(s.id)}" type="button"><span class="t" dir="auto">${s.pinned ? '<span class="pin" aria-label="pinned">&#9733;</span> ' : ''}${esc(s.title || 'Conversation')}</span><span class="m"><span class="dot ${cls}"></span>${esc(word)} · ${esc(when(s.created))}${s.fixture ? ' · test' : ''}</span></button>
+    ${S.selecting ? '' : `<button class="sess-more" type="button" data-sess-menu="${esc(s.id)}" aria-label="More for ${esc(s.title || 'conversation')}" aria-expanded="${S.menuFor === s.id}">&#8943;</button>`}${menu}</div>`;
+}
 function renderRail() {
-  const groups = { Today: [], Earlier: [] };
-  const today = new Date().toDateString();
-  for (const s of S.sessions) (new Date(s.created * 1000).toDateString() === today ? groups.Today : groups.Earlier).push(s);
+  const list = sortedSessions();
+  const pinned = list.filter((s) => s.pinned), rest = list.filter((s) => !s.pinned);
   let h = '';
-  for (const [g, list] of Object.entries(groups)) {
-    if (!list.length) continue;
-    h += `<div class="sess-group">${g}</div>`;
-    for (const s of list) {
-      const [word, cls] = statusWord(s);
-      h += `<button class="sess${s.id === S.sid ? ' on' : ''}" data-sid="${esc(s.id)}" type="button"><span class="t" dir="auto">${esc(s.title || 'Conversation')}</span><span class="m"><span class="dot ${cls}"></span>${esc(word)} · ${esc(when(s.created))}${s.fixture ? ' · test' : ''}</span></button>`;
-    }
+  if (pinned.length) h += `<div class="sess-group">Pinned</div>` + pinned.map(sessItem).join('');
+  if (S.sort === 'name') {
+    if (rest.length) h += (pinned.length ? `<div class="sess-group">All</div>` : '') + rest.map(sessItem).join('');
+  } else {
+    const today = new Date().toDateString(), ts = (s) => (S.sort === 'active' ? (s.updated || s.created) : s.created);
+    const groups = [['Today', rest.filter((s) => new Date(ts(s) * 1000).toDateString() === today)], ['Earlier', rest.filter((s) => new Date(ts(s) * 1000).toDateString() !== today)]];
+    if (S.sort === 'old') groups.reverse();
+    for (const [g, l] of groups) if (l.length) h += `<div class="sess-group">${g}</div>` + l.map(sessItem).join('');
   }
   $('sessList').innerHTML = h || `<div class="sess-group">No conversations yet</div>`;
+  $('railSort').value = S.sort;
+  $('btnSelect').textContent = S.selecting ? 'Cancel' : 'Select';
+  $('btnSelect').setAttribute('aria-pressed', String(S.selecting));
+  $('selBar').hidden = !S.selecting;
+  $('selCount').textContent = `${S.selected.size} selected`;
+  $('btnSelDelete').disabled = !S.selected.size;
+}
+function deleteSessions(ids) {
+  const names = ids.map((id) => (S.sessions.find((s) => s.id === id) || {}).title || 'Conversation');
+  modal(ids.length > 1 ? `Delete ${ids.length} conversations?` : 'Delete this conversation?',
+    `<p>${ids.length > 1 ? 'They are' : 'It is'} removed from Agent Studio. Files already saved stay in the files folder, and each agent's own copy stays in that agent's history.</p>
+     <ul class="del-list">${names.slice(0, 8).map((n) => `<li dir="auto">${esc(n)}</li>`).join('')}${names.length > 8 ? `<li>… and ${names.length - 8} more</li>` : ''}</ul>`,
+    '<button class="btn" data-act="close-modal" type="button">Keep</button><button class="btn stop" data-act="delete-many-yes" type="button">Delete</button>');
+  S.pendingDelete = ids;
+}
+async function confirmDeleteMany() {
+  const ids = S.pendingDelete || []; S.pendingDelete = null;
+  try {
+    const r = await post('/api/sessions/delete', { ids });
+    closeModal();
+    if (r.skipped_running.length) toast(`${r.skipped_running.length} running conversation(s) were kept: stop them first.`, true);
+    else toast(`${r.deleted.length} conversation(s) deleted`);
+    S.selected = new Set(); S.selecting = false; S.menuFor = null;
+    if (r.deleted.includes(S.sid)) newConversation();
+    loadSessions();
+  } catch (e) { toast(e.message, true); }
+}
+function renameSession(sid) {
+  const s = S.sessions.find((x) => x.id === sid) || {};
+  modal('Rename conversation', `<label class="sr" for="renameBox">Name</label><input id="renameBox" type="text" dir="auto" maxlength="120" value="${esc(s.title || '')}" style="width:100%;padding:8px;border:1px solid var(--line);border-radius:8px">`,
+    `<button class="btn" data-act="close-modal" type="button">Cancel</button><button class="btn primary" data-act="rename-yes" data-for="${esc(sid)}" type="button">Save</button>`);
+  setTimeout(() => { const b = $('renameBox'); if (b) { b.focus(); b.select(); } }, 30);
+}
+function setRailHidden(hidden) {
+  $('app').classList.toggle('rail-hidden', hidden);
+  pref('railHidden', hidden ? '1' : '0');
 }
 function renderConn() {
   const a = (S.health && S.health.agents) || {};
@@ -678,6 +734,15 @@ document.addEventListener('click', async (ev) => {
   if (!t || t.closest('.rich')) return;     // inside rendered agent text only ordinary link navigation happens
   const d = t.dataset;
   if (d.mention) return pickMention(d.mention);
+  if (d.sessMenu) { S.menuFor = S.menuFor === d.sessMenu ? null : d.sessMenu; renderRail(); return; }
+  if (d.sessAct) {
+    const sid = d.for, s = S.sessions.find((x) => x.id === sid) || {};
+    S.menuFor = null;
+    if (d.sessAct === 'pin') { try { await api(`/api/sessions/${sid}`, { method: 'PATCH', body: JSON.stringify({ pinned: !s.pinned }) }); loadSessions(); } catch (e) { toast(e.message, true); } return; }
+    if (d.sessAct === 'rename') return renameSession(sid);
+    if (d.sessAct === 'delete') return deleteSessions([sid]);
+  }
+  if (S.selecting && d.sid) { S.selected.has(d.sid) ? S.selected.delete(d.sid) : S.selected.add(d.sid); renderRail(); return; }
   if (d.voicePlay || d.voiceRedo) {
     const [a, cid] = (d.voicePlay || d.voiceRedo).split('|');
     t.disabled = true;
@@ -724,6 +789,13 @@ document.addEventListener('click', async (ev) => {
       modal('Delete this conversation?', "<p>It is removed from Agent Studio. Files already saved stay in the files folder, and each agent's own copy stays in that agent's history.</p>",
         '<button class="btn" data-act="close-modal" type="button">Keep it</button><button class="btn stop" data-act="delete-yes" type="button">Delete</button>');
       return;
+    case 'delete-many-yes': return confirmDeleteMany();
+    case 'rename-yes': {
+      const title = ($('renameBox') || {}).value || '';
+      try { await api(`/api/sessions/${d.for}`, { method: 'PATCH', body: JSON.stringify({ title }) }); closeModal(); await loadSessions(); if (S.sid === d.for && S.sess) { S.sess.title = title; renderHeader(); } }
+      catch (e) { toast(e.message, true); }
+      return;
+    }
     case 'delete-yes':
       try { await api(`/api/sessions/${S.sid}`, { method: 'DELETE' }); closeModal(); newConversation(); loadSessions(); } catch (e) { toast(e.message, true); }
       return;
@@ -755,8 +827,21 @@ document.addEventListener('keydown', (ev) => {
   if (ev.key === 'Escape') { if ($('modalBg').classList.contains('open')) closeModal(); else if (S.drawer) setDrawer(false); else closeRail(); }
 });
 $('btnNew').onclick = newConversation;
+$('railSort').onchange = (e) => { S.sort = e.target.value; pref('sort', S.sort); renderRail(); };
+$('btnSelect').onclick = () => { S.selecting = !S.selecting; S.selected = new Set(); S.menuFor = null; renderRail(); };
+$('btnSelAll').onclick = () => { S.selected = S.selected.size === S.sessions.length ? new Set() : new Set(S.sessions.map((s) => s.id)); renderRail(); };
+$('btnSelDelete').onclick = () => { if (S.selected.size) deleteSessions([...S.selected]); };
+$('btnRailHide').onclick = () => { closeRail(); setRailHidden(true); };
+document.addEventListener('change', (ev) => { const id = ev.target.dataset && ev.target.dataset.checkSid; if (id) { ev.target.checked ? S.selected.add(id) : S.selected.delete(id); renderRail(); } });
+document.addEventListener('click', (ev) => {   // a click anywhere else closes a conversation's menu
+  if (S.menuFor && !ev.target.closest('.sess-menu') && !ev.target.closest('.sess-more')) { S.menuFor = null; renderRail(); }
+});
+if (pref('railHidden') === '1') setRailHidden(true);
 $('btnSettings').onclick = openSettings;
-$('btnHam').onclick = () => { if (S.drawer) setDrawer(false); $('app').classList.toggle('rail-open'); };
+$('btnHam').onclick = () => {
+  if ($('app').classList.contains('rail-hidden')) { setRailHidden(false); return; }   // hidden by Tarek: bring it back
+  if (S.drawer) setDrawer(false); $('app').classList.toggle('rail-open');
+};
 $('drawerClose').onclick = () => setDrawer(false);
 $('scrim').onclick = () => { closeRail(); if (S.drawer && window.matchMedia('(max-width: 1179px)').matches) setDrawer(false); };
 $('modalClose').onclick = closeModal;

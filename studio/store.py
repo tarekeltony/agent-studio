@@ -48,6 +48,11 @@ class Store:
         self._paths = {"meta": str(d / "meta.sqlite"), "content": str(d / "content.sqlite")}
         self._local = threading.local()      # one connection per thread: sqlite connections are not thread-safe
         self.meta.executescript(META_SCHEMA)
+        try:   # 02-Nov: pinned conversations (older databases get the column here)
+            self.meta.execute("ALTER TABLE sessions ADD COLUMN pinned INTEGER DEFAULT 0")
+            self.meta.commit()
+        except sqlite3.OperationalError:
+            pass
         self.content.executescript(CONTENT_SCHEMA)
         self.lock = threading.RLock()        # serialises writes (and seq allocation) across threads
         self.mem = {}          # ephemeral content: session_id -> {"event": {}, "brief": {}, "task": {}}
@@ -85,7 +90,7 @@ class Store:
     def create_session(self, title, mode, coordinator, retention, sensitive, settings, fixture=False):
         sid = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
         with self.lock:
-            self.meta.execute("INSERT INTO sessions VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            self.meta.execute("INSERT INTO sessions VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,0)",
                               (sid, title, time.time(), time.time(), "created", mode, coordinator, retention,
                                int(sensitive), int(fixture), json.dumps(settings), "{}", "{}"))
             self.meta.commit()
@@ -127,6 +132,15 @@ class Store:
                 continue
             out.append(s)
         return out
+
+    def set_session_meta(self, sid, title=None, pinned=None):
+        """Rename / pin without counting as activity (does not touch 'updated')."""
+        with self.lock:
+            if title is not None:
+                self.meta.execute("UPDATE sessions SET title=? WHERE id=?", (title, sid))
+            if pinned is not None:
+                self.meta.execute("UPDATE sessions SET pinned=? WHERE id=?", (1 if pinned else 0, sid))
+            self.meta.commit()
 
     def delete_session(self, sid):
         with self.lock:

@@ -12,10 +12,15 @@
 <body>
 <div class="app" id="app">
   <aside class="rail" aria-label="Conversations">
-    <div class="brand"><span class="logo" aria-hidden="true"><i style="background:#B0643A"></i><i style="background:#F0E9E0"></i><i style="background:#7FC6E3"></i></span><b>Agent Studio</b></div>
+    <div class="brand"><span class="logo" aria-hidden="true"><i style="background:#B0643A"></i><i style="background:#F0E9E0"></i><i style="background:#7FC6E3"></i></span><b>Agent Studio</b>
+      <button class="rail-hide" id="btnRailHide" type="button" title="Hide this panel" aria-label="Hide the conversations panel">&#171;</button></div>
     <button class="new" id="btnNew" type="button"><span aria-hidden="true">+</span> New conversation</button>
     <div class="search"><label class="sr" for="search">Search conversations</label><input id="search" type="search" placeholder="Search conversations" autocomplete="off"></div>
+    <div class="rail-tools"><label class="sr" for="railSort">Sort conversations</label>
+      <select id="railSort"><option value="new">Newest first</option><option value="active">Recently active</option><option value="old">Oldest first</option><option value="name">Name A to Z</option></select>
+      <button type="button" id="btnSelect" aria-pressed="false">Select</button></div>
     <nav class="sess-list" id="sessList" aria-label="Earlier conversations"></nav>
+    <div class="sel-bar" id="selBar" hidden><span id="selCount">0 selected</span><button type="button" id="btnSelAll">All</button><button type="button" class="danger" id="btnSelDelete">Delete</button></div>
     <div class="rail-foot"><div class="conn" id="conn" aria-label="Agent connections"></div><button id="btnSettings" type="button">Settings</button></div>
   </aside>
 

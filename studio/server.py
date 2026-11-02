@@ -325,7 +325,7 @@ def list_sessions(q: str = "", status: str = "all"):
     out = []
     for s in store.sessions(q or None, status):
         out.append({k: s[k] for k in ("id", "title", "created", "updated", "status", "mode", "coordinator", "retention",
-                                       "sensitive", "fixture", "content_available")})
+                                       "sensitive", "fixture", "content_available")} | {"pinned": int(s.get("pinned") or 0)})
     return out
 
 
@@ -568,6 +568,40 @@ def delete_session(sid: str, keep_deliverables: int = 1):
     store.delete_session(sid)
     mgr.runners.pop(sid, None)
     return {"deleted": sid, "deliverables_kept": bool(keep_deliverables)}
+
+
+@app.patch("/api/sessions/{sid}")
+async def edit_session(sid: str, request: Request):
+    if not store.session(sid):
+        raise HTTPException(404)
+    d = await request.json()
+    title = d.get("title")
+    if title is not None:
+        title = " ".join(str(title).split())[:120]
+        if not title:
+            raise HTTPException(400, "the name cannot be empty")
+    pinned = d.get("pinned")
+    store.set_session_meta(sid, title=title, pinned=None if pinned is None else bool(pinned))
+    s = store.session(sid)
+    return {"id": sid, "title": s["title"], "pinned": bool(s.get("pinned"))}
+
+
+@app.post("/api/sessions/delete")
+async def delete_sessions(request: Request):
+    """Delete several conversations. Running ones are skipped (stop them first); files already saved are kept."""
+    ids = [i for i in ((await request.json()).get("ids") or []) if isinstance(i, str)][:500]
+    deleted, skipped = [], []
+    for sid in ids:
+        r = mgr.runners.get(sid)
+        if not store.session(sid):
+            continue
+        if r and r.busy:
+            skipped.append(sid)
+            continue
+        store.delete_session(sid)
+        mgr.runners.pop(sid, None)
+        deleted.append(sid)
+    return {"deleted": deleted, "skipped_running": skipped}
 
 
 @app.delete("/api/history")

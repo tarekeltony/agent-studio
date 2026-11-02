@@ -431,3 +431,28 @@ def test_spoken_text_has_no_markdown():
     from studio import voice
     t = voice.spoken("## عنوان\n- **أول** نقطة\n- تانية [رابط](http://x.y)\n```py\nprint(1)\n```\nخلاص.")
     assert "#" not in t and "*" not in t and "print" not in t and "http" not in t and "رابط" in t
+
+
+# ---------------------------------------------------------------- conversation list: pin, rename, delete many (02-Nov)
+def test_pin_and_rename_do_not_count_as_activity():
+    sid = create(mode="direct", coordinator="claude", request="Write one line.")
+    wait_any(sid)
+    before = next(x for x in c.get("/api/sessions", headers=H).json() if x["id"] == sid)["updated"]
+    r = c.patch(f"/api/sessions/{sid}", json={"pinned": True, "title": "  My   renamed chat "}, headers=H)
+    assert r.status_code == 200 and r.json() == {"id": sid, "title": "My renamed chat", "pinned": True}
+    s = next(x for x in c.get("/api/sessions", headers=H).json() if x["id"] == sid)
+    assert s["pinned"] == 1 and s["title"] == "My renamed chat" and s["updated"] == before
+    assert c.patch(f"/api/sessions/{sid}", json={"title": "   "}, headers=H).status_code == 400
+    assert c.patch("/api/sessions/nope", json={"pinned": True}, headers=H).status_code == 404
+
+
+def test_delete_many_skips_running_conversations():
+    done = create(mode="direct", coordinator="claude", request="Write one line.")
+    wait_any(done)
+    running = create(mode="direct", coordinator="claude", request="[fixture:timeout] slow")
+    time.sleep(0.4)
+    r = c.post("/api/sessions/delete", json={"ids": [done, running, "missing"]}, headers=H).json()
+    assert r["deleted"] == [done] and r["skipped_running"] == [running]
+    assert c.get(f"/api/sessions/{done}", headers=H).status_code == 404
+    c.post(f"/api/sessions/{running}/control", json={"action": "cancel"}, headers=H)
+    wait_any(running)
