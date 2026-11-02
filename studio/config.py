@@ -39,7 +39,8 @@ DEFAULT_SETTINGS = {
     "agent_models": {"claude": {"model": "", "effort": ""}, "codex": {"model": "", "effort": ""},
                      "agy": {"model": "", "effort": ""}},
     "auto_join": True,
-    "group_turns": 3,           # extra rounds agents talk to each other when Tarek asks them to (each round = one call per agent)          # all three agents are members of every conversation (group chat for short messages)
+    "discussion_minutes": 3,    # a group discussion runs this long unless Tarek names a duration ("5 دقايق")
+    "discussion_max_turns": 12, # and never more turns than this (one turn = one agent speaking once)          # all three agents are members of every conversation (group chat for short messages)
     "resume_sessions": True,    # per-agent continuity where safe (claude, agy); codex is always stateless
 }
 

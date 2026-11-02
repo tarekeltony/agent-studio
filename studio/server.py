@@ -79,6 +79,9 @@ def clean_settings(d, session=False):
     st["max_parallel"] = max(1, min(st["max_parallel"], 3))
     st["timeout_s"] = max(60, min(st["timeout_s"], 3600))
     st["max_calls_hard"] = max(1, min(st.get("max_calls_hard", 40), 80))
+    for k, lo, hi in (("discussion_minutes", 1, 15), ("discussion_max_turns", 2, 30)):
+        if d.get(k) is not None:
+            st[k] = max(lo, min(int(d[k]), hi))
     if "claude_budget_usd" in d:
         st["claude_budget_usd"] = float(d["claude_budget_usd"]) if d["claude_budget_usd"] not in (None, "") else None
     if "web" in d:

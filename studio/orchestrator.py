@@ -26,7 +26,8 @@ from .adapters import CallSpec
 PII = re.compile(r"(\b[\w.+-]+@[\w-]+\.[\w.]+\b|\+?\d[\d \-]{8,}\d|\b(salar(y|ies)|iban|passport|national[ _-]?id|iqama|"
                  r"date of birth|dob)\b)", re.I)
 # Tarek asks the agents to talk among themselves (Arabic, Egyptian Arabic or English).
-DIALOGUE = re.compile(r"(اتكلموا|تكلموا|اتناقشوا|ناقشوا|اتعرفوا|تعرفوا|كلموا بعض|مع بعض|بينكم|"
+DIALOGUE = re.compile(r"(اتكلموا|تكلموا|اتناقشوا|ناقشوا|اتعرفوا|تعرفوا|كلموا بعض|مع بعض|بينكم|جلسة نقاش|نقاش|"
+                      r"discuss|debate|brainstorm|"
                       r"talk (to|with|among) (each other|yourselves)|chat (among|with) (yourselves|each other)|"
                       r"discuss (it )?(among|between) yourselves|get to know each other|keep talking|"
                       r"have a conversation)", re.I)
@@ -81,7 +82,8 @@ def ctx_tokens(u):
                    + (t.get("cache_read_tokens") or 0))
     d = u.get("token_detail") or u.get("usage") or {}
     if isinstance(d, dict) and d:
-        return int((d.get("input_tokens") or 0) + (d.get("cached_input_tokens") or 0) + (d.get("cache_read_tokens") or 0))
+        # Codex/OpenAI: cached_input_tokens is a SUBSET of input_tokens (counting both doubled it, 02-Nov)
+        return int(d.get("input_tokens") or 0) or int((d.get("cached_input_tokens") or 0) + (d.get("cache_read_tokens") or 0))
     return int(t) if isinstance(t, (int, float)) else 0
 
 
@@ -209,6 +211,10 @@ class SessionRunner:
             self.ev("user.applied", task_id=task_id, meta={"message_seq": u["event_seq"], "agent": agent,
                     "note": f"delivered to {config.AGENT_LABEL[agent]} with this call"})
         ns = self.native_plan(agent, perm, role, thread)
+        if ns.get("fresh_after") and "### The conversation so far" not in (context or ""):
+            # a NEW linked session must not start blind: give it the recent conversation
+            brief_json["objective"] += ("\n\n## The conversation so far (you are continuing it in a new session)\n"
+                                        + self.transcript())
         spec = CallSpec(agent=agent, brief=brief_json, task_id=task_id, caller=f"studio-{s['coordinator']}",
                         perm_mode=perm, timeout_s=int(st["timeout_s"]), web=bool(st.get("web")),
                         allow_mcp=list(st["allow_mcp"].get(agent) or []),
@@ -455,7 +461,9 @@ class SessionRunner:
                             "note": "this conversation changed outside Studio since Studio last used it; Studio starts a "
                                     "new linked session and gives it the full context instead of writing into yours"})
                     can = False
-                elif th.get("tokens", 0) > 150000:
+                    out["fresh_after"] = True
+                elif th.get("tokens", 0) > 300000:
+                    out["fresh_after"] = True
                     self.ev("native.rollover", meta={"agent": agent, "native_id": th["native_id"], "tokens": th["tokens"],
                             "note": "the agent's conversation is large; a new linked session starts with the full context"})
                     can = False
@@ -613,66 +621,107 @@ class SessionRunner:
         r = self.call(a, "executor (direct)", "response", "Complete the session request below.", 1, "direct", allow_consult=False)
         self.set_final(r, "direct answer")
 
-    GROUP_NOTE = ("You are in a group conversation in Agent Studio with Claude, Codex and agy. Agent Studio delivers "
-                  "Tarek's messages to everyone they are addressed to and each agent answers separately, so speak for "
-                  "yourself only; never say you cannot reach or add the other agents. Keep it conversational and short "
-                  "unless Tarek asks for more. Reply in the language Tarek writes in; in Arabic his name is spelled طارق.")
+    GROUP_NOTE = ("You are in a live group chat in Agent Studio with Tarek and the two other AI agents (Claude, Codex, "
+                  "agy). Talk like colleagues and friends in a real conversation, not like a report: reply to what was "
+                  "JUST said (agree, push back, add something new, or ask someone a question) and address people by "
+                  "name; 2 to 4 short sentences; no headings, bullet lists or tables unless Tarek asks; never repeat "
+                  "what someone already said; never say you cannot see or reach the others: the transcript below IS "
+                  "the conversation. Reply in Tarek's language (Egyptian Arabic when he writes Egyptian Arabic); in "
+                  "Arabic his name is spelled طارق. Add to your peer-result block \"next\": who should speak next "
+                  "(\"claude\", \"codex\", \"agy\" or \"tarek\").")
+
+    def transcript(self, limit=16, per=900):
+        """The conversation so far, every speaker, latest last (ids and content of this session only)."""
+        rows = []
+        for e in self.store.events(self.sid):
+            body = e.get("body") or {}
+            if e["type"] == "user.message" and body.get("text"):
+                rows.append(("Tarek", body["text"]))
+            elif e["type"] == "agent.message" and body.get("text"):
+                rows.append((config.AGENT_LABEL.get(e["sender"], e["sender"]), CONTRACT_BLOCK.sub("", body["text"]).strip()))
+        if not rows:
+            rows.append(("Tarek", self.brief().get("request") or ""))
+        return "\n\n".join(f"**{who}:** {txt[:per]}" for who, txt in rows[-limit:])
+
+    def group_turn(self, agent, task, rnd, key):
+        ctx = "### The conversation so far (latest last)\n" + self.transcript()
+        return self.call(agent, "group conversation", "response", task, rnd, key, context=ctx, recipient="all",
+                         follow_up=True)
+
+    @staticmethod
+    def minutes_in(text):
+        m = re.search(r"(\d+|دقيقة|دقيقتين|تلات|ثلاث|تلاتة|ثلاثة|اربع|أربع|خمس|خمسة|عشر|عشرة)\s*"
+                      r"(دقايق|دقائق|دقيقة|دقيقتين|minutes?|mins?)?", text or "")
+        words = {"دقيقة": 1, "دقيقتين": 2, "تلات": 3, "ثلاث": 3, "تلاتة": 3, "ثلاثة": 3, "اربع": 4, "أربع": 4,
+                 "خمس": 5, "خمسة": 5, "عشر": 10, "عشرة": 10}
+        if not m or not (m.group(2) or m.group(1) in ("دقيقة", "دقيقتين")):
+            return None
+        v = m.group(1)
+        n = int(v) if v.isdigit() else words.get(v)
+        return max(1, min(int(n), 15)) if n else None
+
+    def tarek_wrote(self):
+        cur = getattr(self, "answering", None)
+        with self.lock:
+            return any(m is not cur for m in self.inbox)
+
+    def group_reply(self, text, members, prefix, rnd=1, first=None):
+        """One message to the group: members answer ONE AFTER ANOTHER, each hearing the previous answers. If Tarek asked
+        for a discussion, it continues turn by turn and ends with a wrap-up for him."""
+        order = list(dict.fromkeys(([first] if first in members else []) + members))
+        task = self.GROUP_NOTE + "\nIt is your turn: answer Tarek's latest message, taking into account whatever the " \
+                                 "others already said just before you."
+        last = None
+        for i, a in enumerate(order):
+            if i and self.tarek_wrote():
+                return
+            last = self.group_turn(a, task, rnd, f"{prefix}-{a}")
+        if DIALOGUE.search(text or "") and len(members) > 1:
+            self.group_discussion(text, members, prefix, rnd + 1, last)
+
+    def group_discussion(self, text, members, prefix, rnd, last):
+        st = self.settings()
+        minutes = self.minutes_in(text) or int(st.get("discussion_minutes", 3))
+        max_turns = int(st.get("discussion_max_turns", 12))
+        deadline = time.time() + minutes * 60
+        self.ev("discussion.started", round=rnd, meta={"minutes": minutes, "max_turns": max_turns,
+                "note": f"the agents discuss for about {minutes} minute(s), then one of them sums up for you"})
+        spoke = [last.agent] if last else []
+        turn = 0
+        while turn < max_turns:
+            if self.tarek_wrote():
+                self.ev("round.skipped", round=rnd, meta={"note": "you wrote: the discussion pauses and they answer you"})
+                return
+            if time.time() > deadline - 15:          # leave room for the wrap-up
+                break
+            if self.call_count + 2 > int(st.get("max_calls_hard", 40)):
+                break
+            want = str((last.pr.get("next") if last and last.ok else "") or "").lower()
+            prev = last.agent if last else None
+            if want in members and want != prev:
+                nxt = want
+            else:                                     # whoever spoke least recently, never the same agent twice running
+                pool = [a for a in members if a != prev]
+                nxt = min(pool, key=lambda a: max([i for i, x in enumerate(spoke) if x == a], default=-1))
+            turn += 1
+            last = self.group_turn(nxt, self.GROUP_NOTE + "\nTarek asked you to discuss this among yourselves; he is "
+                                   "listening. It is your turn: react to the last thing said and move the discussion "
+                                   "forward (a new angle, a disagreement, or a question to someone by name).",
+                                   rnd, f"{prefix}-talk{turn}-{nxt}")
+            spoke.append(nxt)
+        if self.tarek_wrote():
+            return
+        closer = self.s["coordinator"] if self.s["coordinator"] in members else members[0]
+        self.group_turn(closer, self.GROUP_NOTE + "\nThe discussion time is up. Close it for Tarek in 2 to 4 sentences: "
+                        "what you agreed on, where you still differ (by name), and one question for him. Address him "
+                        "directly.", rnd + 1, f"{prefix}-wrap-{closer}")
 
     def run_group(self, route):
         """Short conversational message: every member answers for itself, in parallel (Codex keeps its service slot)."""
         st = self.settings()
-        self.group_replies = self.parallel([(a, "group member", "response", self.GROUP_NOTE + "\nAnswer Tarek's message "
-                                             "below.", 1, f"group-{a}") for a in route["participants"]], st, recipient="you")
-        if DIALOGUE.search(self.brief().get("request") or ""):
-            self.group_dialogue(self.group_replies, "group", 1)
-
-    def group_dialogue(self, first, prefix, start_round):
-        """Tarek asked the agents to talk to each other: after the first replies, every member sees what the others
-        said and answers them, round by round, each in its own native thread. Stops when Tarek writes again (his
-        message is handled next), when he presses Stop, when every member says it is done, at the turn limit, or before
-        the per-conversation call limit would be crossed."""
-        st = self.settings()
-        turns = max(0, int(st.get("group_turns", 3)))
-        transcript = [(r.agent, CONTRACT_BLOCK.sub("", r.text).strip()) for r in first if r.ok and r.text.strip()]
-        active = [r.agent for r in first if r.ok]
-        if len(active) < 2:
-            return
-        last = first
-        for n in range(1, turns + 1):
-            with self.lock:
-                waiting = bool(self.inbox)
-            if waiting:
-                self.ev("round.skipped", round=start_round + n, meta={"note": "you wrote again: the agents stop talking among "
-                                                                               "themselves and answer you"})
-                return
-            done = [r.agent for r in last if r.ok and str(r.pr.get("conversation", "")).lower() == "done"]
-            if n > 1 and len(done) == len(active):
-                self.ev("round.skipped", round=start_round + n, meta={"note": "every agent said the conversation is done"})
-                return
-            if self.call_count + len(active) > int(st.get("max_calls_hard", 40)):
-                self.ev("limit.reached", meta={"limit": "max_calls_hard", "value": st.get("max_calls_hard", 40),
-                                               "note": "the agents stopped talking: the call limit for this conversation "
-                                                       "would be crossed"})
-                return
-            ctx = "### The conversation so far (latest last)\n" + "\n\n".join(
-                f"**{config.AGENT_LABEL[a]}:** {t[:2500]}" for a, t in transcript[-12:])
-            task = (self.GROUP_NOTE + "\nTarek asked you to talk with each other while he is away. Reply to what the other "
-                    "agents just said: answer any question put to you, react, build on it, and you may ask one of them "
-                    "something. Do not repeat yourself or summarise the whole conversation. Add to your peer-result block "
-                    "\"conversation\": \"continue\" if you have something left to say or ask, or \"done\" if not.")
-
-            def run(a, n=n, ctx=ctx, task=task):
-                return self.call(a, f"group conversation (turn {n})", "response", task, start_round + n,
-                                 f"{prefix}-talk{n}-{a}", context=ctx, recipient="all", follow_up=True)
-            with ThreadPoolExecutor(max_workers=max(1, int(st["max_parallel"]))) as ex:
-                futs = [ex.submit(run, a) for a in active]
-                last = [f.result() for f in futs]
-            transcript += [(r.agent, CONTRACT_BLOCK.sub("", r.text).strip()) for r in last if r.ok and r.text.strip()]
-            self.ev("round.completed", round=start_round + n, meta={"label": f"the agents talked among themselves (turn {n})",
-                    "statuses": {r.agent: r.status for r in last}})
-            active = [r.agent for r in last if r.ok]
-            if len(active) < 2:
-                return
+        req = self.brief().get("request") or ""
+        at = router.mentions(req)
+        self.group_reply(req, route["participants"], "group", 1, first=(at[0] if at else route.get("coordinator")))
 
     def run_handoff(self, route):
         coord = route["coordinator"]
@@ -887,8 +936,22 @@ class SessionRunner:
         group = route.get("pattern") == "group"
         mem = router.members(route, bool(self.s.get("sensitive")),
                              (self.s.get("settings") or {}).get("native_history_authorization") or "")
+        chat = route.get("pattern") in ("group", "direct")
         for it in items:
             if it not in self.inbox:
+                continue
+            listed = ([a for a in it["target"].split(",") if a in config.AGENTS] if "," in it["target"] else
+                      mem if it["target"] == "all" else [it["target"]] if it["target"] in config.AGENTS else [])
+            if listed and (chat or (DIALOGUE.search(it.get("text") or "") and len(listed) > 1)):
+                self.answering = it      # this message stays queued so each agent receives it, but it does not count
+                try:                     # as "Tarek wrote again" (only a NEW message interrupts these turns)
+                    at = router.mentions(it.get("text") or "")
+                    self.group_reply(it.get("text") or "", listed, f"follow-{it['event_seq']}", 50,
+                                     first=(at[0] if at else (coord if coord in listed else listed[0])))
+                finally:
+                    self.answering = None
+                    with self.lock:
+                        self.inbox = [m for m in self.inbox if m is not it]
                 continue
             if it["target"] == "all" and len(mem) > 1:
                 self.followup_everyone(it, mem, coord, group)
@@ -942,8 +1005,6 @@ class SessionRunner:
         finally:
             with self.lock:   # answered once by each member: the message always leaves the queue (no re-run loop)
                 self.inbox = [m for m in self.inbox if m is not it]
-        if DIALOGUE.search(it.get("text") or ""):
-            self.group_dialogue(outs, f"follow-{it['event_seq']}", 50)
         if not group:
             r = next((o for o in outs if o.agent == coord), None)
             if r and r.ok and it["kind"] in ("correction", "constraint", "message", "source"):

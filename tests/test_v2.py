@@ -24,6 +24,17 @@ def wait_any(sid, timeout=25):
                             "interrupted", "checked_with_gaps"}, timeout=timeout)
 
 
+def wait_idle(sid, timeout=25):
+    """Follow-ups run while the session status may already be terminal: wait until nothing is running."""
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        s = c.get(f"/api/sessions/{sid}", headers=H).json()
+        if not s["live"]["busy"] and not s["live"]["queued_messages"]:
+            return s
+        time.sleep(0.2)
+    raise AssertionError("session did not become idle")
+
+
 # ---------------------------------------------------------------- the user's plan is honoured
 def test_discussion_follows_the_users_plan():
     sid = create(request=PLAN_REQ)
@@ -239,7 +250,7 @@ def test_greeting_is_a_group_chat_with_all_three():
     assert not [t for t in s["tasks"] if t["step_key"].startswith("verify")]
     assert s["status"] == "completed_unverified"
     briefs = [b["objective"] for _, _, b in calls_for(sid)]
-    assert all("never say you cannot reach or add the other agents" in b for b in briefs)
+    assert all("never say you cannot see or reach the others" in b for b in briefs)
 
 
 def test_message_to_everyone_reaches_all_members_even_in_a_one_agent_conversation():
@@ -248,7 +259,7 @@ def test_message_to_everyone_reaches_all_members_even_in_a_one_agent_conversatio
     c.post(f"/api/sessions/{sid}/messages", json={"text": "Codex and agy, join please", "target": "all", "kind": "message"},
            headers=H)
     time.sleep(0.5)
-    s = wait_any(sid)
+    s = wait_idle(sid)
     follow = [t for t in s["tasks"] if t["step_key"].startswith("follow-")]
     assert {t["agent"] for t in follow} == {"claude", "codex", "agy"}
     assert set(c.get(f"/api/sessions/{sid}", headers=H).json()["routing"]["members"]) == {"claude", "codex", "agy"}
@@ -272,17 +283,42 @@ def test_workspace_check_is_lexical_and_still_strict():
             CallSpec(**base, workspace=bad).validate()
 
 
-def test_agents_talk_to_each_other_when_asked():
-    """02-Nov: 'اتكلموا مع بعض' got one reply each and then silence. Now they keep talking, each seeing the others."""
-    sid = create(request="صباح الخير يا رجالة، اتعرفوا على بعض واتكلموا مع بعض لحد ما ارجع")
+def test_group_turns_are_sequential_and_each_hears_the_previous():
+    sid = create(request="صباح الخير يا رجالة")
     s = wait_any(sid)
-    talk = [t for t in s["tasks"] if "-talk" in t["step_key"]]
-    assert {t["agent"] for t in talk} == {"claude", "codex", "agy"}
-    assert max(int(t["step_key"].split("-talk")[1].split("-")[0]) for t in talk) == 3      # group_turns default
-    briefs = {tid: b for _, tid, b in calls_for(sid)}
-    first_talk = next(t for t in talk if t["step_key"] == "group-talk1-claude")
-    ctx = json.dumps(briefs[first_talk["id"]], ensure_ascii=False)
-    assert "The conversation so far" in ctx and "**Codex:**" in ctx and "**agy:**" in ctx
+    turns = sorted([t for t in s["tasks"] if t["step_key"].startswith("group-")], key=lambda t: t["created"])
+    assert [t["agent"] for t in turns][0] == s["coordinator"] and len(turns) == 3
+    briefs = {tid: json.dumps(b, ensure_ascii=False) for _, tid, b in calls_for(sid)}
+    first_tok = f"FIXTURE-ANSWER-{turns[0]['agent'].upper()}-{turns[0]['id'][-4:]}"
+    assert first_tok in briefs[turns[1]["id"]], "the second speaker must hear the first one"
+    assert all(turns[i]["started"] >= turns[i - 1]["ended"] for i in range(1, 3)), "turns must not overlap"
+
+
+def test_discussion_flows_turn_by_turn_and_ends_with_a_wrap_up_for_tarek():
+    """02-Nov: 'no flow, everyone messages everyone and nobody answers in the end'."""
+    sid = create(request="ديروا جلسة نقاش عن مستقبل الوظائف لمدة 3 دقايق", settings={"discussion_max_turns": 4})
+    s = wait_any(sid)
+    seq = [t for t in sorted(s["tasks"], key=lambda t: t["created"])]
+    talk = [t for t in seq if "-talk" in t["step_key"]]
+    assert len(talk) == 4
+    speakers = [t["agent"] for t in seq if (t["step_key"].startswith("group-") or "-talk" in t["step_key"])
+                and "-wrap-" not in t["step_key"]]
+    assert all(speakers[i] != speakers[i - 1] for i in range(1, len(speakers))), speakers
+    wrap = [t for t in seq if "-wrap-" in t["step_key"]]
+    assert len(wrap) == 1 and wrap[0] is seq[-1]
+    ev = next(e for e in events(sid) if e["type"] == "discussion.started")
+    assert ev["meta"]["minutes"] == 3
+    briefs = {tid: json.dumps(b, ensure_ascii=False) for _, tid, b in calls_for(sid)}
+    assert "The conversation so far" in briefs[wrap[0]["id"]] and "Close it for Tarek" in briefs[wrap[0]["id"]]
+
+
+def test_minutes_parsing_and_token_counting():
+    from studio.orchestrator import SessionRunner, ctx_tokens
+    assert SessionRunner.minutes_in("ناقشوا 5 دقايق") == 5
+    assert SessionRunner.minutes_in("جلسة نقاش لمدة تلات دقايق") == 3
+    assert SessionRunner.minutes_in("discuss for 2 minutes") == 2
+    assert SessionRunner.minutes_in("عندي 3 أفكار") is None
+    assert ctx_tokens({"usage": {"input_tokens": 1000, "cached_input_tokens": 900}}) == 1000   # cached is a subset
 
 
 def test_plain_greeting_does_not_start_a_dialogue():
@@ -326,7 +362,7 @@ def test_mention_sends_a_message_to_that_agent_only():
     wait_any(sid)
     c.post(f"/api/sessions/{sid}/messages", json={"text": "@Codex كام 2+2؟", "target": "all", "kind": "question"}, headers=H)
     time.sleep(0.5)
-    s = wait_any(sid)
+    s = wait_idle(sid)
     seq = max(e["seq"] for e in events(sid) if e["type"] == "user.message")
     follow = [t for t in s["tasks"] if t["step_key"].startswith(f"follow-{seq}")]
     assert [t["agent"] for t in follow] == ["codex"]
@@ -339,7 +375,7 @@ def test_two_mentions_reach_both_and_arabic_spelling_works():
     wait_any(sid)
     c.post(f"/api/sessions/{sid}/messages", json={"text": "@كلود و @agy رأيكم؟", "target": "codex", "kind": "question"}, headers=H)
     time.sleep(0.5)
-    s = wait_any(sid)
+    s = wait_idle(sid)
     seq = max(e["seq"] for e in events(sid) if e["type"] == "user.message")
     assert {t["agent"] for t in s["tasks"] if t["step_key"].startswith(f"follow-{seq}")} == {"claude", "agy"}
 
