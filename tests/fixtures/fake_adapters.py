@@ -7,6 +7,7 @@ Behaviour is driven by markers in the brief objective:
   [fixture:timeout]      sleep until cancelled or 30 s     [fixture:fail]        non-zero exit, no envelope
   [fixture:malformed]    text without a peer-result block  [fixture:blocked]     refused like a boundary block
   [fixture:artifact]     writes a file and reports it      [fixture:object]      critique says object
+  [fixture:slow-<agent>] that agent answers 3 s late
 Each answer echoes a unique token per agent so blind-review leak tests can search later briefs for it.
 """
 import json
@@ -50,6 +51,9 @@ class FakeHandle:
             t["turns"] += 1
         self.on_event({"type": "runtime.session", "session_id": nid, "model": f"fixture-{s.agent}",
                        "model_source": "TEST FIXTURE"})
+        if f"[fixture:slow-{s.agent}]" in obj:   # this one agent answers 3 s late (ordering tests)
+            if self.cancelled.wait(3):
+                return
         if "[fixture:timeout]" in obj:
             if not self.cancelled.wait(30):
                 self.result = {"transport": "timeout", "task_status": "timeout_partial", "result_text": "", "duration_s": 30}

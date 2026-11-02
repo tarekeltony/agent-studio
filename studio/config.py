@@ -39,6 +39,10 @@ DEFAULT_SETTINGS = {
     "agent_models": {"claude": {"model": "", "effort": ""}, "codex": {"model": "", "effort": ""},
                      "agy": {"model": "", "effort": ""}},
     "voices": {"claude": "c1", "codex": "x1", "agy": "a1"},   # chosen voice per agent (see studio/voice.py)
+    # spoken replies: Gemini adds Egyptian-colloquial diacritics before speech (words unchanged; never for sensitive
+    # conversations). Key: GEMINI_API_KEY in the environment or in the TV assistant's .env (Tarek, 02-Nov-2026)
+    "voice_egyptian_tashkeel": True,
+    "voice_tashkeel_model": "gemini-3.1-flash-lite",   # 1.8 s, words kept (probe 02-Nov); 3.8-flash took 15 s
     "auto_join": True,
     "discussion_minutes": 3,    # a group discussion runs this long unless Tarek names a duration ("5 دقايق")
     "discussion_max_turns": 12, # and never more turns than this (one turn = one agent speaking once)          # all three agents are members of every conversation (group chat for short messages)

@@ -125,7 +125,7 @@ function connect() {
     const e = JSON.parse(m.data);
     if (e.seq <= S.lastSeq) return;
     S.lastSeq = e.seq; S.events.push(e);
-    if (VM.on && e.type === 'agent.message' && e.seq > VM.fromSeq && e.body && e.body.text) VM.enqueue(e.sender, e.body.text, e.task_id);
+    if (VM.on && e.type === 'agent.message' && e.sender !== 'agy' && e.seq > VM.fromSeq && e.body && e.body.text) VM.enqueue(e.sender, e.body.text, e.task_id);   // agy writes only in voice
     if (e.type !== 'output.chunk') scheduleRefresh();
     scheduleRender();
   });
@@ -795,7 +795,9 @@ async function openSettings() {
   const a = (S.health && S.health.agents) || {};
   let vs = null; try { vs = await api('/api/voice/status'); } catch (_) {}
   const voicesHtml = vs ? `<h4 style="margin:0 0 6px">Voices</h4>
-    <p class="sub">${vs.worker ? 'The local speech worker is running (VoiceStudio voices, nothing leaves this computer).' : 'The speech worker is not running: start lg-tv/ai-gateway/speech/start_worker.cmd.'} Press ▶ to hear a voice; "New take" designs that voice again.</p>
+    <p class="sub">${vs.worker ? 'The local speech worker is running (VoiceStudio voices on this computer).' : 'The speech worker is not running: start lg-tv/ai-gateway/speech/start_worker.cmd.'} Press ▶ to hear a voice; "New take" designs that voice again.</p>
+    <label class="row" style="margin:6px 0 4px"><input id="setTashkeel" type="checkbox"${st.voice_egyptian_tashkeel !== false ? ' checked' : ''}> Egyptian pronunciation: Gemini adds Egyptian diacritics to what Claude and Codex say before it is spoken</label>
+    <p class="sub" style="margin-top:0">The spoken text goes to Google Gemini (your key from the TV assistant); the words never change, and sensitive conversations are never sent.</p>
     <div class="voices">${AGENTS.map((a) => `<div class="vrow"><b>${LABEL[a]}</b>${(vs.candidates[a] || []).map((c) => `<label class="vopt"><input type="radio" name="voice_${a}" value="${c.id}"${vs.chosen[a] === c.id ? ' checked' : ''}> ${esc(c.label)}
       <button class="btn small" data-voice-play="${a}|${c.id}" type="button" aria-label="Play ${esc(c.label)}">▶</button><button class="btn small" data-voice-redo="${a}|${c.id}" type="button">New take</button></label>`).join('')}</div>`).join('')}</div>` : '';
   modal('Settings', `${voicesHtml}<h4 style="margin:16px 0 6px">Agents on this computer</h4><table class="plain"><tr><th>Agent</th><th>Version</th><th>Status</th><th></th></tr>
@@ -814,7 +816,7 @@ async function openSettings() {
 }
 async function saveSettings() {
   try {
-    await api('/api/settings', { method: 'PUT', body: JSON.stringify({ agent_models: readPickers('set'), voices: Object.fromEntries(AGENTS.map((a) => [a, (document.querySelector(`input[name=voice_${a}]:checked`) || {}).value]).filter(([, v]) => v)), max_rounds: Number($('setRounds').value), timeout_s: Number($('setTimeout').value), confirm_calls: Number($('setConfirm').value), approved_roots: $('setRoots').value.split('\n').map((x) => x.trim()).filter(Boolean) }) });
+    await api('/api/settings', { method: 'PUT', body: JSON.stringify({ voice_egyptian_tashkeel: $('setTashkeel') ? $('setTashkeel').checked : undefined, agent_models: readPickers('set'), voices: Object.fromEntries(AGENTS.map((a) => [a, (document.querySelector(`input[name=voice_${a}]:checked`) || {}).value]).filter(([, v]) => v)), max_rounds: Number($('setRounds').value), timeout_s: Number($('setTimeout').value), confirm_calls: Number($('setConfirm').value), approved_roots: $('setRoots').value.split('\n').map((x) => x.trim()).filter(Boolean) }) });
     closeModal(); toast('Settings saved');
   } catch (e) { toast(e.message, true); }
 }
@@ -1036,7 +1038,7 @@ VM.enqueue = function (agent, text, taskId) {
 };
 VM.prefetch = function () {
   VM.queue.filter((q) => !q.wav).slice(0, 2).forEach((q) => {
-    q.wav = fetch('/api/voice/speak', { method: 'POST', headers: { 'X-Studio-Token': TOKEN, 'Content-Type': 'application/json' }, body: JSON.stringify({ agent: q.agent, text: q.text }) })
+    q.wav = fetch('/api/voice/speak', { method: 'POST', headers: { 'X-Studio-Token': TOKEN, 'Content-Type': 'application/json' }, body: JSON.stringify({ agent: q.agent, text: q.text, sid: S.sid }) })
       .then((r) => (r.ok ? r.blob() : null)).catch(() => null);
   });
 };

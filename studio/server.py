@@ -88,6 +88,8 @@ def clean_settings(d, session=False):
         st["web"] = bool(d["web"])
     if "resume_sessions" in d:
         st["resume_sessions"] = bool(d["resume_sessions"])
+    if "voice_egyptian_tashkeel" in d:
+        st["voice_egyptian_tashkeel"] = bool(d["voice_egyptian_tashkeel"])
     if isinstance(d.get("voices"), dict):
         for a, cid in d["voices"].items():
             if a in config.AGENTS and any(c["id"] == cid for c in voice.CANDIDATES[a]):
@@ -157,7 +159,7 @@ _shutting = threading.Event()
 
 def busy_sessions():
     return [{"id": sid, "title": (store.session(sid) or {}).get("title", "")}
-            for sid, r in list(mgr.runners.items()) if r.busy]
+            for sid, r in list(mgr.runners.items()) if r.active]
 
 
 def shutdown_all(reason):
@@ -245,9 +247,13 @@ async def voice_speak(request: Request):
     agent = d.get("agent")
     if agent not in config.AGENTS:
         raise HTTPException(400, "unknown agent")
-    cid = (load_settings().get("voices") or {}).get(agent) or config.DEFAULT_SETTINGS["voices"][agent]
-    wav = await asyncio.to_thread(_voice_call, voice.speak, agent, str(d.get("text") or ""), cid)
-    return Response(wav, media_type="audio/wav")
+    st = load_settings()
+    cid = (st.get("voices") or {}).get(agent) or config.DEFAULT_SETTINGS["voices"][agent]
+    sess = store.session(str(d.get("sid") or "")) if d.get("sid") else None
+    # Egyptian diacritics via Gemini only for a known, non-sensitive conversation (sensitive speech stays on this PC)
+    model = st.get("voice_tashkeel_model") if (st.get("voice_egyptian_tashkeel") and sess and not sess.get("sensitive")) else None
+    wav, note = await asyncio.to_thread(_voice_call, voice.speak, agent, str(d.get("text") or ""), cid, model)
+    return Response(wav, media_type="audio/wav", headers={"X-Tashkeel": note})
 
 
 @app.post("/api/voice/listen")
@@ -384,7 +390,7 @@ def get_session(sid: str):
     s["original_brief"] = store.brief(sid, 1)
     s["last_seq"] = store.last_seq(sid)
     r = mgr.runners.get(sid)
-    s["live"] = {"busy": bool(r and r.busy), "paused": bool(r and r.paused),
+    s["live"] = {"busy": bool(r and r.active), "paused": bool(r and r.paused),
                  "queued_messages": [{"target": m["target"], "kind": m["kind"], "seq": m["event_seq"]} for m in (r.inbox if r else [])]}
     return s
 

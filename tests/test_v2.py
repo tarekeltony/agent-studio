@@ -397,20 +397,25 @@ def test_spoken_message_makes_replies_conversational():
     s = wait_idle(sid)
     seq = max(e["seq"] for e in events(sid) if e["type"] == "user.message")
     ids = {t["id"] for t in s["tasks"] if t["step_key"].startswith(f"follow-{seq}")}
-    briefs = [json.dumps(b, ensure_ascii=False) for _, tid, b in calls_for(sid) if tid in ids]
-    assert len(briefs) == 3 and all("VOICE CONVERSATION" in b for b in briefs)
+    briefs = {a: json.dumps(b, ensure_ascii=False) for a, tid, b in calls_for(sid) if tid in ids}
+    assert set(briefs) == {"claude", "codex", "agy"}
+    assert "VOICE CONVERSATION" in briefs["claude"] and "VOICE CONVERSATION" in briefs["codex"]
+    assert "WRITING ONLY" in briefs["agy"]           # by voice agy writes alongside (02-Nov)
 
 
 def test_first_message_by_voice_is_spoken_style():
     r = c.post("/api/sessions", json={"request": "صباح الخير", "spoken": True}, headers=H)
     sid = r.json()["id"]
     wait_any(sid)
-    assert all("VOICE CONVERSATION" in json.dumps(b, ensure_ascii=False) for _, _, b in calls_for(sid))
+    wait_idle(sid)                                  # agy writes alongside; let it finish
+    calls = [(a, json.dumps(b, ensure_ascii=False)) for a, _, b in calls_for(sid)]
+    assert {a for a, _ in calls} == {"claude", "codex", "agy"}
+    assert all(("WRITING ONLY" if a == "agy" else "VOICE CONVERSATION") in b for a, b in calls)
 
 
 def test_voice_endpoints_and_choices(monkeypatch):
     from studio import voice
-    monkeypatch.setattr(voice, "speak", lambda a, t, cid: b"RIFF-fake-" + a.encode() + cid.encode())
+    monkeypatch.setattr(voice, "speak", lambda a, t, cid, model=None: (b"RIFF-fake-" + a.encode() + cid.encode(), "off"))
     monkeypatch.setattr(voice, "listen", lambda data, name="x": {"text": "أهلا", "reason": "ok"})
     st = c.get("/api/voice/status", headers=H).json()
     assert set(st["candidates"]) == {"claude", "codex", "agy"}
@@ -544,3 +549,101 @@ def test_notes_call_nobody_and_go_out_with_the_next_message():
     wait_idle(sid)
     later = json.dumps([b for a, t, b in calls_for(sid)[n2:]], ensure_ascii=False)
     assert later and "His notes, in order" not in later    # history still shows the notes; they are not re-sent as new
+
+
+# ---------------------------------------------------------------- voice: agy writes alongside, never blocks the spoken turns (02-Nov)
+def test_voice_turns_do_not_wait_for_agy():
+    sid = create(request="hello")
+    wait_any(sid)
+    seq0 = max(e["seq"] for e in events(sid))
+    t0 = time.time()
+    c.post(f"/api/sessions/{sid}/messages", json={"text": "إزيكم [fixture:slow-agy]", "target": "all", "kind": "message",
+                                                   "spoken": True}, headers=H)
+    spoken_done = None
+    while time.time() - t0 < 15:
+        got = {e["sender"] for e in events(sid) if e["type"] == "agent.message" and e["seq"] > seq0}
+        if {"claude", "codex"} <= got and spoken_done is None:
+            spoken_done = time.time() - t0
+            assert "agy" not in got, "agy's slow reply came before the spoken turns: they waited for it"
+            assert c.get(f"/api/sessions/{sid}", headers=H).json()["live"]["busy"], "agy still writing must count as busy"
+        if "agy" in got:
+            break
+        time.sleep(0.1)
+    assert spoken_done is not None and spoken_done < 2.5, f"spoken turns took {spoken_done}"
+    agy = [e for e in events(sid) if e["type"] == "agent.message" and e["seq"] > seq0 and e["sender"] == "agy"]
+    assert agy, "agy's written reply never arrived"
+    s = wait_idle(sid)
+    keys = [t["step_key"] for t in s["tasks"] if t["agent"] == "agy" and t["step_key"].startswith(f"follow-{seq0 + 1}")]
+    assert keys and all(k.endswith("-w") for k in keys)
+
+
+def test_typed_group_message_still_includes_agy_in_turns():
+    sid = create(request="hello")
+    wait_any(sid)
+    c.post(f"/api/sessions/{sid}/messages", json={"text": "how are you all", "target": "all", "kind": "message"}, headers=H)
+    time.sleep(0.5)
+    s = wait_idle(sid)
+    seq = max(e["seq"] for e in events(sid) if e["type"] == "user.message")
+    agy = [t["step_key"] for t in s["tasks"] if t["agent"] == "agy" and t["step_key"].startswith(f"follow-{seq}")]
+    assert agy and not any(k.endswith("-w") for k in agy)
+
+
+# ---------------------------------------------------------------- Egyptian pronunciation for spoken replies (02-Nov)
+from studio import voice as _voice  # noqa: E402
+
+
+class _FakeResp:
+    def __init__(self, text):
+        self.b = json.dumps({"candidates": [{"content": {"parts": [{"text": text}]}}]}).encode()
+
+    def read(self):
+        return self.b
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def test_tashkeel_never_changes_words(monkeypatch):
+    monkeypatch.setattr(_voice, "gemini_key", lambda: "test-key")
+    _voice._TK_CACHE.clear()
+    orig = "محتاجين نراجع الأرقام مع كودكس بكرة"
+    # Gemini vocalises but writes one word in Latin and respells another: those two keep their original spelling
+    monkeypatch.setattr(_voice.urllib.request, "urlopen",
+                        lambda req, timeout=0: _FakeResp("مِحْتَاجِين نِرَاجِع الْأَرْقَام مَع Codex بُكْرَه"))
+    out, note = _voice.egyptian_tashkeel(orig, "m")
+    assert note == "ok" and _voice._same_words(out, orig) and "نِرَاجِع" in out and "كودكس" in out and "بكرة" in out
+    _voice._TK_CACHE.clear()
+    monkeypatch.setattr(_voice.urllib.request, "urlopen", lambda req, timeout=0: _FakeResp("كلام مختلف تماما"))
+    out, note = _voice.egyptian_tashkeel(orig, "m")
+    assert out == orig and note.startswith("rejected")
+    _voice._TK_CACHE.clear()
+
+    def boom(req, timeout=0):
+        raise OSError("offline")
+    monkeypatch.setattr(_voice.urllib.request, "urlopen", boom)
+    assert _voice.egyptian_tashkeel(orig, "m") == (orig, "skipped: Gemini OSError")
+    assert _voice.egyptian_tashkeel("hello there", "m")[1] == "skipped: no Arabic"
+
+
+def test_sensitive_conversation_speech_never_goes_to_gemini(monkeypatch):
+    seen = []
+    monkeypatch.setattr(_voice, "speak", lambda agent, text, cid, model=None: (seen.append(model) or (b"RIFF", "off")))
+    plain = create(mode="direct", coordinator="claude", request="Write one line.")
+    wait_any(plain)
+    r = c.post("/api/sessions", json={"request": "salary review", "sensitive": True,
+                                      "sensitive_authorization": "test authorization"}, headers=H)
+    secret = r.json()["id"]
+    for sid in (plain, secret, None):
+        assert c.post("/api/voice/speak", json={"agent": "claude", "text": "صباح الخير", "sid": sid}, headers=H).status_code == 200
+    assert seen[0] and seen[1] is None and seen[2] is None   # only the known, non-sensitive conversation uses Gemini
+    c.post(f"/api/sessions/{secret}/control", json={"action": "cancel"}, headers=H)
+
+
+def test_egyptian_pause_on_final_consonant():
+    sukun = chr(0x652)
+    assert _voice._pausal("شَايِف") == "شَايِف" + sukun                      # not "shayfi"
+    assert _voice._pausal("طَارِق!") == "طَارِق" + sukun + "!"               # punctuation stays after
+    assert _voice._pausal("بُكْرَة") == "بُكْرَة" and _voice._pausal("كودكس") == "كودكس"   # final vowel / unvocalised word

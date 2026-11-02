@@ -102,6 +102,7 @@ class SessionRunner:
         self.cancelled = False
         self.synth_now = False
         self.busy = False
+        self.writer = None      # voice conversations: agy's written reply, running alongside the spoken turns
         self.handles = {}
         self.blind_round = False
         self.independence_risk = []
@@ -670,7 +671,9 @@ class SessionRunner:
 
     SPOKEN_NOTE = ("\nVOICE CONVERSATION: Tarek is talking to you by voice and your reply will be read aloud in your own "
                    "voice. Speak naturally like a friend on a call: one to three short spoken sentences, no lists, no "
-                   "symbols, no code, no English jargon unless needed, numbers in words.")
+                   "symbols, no code, no English jargon unless needed, numbers in words. When Tarek speaks Arabic, answer "
+                   "in natural Cairene Egyptian colloquial exactly as Egyptians talk (e.g. إزيك، دلوقتي، كده، عايز، مش، "
+                   "إيه، بتاع، خلاص، يعني، طب), never Modern Standard Arabic or formal phrasing.")
 
     def group_turn(self, agent, task, rnd, key):
         spoken = getattr(self, "spoken_mode", None)
@@ -699,9 +702,48 @@ class SessionRunner:
         with self.lock:
             return any(m is not cur for m in self.inbox)
 
+    @property
+    def active(self):
+        """Something is still running for this conversation (the main run or agy's written reply)."""
+        return self.busy or bool(self.writer and self.writer.is_alive())
+
+    def is_spoken(self):
+        spoken = getattr(self, "spoken_mode", None)
+        return bool(self.settings().get("spoken_first")) if spoken is None else spoken
+
+    WRITER = "agy"     # 40-60 s per reply breaks a spoken conversation, so in voice it writes instead of speaking
+    WRITER_NOTE = ("\nThis is a VOICE conversation: Tarek is talking with Claude and Codex out loud. You take part in "
+                   "WRITING ONLY: your reply is shown to Tarek as text, it is not read aloud, and it usually arrives after "
+                   "the spoken replies. Answer Tarek's latest message in 2 to 4 short sentences and add something useful "
+                   "the others are unlikely to say.")
+
+    def write_along(self, agent, prefix, rnd):
+        """Start the writer's reply in the background; the spoken turns do not wait for it. Never two at once."""
+        if self.writer and self.writer.is_alive():
+            self.ev("voice.writer_busy", meta={"agent": agent, "note": f"{config.AGENT_LABEL[agent]} is still writing its "
+                    "previous reply; it will see this message in the conversation history next time"})
+            return
+        task = self.GROUP_NOTE + self.WRITER_NOTE
+        ctx = "### The conversation so far (latest last)\n" + self.transcript()
+
+        def go():
+            try:
+                self.call(agent, "group conversation (written)", "response", task, rnd, f"{prefix}-{agent}-w",
+                          context=ctx, recipient="all", follow_up=True)
+            except Cancelled:
+                pass
+            except Exception as ex:   # never take the spoken conversation down with it
+                self.ev("session.error", meta={"error": f"{config.AGENT_LABEL[agent]} written reply: {type(ex).__name__}: {ex}"})
+        self.writer = threading.Thread(target=go, daemon=True)
+        self.writer.start()
+
     def group_reply(self, text, members, prefix, rnd=1, first=None):
         """One message to the group: members answer ONE AFTER ANOTHER, each hearing the previous answers. If Tarek asked
-        for a discussion, it continues turn by turn and ends with a wrap-up for him."""
+        for a discussion, it continues turn by turn and ends with a wrap-up for him.
+        By voice, agy writes alongside instead of taking a spoken turn (its replies are too slow for a spoken exchange)."""
+        if self.is_spoken() and self.WRITER in members and len(members) > 1:
+            self.write_along(self.WRITER, prefix, rnd)
+            members = [m for m in members if m != self.WRITER]
         order = list(dict.fromkeys(([first] if first in members else []) + members))
         task = self.GROUP_NOTE + "\nIt is your turn: answer Tarek's latest message, taking into account whatever the " \
                                  "others already said just before you."

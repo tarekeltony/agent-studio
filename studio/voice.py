@@ -1,7 +1,7 @@
 """Voice layer: each agent speaks with its own voice, Tarek talks to them by microphone.
 
 Everything runs on this computer through the existing speech worker (lg-tv/ai-gateway/speech, 127.0.0.1:25610,
-VoiceStudio's OmniVoice for speech, faster-whisper with the Egyptian prompt for listening). Nothing leaves the PC.
+VoiceStudio's OmniVoice for speech, faster-whisper with the Egyptian prompt for listening). Speech and listening stay on this PC; only the Egyptian-diacritics step sends the text to be spoken to Gemini (Settings switch, never for sensitive conversations).
 
 Voices: OmniVoice "voice design" (a description such as "male, young adult, low pitch") gives a voice, but a new
 one each time. So the first sample of the voice Tarek picks is kept as a fixed REFERENCE recording, and every later
@@ -15,6 +15,7 @@ import threading
 import urllib.error
 import urllib.request
 import uuid
+from pathlib import Path
 
 from . import config
 
@@ -114,16 +115,151 @@ def spoken(text, limit=700):
     return t
 
 
-def speak(agent, text, cid):
-    """Speech in the agent's chosen voice (cloned from its fixed reference). Returns wav bytes."""
-    t = spoken(text)
+# ---------------------------------------------------------------- Egyptian pronunciation (Gemini diacritics)
+DIAC = re.compile("[\u064B-\u0652\u0670]")
+ARABIC = re.compile("[\u0600-\u06FF]")
+TASHKEEL_PROMPT = (
+    "You prepare Arabic text for a text-to-speech voice so it sounds like natural spoken Egyptian Arabic (Cairo). Add "
+    "diacritics (tashkeel) ONLY. Never add, remove, replace or reorder any letter, word, number or punctuation mark. "
+    "Vocalise as Egyptians actually pronounce it in conversation, not Modern Standard Arabic: no case endings (put "
+    "sukun on a word-final consonant as it is spoken), Egyptian vowels and doubling (e.g. إِزَّيَّك، دِلْوَقْتِي، "
+    "عَايِز، كِدَه، مِش). Egyptian verb prefixes take kasra: نِرَاجِع، بِيْقُول، هِنِعْمِل، يِكْتِب، تِعْرَف. Use Cairene "
+    "vowels where they differ from the standard: خِطَّة، مِحْتَاجِين، شُغْل، كُوَيِّس، عَشَان، بُكْرَه، إِمْبَارِح، "
+    "لِسَّه، أَهُو. Leave English words, Arabic-script brand names and digits exactly as they are. Reply with the "
+    "vocalised text only.")
+_TK_CACHE = {}
+
+
+def gemini_key():
+    """GEMINI_API_KEY from the environment, else from the TV assistant's .env (Tarek's own key; never logged)."""
+    k = os.environ.get("GEMINI_API_KEY", "").strip()
+    if k:
+        return k
+    p = Path(os.environ.get("STUDIO_GEMINI_ENV") or (Path.home() / "Developer" / "lg-tv" / "ai-gateway" / ".env"))
+    try:
+        for line in p.read_text(encoding="utf-8").splitlines():
+            if line.startswith("GEMINI_API_KEY="):
+                return line.split("=", 1)[1].strip().strip('"').strip("'")
+    except OSError:
+        pass
+    return ""
+
+
+def _same_words(a, b):
+    norm = lambda s: re.sub(r"\s+", " ", DIAC.sub("", s)).strip()
+    return norm(a) == norm(b)
+
+
+_SUKUN = "ْ"
+_LONG = set("اويىةءآأإئؤ")     # word-final vowels and hamza seats: never take a sukun
+
+
+def _pausal(word):
+    """Egyptian speech stops on the last consonant: a vocalised word whose final consonant has no mark gets a sukun
+    (so the voice says شايِفْ, not شايفي). Punctuation after the word is kept."""
+    m = re.match(r"^(.*?)([^\wً-ْٰ]*)$", word)
+    core, tail = m.group(1), m.group(2)
+    if core and DIAC.search(core) and "ء" <= core[-1] <= "ي" and core[-1] not in _LONG:
+        core += _SUKUN
+    return core + tail
+
+
+def _merge_words(vocalised, original):
+    """Word by word: take Gemini's vocalised word only when it is the same word; otherwise keep the original word.
+    (None, 0) when the word count differs (no safe alignment)."""
+    v, o = vocalised.split(), original.split()
+    if len(v) != len(o):
+        return None, 0
+    out, kept = [], 0
+    for vw, ow in zip(v, o):
+        if DIAC.sub("", vw) == ow:
+            out.append(_pausal(vw))
+        else:
+            out.append(ow)
+            kept += 1
+    return " ".join(out), kept
+
+
+def egyptian_tashkeel(text, model, timeout=8):
+    """(text with Egyptian diacritics, note). Falls back to the plain text whenever anything is off."""
+    if not ARABIC.search(text or ""):
+        return text, "skipped: no Arabic"
+    if text in _TK_CACHE:
+        return _TK_CACHE[text], "ok (cached)"
+    key = gemini_key()
+    if not key:
+        return text, "skipped: no Gemini key"
+    body = {"systemInstruction": {"parts": [{"text": TASHKEEL_PROMPT}]},
+            "contents": [{"role": "user", "parts": [{"text": text}]}], "generationConfig": {"temperature": 0}}
+    req = urllib.request.Request(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                                 data=json.dumps(body).encode("utf-8"), method="POST",
+                                 headers={"Content-Type": "application/json", "x-goog-api-key": key})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            d = json.loads(r.read())
+        out = "".join(p.get("text", "") for p in d["candidates"][0]["content"]["parts"]).strip()
+    except Exception as ex:   # network, quota, model: speak the plain text
+        return text, f"skipped: Gemini {type(ex).__name__}"
+    merged, kept = _merge_words(out, text)   # word by word: changed words keep their spelling, final sukun added
+    if merged is None:
+        return text, "rejected: Gemini changed the wording"
+    out = merged
+    if len(_TK_CACHE) > 64:
+        _TK_CACHE.clear()
+    _TK_CACHE[text] = out
+    return out, "ok"
+
+
+def _chunks(text, limit=580):
+    """Split on sentence ends so each piece fits the speech worker (diacritics roughly double the length)."""
+    out, cur = [], ""
+    for part in re.split(r"(?<=[.!?؟،\n])\s+", text):
+        while len(part) > limit:
+            cut = part.rfind(" ", 0, limit)
+            cut = cut if cut > limit // 3 else limit
+            out.append(part[:cut].strip())
+            part = part[cut:].strip()
+        if cur and len(cur) + 1 + len(part) > limit:
+            out.append(cur)
+            cur = part
+        else:
+            cur = f"{cur} {part}".strip()
+    if cur:
+        out.append(cur)
+    return [c for c in out if c]
+
+
+def _join_wavs(parts):
+    if len(parts) == 1:
+        return parts[0]
+    import io
+    import wave
+    frames, params = [], None
+    for b in parts:
+        with wave.open(io.BytesIO(b)) as w:
+            params = params or w.getparams()
+            frames.append(w.readframes(w.getnframes()))
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setparams(params)
+        for f in frames:
+            w.writeframes(f)
+    return buf.getvalue()
+
+
+def speak(agent, text, cid, tashkeel_model=None):
+    """Speech in the agent's chosen voice (cloned from its fixed reference). Returns (wav bytes, pronunciation note)."""
+    t = spoken(text)[:600]
     if not t:
         raise VoiceError("nothing to say")
+    note = "off"
+    if tashkeel_model:
+        t, note = egyptian_tashkeel(t, tashkeel_model)
     preview(agent, cid)                               # makes sure the reference exists
     wav_p, txt_p = _ref_paths(agent, cid)
-    payload = {"text": t[:600], "language": "ar", "ref_audio_b64": base64.b64encode(wav_p.read_bytes()).decode(),
-               "ref_text": txt_p.read_text(encoding="utf-8")}
-    return _post("/tts", payload, timeout=180)
+    ref = {"ref_audio_b64": base64.b64encode(wav_p.read_bytes()).decode(), "ref_text": txt_p.read_text(encoding="utf-8")}
+    parts = [_post("/tts", {"text": c, "language": "ar", **ref}, timeout=180) for c in _chunks(t)]
+    return _join_wavs(parts), note
 
 
 def listen(audio: bytes, filename="speech.webm"):
