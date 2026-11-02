@@ -264,6 +264,61 @@ function renameSession(sid) {
     `<button class="btn" data-act="close-modal" type="button">Cancel</button><button class="btn primary" data-act="rename-yes" data-for="${esc(sid)}" type="button">Save</button>`);
   setTimeout(() => { const b = $('renameBox'); if (b) { b.focus(); b.select(); } }, 30);
 }
+// ---------------------------------------------------------------- options panel (right)
+// Wide screens: a column that stays open unless Tarek hides it (remembered). Narrower: slides over, opened on demand.
+const WIDE = window.matchMedia('(min-width: 1180px)');
+function optsVisible() { return !!S.optsShown && !S.drawer; }   // Details takes the right side while it is open
+function syncOptsButtons() {
+  const l = document.querySelector('[data-act=opts]');
+  if (l) { l.textContent = optsVisible() ? 'Hide options' : 'Options'; l.setAttribute('aria-expanded', String(optsVisible())); }
+}
+function setOptsPanel(show, remember = true) {
+  if ($('optsPanel')) readOpts();   // keep what was chosen before the form leaves the page
+  S.optsShown = show;
+  $('app').classList.toggle('with-opts', show);
+  $('optsRail').hidden = !show;
+  if (remember && WIDE.matches) pref('optsHidden', show ? '0' : '1');
+  if (show && !WIDE.matches) { closeRail(); if (S.drawer) setDrawer(false); }
+  if (show) renderOptsPanel(true);
+  syncOptsButtons();
+}
+function toggleOpts() {
+  if (optsVisible()) { setOptsPanel(false); return; }
+  if (S.drawer) setDrawer(false);
+  setOptsPanel(true);
+}
+function renderOptsPanel(force) {
+  const b = $('optsBody'); if (!b || !S.optsShown) return;
+  const key = S.sid || 'new';
+  if (key === 'new') {
+    if (!force && b.dataset.key === 'new' && $('optsPanel')) return;   // never redraw under Tarek's cursor
+    if ($('optsPanel')) readOpts();
+    b.innerHTML = `<p class="lead">For the conversation you are about to start.</p>${optionsHtml()}`;
+    if (!S.models && !S.modelsAsked) { S.modelsAsked = true; loadModels().then(() => { if (!S.sid && $('optsPanel')) renderOptsPanel(true); }); }
+  } else {
+    b.innerHTML = sessionSetupHtml(S.sess);
+  }
+  b.dataset.key = key;
+}
+function sessionSetupHtml(s) {
+  if (!s) return '<p class="lead">Loading…</p>';
+  const st = s.settings || {}, r = s.routing || {}, am = st.agent_models || {};
+  const HOW = { group: 'Group chat: each agent answers', direct: 'One agent answers', handoff: 'One agent does it, another checks', review: 'Independent review', discussion: 'Discussion', team: 'Split into workstreams', auto: 'Auto' };
+  const ACCESS = { read: 'read only (enforced)', work: 'own folder only', full: 'full access (not enforced)' };
+  const who = participants();
+  const rows = [['How they work', HOW[r.pattern] || HOW[s.mode] || s.mode || 'Auto'],
+    ['Final answer by', LABEL[s.coordinator] || 'Auto'],
+    ['Rounds limit', st.max_rounds ? String(st.max_rounds) : (r.rounds ? String(r.rounds) : 'Auto')],
+    ['Agents', who.length ? who.map((a) => LABEL[a]).join(', ') : 'Not decided yet'],
+    ...AGENTS.map((a) => { const m = am[a] || {};
+      return [LABEL[a], `${ACCESS[(st.modes || {})[a]] || ACCESS.read}; ${m.model || 'model as in Settings'}; ${m.effort ? m.effort + ' effort' : 'effort as in Settings'}`]; }),
+    ['Web search', st.web ? 'Allowed' : 'Off'],
+    ['Sensitive', s.sensitive ? 'Yes, kept in memory only' : 'No']];
+  return `<p class="lead">How this conversation was set up. It is fixed once a conversation starts; to change it, start a new one.</p>
+    <dl class="kv">${rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>
+    <button class="btn" data-act="newconv" type="button">New conversation</button>`;
+}
+
 function setRailHidden(hidden) {
   $('app').classList.toggle('rail-hidden', hidden);
   pref('railHidden', hidden ? '1' : '0');
@@ -445,8 +500,7 @@ function renderComposer() {
   if (!s) {
     c.innerHTML = `<div class="box"><div class="mention-pop" id="mentionPop" role="listbox" hidden></div><label class="sr" for="box">Your request</label><textarea id="box" rows="2" dir="${dirOf(S.draft) === 'rtl' ? 'rtl' : 'auto'}" placeholder="Ask Claude, Codex and agy anything. Enter to send, Shift+Enter for a new line.">${esc(S.draft)}</textarea>
       <button class="btn talk${VM.on ? ' on' : ''}" data-act="voice" type="button" title="Talk to the agents by voice">${VM.on ? 'Stop talking' : 'Talk'}</button><button class="btn" data-act="attach" type="button" title="Attach files">Attach</button><button class="btn primary" data-act="start" type="button">Start</button></div>${attHtml}${voiceBar()}
-      <div class="hint"><span class="route" id="routeLine">${esc(S.routeText || 'Auto picks the agents and the way they work together.')}</span><button class="linkish" data-act="opts" type="button" aria-expanded="${S.opts}">${S.opts ? 'Hide options' : 'Options'}</button></div>
-      ${S.opts ? optionsHtml() : ''}`;
+      <div class="hint"><span class="route" id="routeLine">${esc(S.routeText || 'Auto picks the agents and the way they work together.')}</span><button class="linkish" data-act="opts" type="button" aria-expanded="${optsVisible()}">${optsVisible() ? 'Hide options' : 'Options'}</button></div>`;
     return;
   }
   const parts = participants();
@@ -506,8 +560,8 @@ function modelPickers(prefix, values, defaultLabel) {
     const mo = [['', defaultLabel(a, 'model', c)], ...(known ? [] : [[v.model, v.model]]), ...list.map((m) => [m.id, m.label])];
     const eo = [['', defaultLabel(a, 'effort', c)], ...(c.efforts || ['low', 'medium', 'high', 'xhigh', 'max']).map((e) => [e, e])];
     const sel = (id, val, opts) => `<select id="${id}">${opts.map(([x, l]) => `<option value="${esc(x)}"${x === val ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
-    return `<label>${LABEL[a]} model${c.loading ? ' <span class="sub">(loading the list…)</span>' : ''}${sel(prefix + 'Model_' + a, v.model || '', mo)}</label>
-      <label>${LABEL[a]} effort${sel(prefix + 'Effort_' + a, v.effort || '', eo)}</label>`;
+    return `<label class="mp">${LABEL[a]} model${c.loading ? ' <span class="sub">(loading the list…)</span>' : ''}${sel(prefix + 'Model_' + a, v.model || '', mo)}</label>
+      <label class="mp">${LABEL[a]} effort${sel(prefix + 'Effort_' + a, v.effort || '', eo)}</label>`;
   }).join('');
 }
 function readPickers(prefix) {
@@ -569,7 +623,8 @@ function setDrawer(open, tab) {
   S.drawer = open; if (tab) S.tab = tab;
   $('drawer').hidden = !open;
   $('app').classList.toggle('with-drawer', open);
-  if (open) { closeRail(); renderDrawer(); if (S.tab === 'history') loadNative(); }
+  if (open) { closeRail(); if (!WIDE.matches && S.optsShown) setOptsPanel(false, false); renderDrawer(); if (S.tab === 'history') loadNative(); }
+  syncOptsButtons();
   renderHeader();
 }
 async function loadNative() {
@@ -776,7 +831,8 @@ document.addEventListener('click', async (ev) => {
     case 'send': return sendMessage();
     case 'attach': keepDraft(); return pickFiles();
     case 'voice': return VM.on ? VM.stop() : VM.start();
-    case 'opts': keepDraft(); if (S.opts) readOpts(); S.opts = !S.opts; renderComposer(); if (S.opts && !S.models) loadModels().then(() => { keepDraft(); readOpts(); renderComposer(); }); return;
+    case 'opts': return toggleOpts();
+    case 'newconv': return newConversation();
     case 'stop': return control('cancel');
     case 'finish': return control('synthesize');
     case 'pause': return control('pause');
@@ -815,7 +871,7 @@ document.addEventListener('input', (ev) => {
   if (el.id === 'search') { S.q = el.value; clearTimeout(S._qT); S._qT = setTimeout(loadSessions, 250); }
 });
 document.addEventListener('change', (ev) => {
-  if (ev.target.closest && ev.target.closest('#optsPanel')) { readOpts(); keepDraft(); if (['optSens', 'optMode_codex', 'optMode_claude', 'optMode_agy'].includes(ev.target.id)) renderComposer(); previewRoute(); }
+  if (ev.target.closest && ev.target.closest('#optsPanel')) { readOpts(); keepDraft(); if (['optSens', 'optMode_codex', 'optMode_claude', 'optMode_agy'].includes(ev.target.id)) renderOptsPanel(true); previewRoute(); }
 });
 document.addEventListener('keydown', (ev) => {
   if (ev.target.id === 'box' && MP.open) {
@@ -824,7 +880,7 @@ document.addEventListener('keydown', (ev) => {
     if (ev.key === 'Escape') { ev.preventDefault(); MP.open = false; $('mentionPop').hidden = true; return; }
   }
   if (ev.target.id === 'box' && ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) { ev.preventDefault(); S.sid ? sendMessage() : startSession(); }
-  if (ev.key === 'Escape') { if ($('modalBg').classList.contains('open')) closeModal(); else if (S.drawer) setDrawer(false); else closeRail(); }
+  if (ev.key === 'Escape') { if ($('modalBg').classList.contains('open')) closeModal(); else if (S.drawer) setDrawer(false); else if (S.optsShown && !WIDE.matches) setOptsPanel(false, false); else closeRail(); }
 });
 $('btnNew').onclick = newConversation;
 $('railSort').onchange = (e) => { S.sort = e.target.value; pref('sort', S.sort); renderRail(); };
@@ -843,7 +899,11 @@ $('btnHam').onclick = () => {
   if (S.drawer) setDrawer(false); $('app').classList.toggle('rail-open');
 };
 $('drawerClose').onclick = () => setDrawer(false);
-$('scrim').onclick = () => { closeRail(); if (S.drawer && window.matchMedia('(max-width: 1179px)').matches) setDrawer(false); };
+$('scrim').onclick = () => { closeRail(); if (S.drawer && window.matchMedia('(max-width: 1179px)').matches) setDrawer(false); if (S.optsShown && !WIDE.matches) setOptsPanel(false, false); };
+$('btnOpts').onclick = toggleOpts;
+$('btnOptsHide').onclick = () => setOptsPanel(false);
+WIDE.addEventListener('change', () => setOptsPanel(WIDE.matches && pref('optsHidden') !== '1', false));
+setOptsPanel(WIDE.matches && pref('optsHidden') !== '1', false);
 $('modalClose').onclick = closeModal;
 $('modalBg').onclick = (e) => { if (e.target === $('modalBg')) closeModal(); };
 $('jump').onclick = () => { S.nearBottom = true; scrollBottom(); };
@@ -971,7 +1031,7 @@ function encodeWav16k(chunks, rate) {
   return buf;
 }
 
-function renderAll() { renderRail(); renderHeader(); renderConv(); renderComposer(); renderDrawer(); }
+function renderAll() { renderRail(); renderHeader(); renderConv(); renderComposer(); renderDrawer(); renderOptsPanel(); }
 (async function init() {
   renderAll();
   await Promise.all([loadSessions(), loadHealth()]);
