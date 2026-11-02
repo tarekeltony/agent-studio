@@ -360,6 +360,9 @@ async def source_by_path(request: Request):
     return {"path": str(p), "name": p.name, "bytes": p.stat().st_size}
 
 
+OFFICE_EXT = (".xlsx", ".xls", ".docx", ".pptx", ".pdf")   # ask_peer cannot check these files' contents
+
+
 def check_attachments(atts):
     roots = [config.DATA / "uploads"] + [Path(r) for r in load_settings()["approved_roots"]]
     out = []
@@ -398,6 +401,17 @@ async def create_session(request: Request):
     # Modes without an enforced write boundary (Codex work, any full, Claude work + shell) need an explicit,
     # per-session acknowledgement: a dropdown default must never silently select them.
     unenforced = [f"{a} {m}" for a, m in st["modes"].items() if m == "full" or (a == "codex" and m == "work")]
+    office = [Path(str(a.get("path") or a.get("name") or "")).name for a in (d.get("attachments") or [])
+              if str(a.get("path") or a.get("name") or "").lower().endswith(OFFICE_EXT)]
+    if office and (unenforced or st.get("web")):
+        # ask_peer never sends an Excel/Word/PowerPoint/PDF file (contents cannot be checked) to an agent without an
+        # enforced boundary or with web search: say so before anything runs instead of stopping at the first call.
+        who = ", ".join(config.AGENT_LABEL[x.split()[0]] for x in unenforced) or "the agents"
+        raise HTTPException(400, f"{', '.join(office)} cannot go to {who} with "
+                                 + (("full access" if any(x.endswith(" full") for x in unenforced) else "Codex in its own "
+                                     "folder") if unenforced else "web search on") + ": Excel, Word, PowerPoint and PDF "
+                                 "files only go to agents set to read only or (Claude and agy) their own folder. Change that "
+                                 "in Options, or remove the file.")
     if unenforced and not d.get("unenforced_ack"):
         raise HTTPException(400, f"{', '.join(unenforced)} has no enforced write boundary. Tick the acknowledgement for "
                                  "this session, or use read mode (enforced for all three agents).")

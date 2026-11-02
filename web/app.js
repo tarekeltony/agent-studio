@@ -647,10 +647,10 @@ function optionsHtml() {
     <label>Rounds limit<input id="optRounds" type="number" min="1" max="6" placeholder="from your request, else 2" value="${esc(o.rounds)}"></label>
     <label class="full">What a good answer must include (optional)<input id="optAcc" type="text" dir="auto" value="${esc(o.acceptance)}" placeholder="The agent that checks the final answer uses this"></label>
     ${AGENTS.map((a) => `<label>${LABEL[a]} may${sel('optMode_' + a, o.modes[a], [['read', 'read only (enforced)'], ['work', 'create files in its own folder'], ['full', 'full access (not enforced)']])}</label>`).join('')}
+    ${unenforced.length ? `<label class="row full warnline ack" id="optAckRow"><input id="optAck" type="checkbox"${o.ack ? ' checked' : ''}> I understand ${esc(unenforced.map(([a, m]) => LABEL[a] + ' ' + m).join(', '))} has no enforced write boundary for this conversation.</label>` : ''}
     <div class="full sub" style="margin-top:4px">Model and reasoning effort for this conversation (leave on "As in Settings" to follow Settings):</div>
     ${modelPickers('opt', o.models, () => 'As in Settings')}
     <label class="row"><input id="optWeb" type="checkbox"${o.web ? ' checked' : ''}> Allow web search</label>
-    ${unenforced.length ? `<label class="row full warnline"><input id="optAck" type="checkbox"${o.ack ? ' checked' : ''}> I understand ${esc(unenforced.map(([a, m]) => LABEL[a] + ' ' + m).join(', '))} has no enforced write boundary for this conversation.</label>` : ''}
     <label class="row full"><input id="optSens" type="checkbox"${o.sensitive ? ' checked' : ''}> This conversation contains sensitive information</label>
     ${o.sensitive ? `<label class="full">Authorization to send it to the agents (who, what, why)<input id="optSensAuth" type="text" value="${esc(o.sensAuth)}" placeholder="Required if the request contains salaries, rosters, credentials or similar"></label>
       <label class="full">Keep it in each agent's own history? Leave empty for no (agy cannot take part then). To allow it, write your authorization:<input id="optNativeAuth" type="text" value="${esc(o.nativeAuth)}" placeholder="e.g. I authorise durable storage in Claude Code and Codex history"></label>
@@ -777,7 +777,14 @@ async function startSession() {
     S.draft = ''; S.newAtts = []; S.routeText = ''; S.opts = false;
     await loadSessions();
     openSession(r.id);
-  } catch (e) { toast(e.message, true); if (btn) btn.disabled = false; }
+  } catch (e) {
+    toast(e.message, true); if (btn) btn.disabled = false;
+    const row = $('optAckRow');
+    if (row && /acknowledgement/.test(e.message)) {   // show the box the message talks about
+      row.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      row.classList.remove('flash'); void row.offsetWidth; row.classList.add('flash');
+    }
+  }
 }
 async function sendMessage() {
   const text = $('box').value.trim();

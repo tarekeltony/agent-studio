@@ -899,3 +899,19 @@ def test_sensitive_check_on_stops_at_the_first_refusal(monkeypatch):
     assert s["status"] == "blocked"
     halted = [e for e in events(sid) if e["type"] == "run.halted"]
     assert len(halted) == 1 and "Settings" in halted[0]["meta"]["note"]
+
+
+def test_office_file_with_full_access_is_explained_before_anything_runs():
+    up = c.post("/api/uploads", files={"file": ("request.xlsx", b"PK fixture")}, headers=H).json()
+    n = len(server.adapter.calls)
+    full = {"claude": "full", "codex": "full", "agy": "full"}
+    r = c.post("/api/sessions", json={"request": "read it", "attachments": [up], "unenforced_ack": True,
+                                      "settings": {"modes": full}}, headers=H)
+    assert r.status_code == 400 and "request.xlsx cannot go to Claude, Codex, agy with full access" in r.text
+    r = c.post("/api/sessions", json={"request": "read it", "attachments": [up], "settings": {"web": True}}, headers=H)
+    assert r.status_code == 400 and "web search on" in r.text
+    r = c.post("/api/sessions", json={"request": "hello", "settings": {"modes": full}}, headers=H)
+    assert r.status_code == 400 and "acknowledgement" in r.text      # no office file: the usual acknowledgement
+    assert len(server.adapter.calls) == n                             # nothing was dispatched
+    sid = create(mode="direct", coordinator="claude", request="read it", attachments=[up])   # read only: fine
+    assert wait(sid)["tasks"][0]["status"] == "completed"

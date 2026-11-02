@@ -235,6 +235,9 @@ details.more ul { margin: 6px 0 4px; padding-inline-start: 22px; }
 .options select, .options input[type=text], .options input[type=number] { padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
 .options .full { grid-column: 1 / -1; }
 .options .warnline { color: var(--warn); font-size: 12.5px; }
+.options .warnline.ack { border: 1px solid var(--warn); border-radius: 8px; padding: 8px 10px; }
+.options .warnline.ack.flash { animation: ackflash 1.4s ease 2; }
+@keyframes ackflash { 50% { background: var(--warn); color: #fff; } }
 
 /* ---------------------------------------------------------------- welcome */
 .welcome { max-width: 680px; margin: 9vh auto 0; padding: 0 24px; text-align: center; }
