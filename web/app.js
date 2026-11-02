@@ -195,7 +195,7 @@ function renderRail() {
     if (!list.length) continue;
     h += `<div class="sess-group">${g}</div>`;
     for (const s of list) {
-      const [word, cls] = SESSION_WORD[s.status] || [s.status, 'mute'];
+      const [word, cls] = statusWord(s);
       h += `<button class="sess${s.id === S.sid ? ' on' : ''}" data-sid="${esc(s.id)}" type="button"><span class="t" dir="auto">${esc(s.title || 'Conversation')}</span><span class="m"><span class="dot ${cls}"></span>${esc(word)} · ${esc(when(s.created))}${s.fixture ? ' · test' : ''}</span></button>`;
     }
   }
@@ -207,20 +207,26 @@ function renderConn() {
 }
 
 // ---------------------------------------------------------------- render: header
-function participants() { return (S.sess && S.sess.routing && S.sess.routing.participants) || []; }
+// Members: every agent in the conversation (all three by default), not only the ones the first request used.
+function participants() { const r = (S.sess && S.sess.routing) || {}; return r.members || r.participants || []; }
+function isGroup(s) { return ((s && s.routing) || {}).pattern === 'group'; }
+function statusWord(s) {
+  if (isGroup(s) && s.status === 'completed_unverified') return ['Answered', 'ok'];
+  return SESSION_WORD[s.status] || [s.status, 'mute'];
+}
 function agentState(a) {
   const ts = ((S.sess && S.sess.tasks) || []).filter((t) => t.agent === a);
   if (ts.some((t) => t.status === 'running')) return ['working', 'working'];
   if (ts.some((t) => t.status === 'queued')) return ['working', 'waiting'];
   const last = ts[ts.length - 1];
-  return last ? ['', TASK_WORD[last.status] || last.status] : ['', 'not started'];
+  return last ? ['', TASK_WORD[last.status] || last.status] : ['', 'ready'];
 }
 function renderHeader() {
   const s = S.sess;
   $('title').textContent = s ? (s.title || 'Conversation') : 'New conversation';
   $('title').setAttribute('dir', dirOf(s ? s.title : ''));
   if (!s) { $('status').innerHTML = '<span class="sub">Claude, Codex and agy in one conversation</span>'; $('chips').innerHTML = ''; $('actions').innerHTML = ''; return; }
-  const [word, cls] = SESSION_WORD[s.status] || [s.status, 'mute'];
+  const [word, cls] = statusWord(s);
   let extra = '';
   if (ACTIVE.includes(s.status)) {
     const running = (s.tasks || []).filter((t) => t.status === 'running' || t.status === 'queued');
@@ -325,7 +331,7 @@ function renderConv() {
   if (!S.sess) { inner.innerHTML = welcome(); $('jump').hidden = true; return; }
   const { items, final, plan, confirm } = model();
   let h = FIXTURE || S.sess.fixture ? `<div class="fixture-banner">Test mode: these replies come from test fixtures, not real agents.</div>` : '';
-  if (final) h += finalCard(final);
+  if (final && !isGroup(S.sess)) h += finalCard(final);     // a group chat has replies, not one final answer
   if (plan) h += planCard(plan);
   if (confirm && S.sess.status === 'awaiting_confirmation') h += confirmCard(confirm);
   const req = S.sess.original_brief && S.sess.original_brief.request;
@@ -353,7 +359,7 @@ function welcome() {
     ['Claude: propose an idea and a short story.\nagy: propose a visual direction.\nCodex: set clarity and feasibility criteria.\nDiscuss in two rounds, then give me one 30-second video script.', 'Each agent works on its own first, then they discuss'],
     ['Check this draft policy for gaps and contradictions. Two agents should review it independently before comparing.', 'Independent review'],
   ];
-  return `<div class="welcome"><h2>What should the agents work on?</h2><p>Write your request below. Agent Studio picks who works on it (you can change that under Options), shows every exchange as it happens, and gives you one final answer.</p>
+  return `<div class="welcome"><h2>What should the agents work on?</h2><p>Claude, Codex and agy are all in every conversation. Say hello and each one answers; give a real task and Agent Studio organises the work (you can change that under Options), shows every exchange as it happens, and gives you one final answer.</p>
     <div class="examples">${ex.map(([t, s]) => `<button type="button" data-example="${esc(t)}"><span dir="auto" style="white-space:pre-line">${esc(t)}</span><small>${esc(s)}</small></button>`).join('')}</div></div>`;
 }
 function scrollBottom() { const c = $('conv'); c.scrollTop = c.scrollHeight; }
@@ -379,7 +385,9 @@ function renderComposer() {
   const chips = [['all', 'Everyone'], ...parts.map((a) => [a, LABEL[a]])].map(([k, l]) => `<button class="tchip${S.target === k ? ' on' : ''}" data-target="${k}" type="button" aria-pressed="${S.target === k}">${esc(l)}</button>`).join('');
   const busy = s.live && s.live.busy;
   const hint = busy ? 'Reaches the agents before their next call. Replies already being written will not see it.'
-    : S.target === 'all' ? `Sends a follow-up. ${LABEL[s.coordinator]} answers and updates the final answer.` : `${LABEL[S.target]} answers in its own continuing conversation.`;
+    : S.target === 'all' ? (isGroup(s) ? `${parts.map((a) => LABEL[a]).join(', ')} each answer for themselves.`
+      : `${parts.map((a) => LABEL[a]).join(', ')} each answer; ${LABEL[s.coordinator]} also updates the final answer.`)
+      : `${LABEL[S.target]} answers in its own continuing conversation.`;
   c.innerHTML = `<div class="targets"><span class="lbl">To</span>${chips}</div>
     <div class="box"><label class="sr" for="box">Message</label><textarea id="box" rows="1" dir="${dirOf(S.draft) === 'rtl' ? 'rtl' : 'auto'}" placeholder="${busy ? 'Add a correction or an instruction…' : 'Ask a follow-up or correct something…'}">${esc(S.draft)}</textarea>
     <button class="btn" data-act="attach" type="button">Attach</button><button class="btn primary" data-act="send" type="button">Send</button></div>${attHtml}
@@ -391,7 +399,7 @@ function optionsHtml() {
   const unenforced = Object.entries(o.modes).filter(([a, m]) => m === 'full' || (a === 'codex' && m === 'work'));
   const sel = (id, val, opts) => `<select id="${id}">${opts.map(([v, l]) => `<option value="${v}"${v === val ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
   return `<div class="options" id="optsPanel">
-    <label>How they work together${sel('optMode', o.mode, [['auto', 'Auto (recommended)'], ['direct', 'One agent answers'], ['discussion', 'Discussion'], ['review', 'Independent review'], ['team', 'Split into workstreams']])}</label>
+    <label>How they work together${sel('optMode', o.mode, [['auto', 'Auto (recommended)'], ['group', 'Group chat: each agent answers'], ['direct', 'One agent answers'], ['discussion', 'Discussion'], ['review', 'Independent review'], ['team', 'Split into workstreams']])}</label>
     <label>Who writes the final answer${sel('optCoord', o.coordinator, [['auto', 'Auto'], ['claude', 'Claude'], ['codex', 'Codex'], ['agy', 'agy']])}</label>
     <label>Rounds limit<input id="optRounds" type="number" min="1" max="6" placeholder="from your request, else 2" value="${esc(o.rounds)}"></label>
     <label class="full">What a good answer must include (optional)<input id="optAcc" type="text" dir="auto" value="${esc(o.acceptance)}" placeholder="The agent that checks the final answer uses this"></label>
@@ -423,7 +431,7 @@ function previewRoute() {
     const o = S.newOpts || defaultOpts();
     try {
       const r = await post('/api/route-preview', { request: text, mode: o.mode, coordinator: o.coordinator, attachments: S.newAtts });
-      const how = { direct: 'one agent answers', handoff: 'one agent does it, another checks', review: 'independent review', discussion: 'discussion', team: 'split into workstreams' }[r.pattern] || r.pattern;
+      const how = { group: 'group chat: each agent answers', direct: 'one agent answers', handoff: 'one agent does it, another checks', review: 'independent review', discussion: 'discussion', team: 'split into workstreams' }[r.pattern] || r.pattern;
       S.routeText = `${o.mode === 'auto' ? 'Auto: ' : ''}${how} · ${r.participants.map((a) => LABEL[a]).join(', ')}${r.rounds ? ` · ${r.rounds} rounds` : ''} · about ${r.planned_calls} agent call${r.planned_calls > 1 ? 's' : ''}`;
       if (line()) line().textContent = S.routeText;
     } catch (_) {}

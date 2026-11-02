@@ -57,9 +57,12 @@ class CallSpec:
         if self.new_session_id and not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", self.new_session_id):
             raise ValueError("invalid new session id")
         if self.workspace:
-            from pathlib import Path
-            ws = Path(self.workspace).resolve()
-            if not ws.is_relative_to((config.DATA / "native").resolve()):
+            # Lexical check (abspath + normcase), not Path.resolve(): resolve() touches the disk, and while a parallel call
+            # was creating the session folder it returned a different form of the same path, so agy was rejected
+            # (live run 02-Nov). abspath still collapses "..", so a path cannot climb out of the native folder.
+            root = os.path.normcase(os.path.abspath(str(config.DATA / "native")))
+            ws = os.path.normcase(os.path.abspath(self.workspace))
+            if os.path.commonpath([root, ws]) != root:
                 raise ValueError("workspace must be inside the Studio native folder")
         if self.title and ("\n" in self.title or len(self.title) > 160):
             raise ValueError("invalid title")

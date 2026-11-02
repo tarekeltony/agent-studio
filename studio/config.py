@@ -35,6 +35,7 @@ DEFAULT_SETTINGS = {
     "modes": {"claude": "read", "codex": "read", "agy": "read"},
     "allow_mcp": {"claude": [], "codex": [], "agy": []},
     "approved_roots": [],       # extra folders whose files may be attached by path
+    "auto_join": True,          # all three agents are members of every conversation (group chat for short messages)
     "resume_sessions": True,    # per-agent continuity where safe (claude, agy); codex is always stateless
 }
 

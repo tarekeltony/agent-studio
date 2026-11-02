@@ -593,6 +593,17 @@ class SessionRunner:
         r = self.call(a, "executor (direct)", "response", "Complete the session request below.", 1, "direct", allow_consult=False)
         self.set_final(r, "direct answer")
 
+    GROUP_NOTE = ("You are in a group conversation in Agent Studio with Claude, Codex and agy. Agent Studio delivers "
+                  "Tarek's messages to everyone they are addressed to and each agent answers separately, so speak for "
+                  "yourself only; never say you cannot reach or add the other agents. Keep it conversational and short "
+                  "unless Tarek asks for more.")
+
+    def run_group(self, route):
+        """Short conversational message: every member answers for itself, in parallel (Codex keeps its service slot)."""
+        st = self.settings()
+        self.group_replies = self.parallel([(a, "group member", "response", self.GROUP_NOTE + "\nAnswer Tarek's message "
+                                             "below.", 1, f"group-{a}") for a in route["participants"]], st, recipient="you")
+
     def run_handoff(self, route):
         coord = route["coordinator"]
         ex = next(a for a in route["participants"] if a != coord)
@@ -802,10 +813,17 @@ class SessionRunner:
         if not items:
             return
         coord = self.s["coordinator"]
+        route = self.s.get("routing") or {}
+        group = route.get("pattern") == "group"
+        mem = router.members(route, bool(self.s.get("sensitive")),
+                             (self.s.get("settings") or {}).get("native_history_authorization") or "")
         for it in items:
-            target = coord if it["target"] in ("coordinator", "all") else it["target"]
             if it not in self.inbox:
                 continue
+            if it["target"] == "all" and len(mem) > 1:
+                self.followup_everyone(it, mem, coord, group)
+                continue
+            target = coord if it["target"] in ("coordinator", "all") else it["target"]
             ctx = ""
             if target in (it.get("delivered") or []):     # already delivered earlier: show it again explicitly
                 ctx = f"### Tarek's message (also given to you earlier)\n[{it['kind']}] {it['text']}\n\n"
@@ -824,6 +842,35 @@ class SessionRunner:
                 with self.lock:   # a follow-up answers each message once: it always leaves the queue (no re-run loop)
                     self.inbox = [m for m in self.inbox if m is not it]
             if r.ok and it["kind"] in ("correction", "constraint", "message", "source") and target == coord:
+                self.set_final(r, "revised by follow-up")
+
+    def followup_everyone(self, it, mem, coord, group):
+        """A message to Everyone: each member answers in its own thread, in parallel (the Codex slot still applies).
+        In a task conversation the coordinator's answer also revises the final answer."""
+        st = self.settings()
+        final = getattr(self, "final", None)
+        ctx = f"### Current final result\n{final.text[:6000]}" if final and final.text and not group else None
+        if group:
+            task_for = {a: self.GROUP_NOTE + "\nAnswer Tarek's latest message." for a in mem}
+        else:
+            base = "Respond to Tarek's message, which went to all agents in this conversation. Speak for yourself."
+            task_for = {a: base + (" You wrote the final answer: if the message changes it, give the revised deliverable "
+                                   "in full." if a == coord else "") for a in mem}
+        outs = []
+        try:
+            def run(a):
+                return self.call(a, "follow-up (to everyone)", "response", task_for[a], 50, f"follow-{it['event_seq']}-{a}",
+                                 context=ctx, recipient="you", follow_up=True)
+            with ThreadPoolExecutor(max_workers=max(1, int(st["max_parallel"]))) as ex:
+                futs = [ex.submit(run, a) for a in mem]
+                for f in futs:
+                    outs.append(f.result())
+        finally:
+            with self.lock:   # answered once by each member: the message always leaves the queue (no re-run loop)
+                self.inbox = [m for m in self.inbox if m is not it]
+        if not group:
+            r = next((o for o in outs if o.agent == coord), None)
+            if r and r.ok and it["kind"] in ("correction", "constraint", "message", "source"):
                 self.set_final(r, "revised by follow-up")
 
     # ------------------------------------------------------------------ verification and final result
@@ -876,6 +923,9 @@ class SessionRunner:
             status = "cancelled"
         elif error:
             status = "failed"
+        elif s["routing"].get("pattern") == "group" and not final:
+            ok = [t for t in tasks if t["status"] == "completed"]
+            status = "completed_unverified" if ok else ("blocked" if any(t["status"] == "blocked" for t in tasks) else "failed")
         elif not final:
             status = "blocked" if any(t["status"] == "blocked" for t in tasks) else "failed"
         elif final.status in ("blocked", "failed", "timeout"):
@@ -942,7 +992,16 @@ class Manager:
     def create(self, request, mode="auto", coordinator="auto", constraints="", acceptance="", attachments=(),
                settings=None, sensitive=False, retention=None, title=None, confirmed=False):
         st = copy.deepcopy({**config.DEFAULT_SETTINGS, **(settings or {})})
-        route = router.decide(request, attachments, mode, coordinator, constraints, acceptance)
+        route = router.decide(request, attachments, mode, coordinator, constraints, acceptance,
+                              auto_join=bool(st.get("auto_join", True)))
+        if sensitive and not (st.get("native_history_authorization") or ""):
+            route["members"] = router.members(route, True, "")
+            if route["pattern"] == "group":
+                route["participants"] = [a for a in route["participants"] if a in route["members"]]
+                route["roles"] = {a: r for a, r in route["roles"].items() if a in route["members"]}
+            if "agy" not in route["members"]:
+                route["reasons"].append("agy is left out: it always keeps its own history, and this sensitive conversation "
+                                        "has no authorization for that")
         if mode == "direct" and coordinator in config.AGENTS:
             route.update(pattern="direct", coordinator=coordinator, participants=[coordinator],
                          roles={coordinator: "executor"}, verifier=None)

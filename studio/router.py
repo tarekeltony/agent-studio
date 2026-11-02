@@ -45,7 +45,17 @@ def capability(text):
     return (best if hits[best] else None), hits
 
 
-def decide(request, attachments=(), mode="auto", coordinator="auto", constraints="", acceptance=""):
+def members(route, sensitive=False, native_auth=""):
+    """Agents in the conversation (reachable with 'Everyone' and the To chips), not only the ones the first request
+    used. Older sessions have no stored list: with auto_join they get all three. agy cannot run without keeping its own
+    history, so a sensitive conversation without written authorization for that leaves agy out."""
+    m = list(route.get("members") or config.AGENTS)
+    if sensitive and not native_auth:
+        m = [a for a in m if a != "agy"]
+    return m
+
+
+def decide(request, attachments=(), mode="auto", coordinator="auto", constraints="", acceptance="", auto_join=True):
     text = " ".join([request or "", constraints or "", acceptance or ""])
     words = len((request or "").split())
     cap, hits = capability(text)
@@ -81,6 +91,9 @@ def decide(request, attachments=(), mode="auto", coordinator="auto", constraints
         elif cap and cap != "claude":
             pattern = "handoff"
             reasons.append(f"a bounded task that matches {config.AGENT_LABEL[cap]}'s verified strength; the coordinator checks the result")
+        elif auto_join:
+            pattern = "group"
+            reasons.append("a short conversational message: all three agents are in the conversation and each answers for itself")
         else:
             pattern = "direct"
             reasons.append("a short, low-risk request: direct execution by one agent")
@@ -106,7 +119,10 @@ def decide(request, attachments=(), mode="auto", coordinator="auto", constraints
 
     others = [a for a in config.AGENTS if a != coord]
     consequential = bool(CONSEQUENTIAL.search(text))
-    if pattern == "direct":
+    if pattern == "group":
+        participants = list(config.AGENTS)
+        roles = {a: "group member (answers for itself)" for a in participants}
+    elif pattern == "direct":
         participants, roles = [coord], {coord: "executor"}
     elif pattern == "handoff":
         executor = cap if cap and cap != coord else others[0]
@@ -132,7 +148,7 @@ def decide(request, attachments=(), mode="auto", coordinator="auto", constraints
         participants = [coord] + others
         roles = {coord: "coordinator (plans, integrates)", **{a: "workstream owner (assigned by plan)" for a in others}}
     verifier = None
-    if pattern != "direct":
+    if pattern not in ("direct", "group"):
         verifier = next((a for a in participants if a != coord), others[0])
         roles[verifier] = roles.get(verifier, "") + "; final verifier" if verifier in roles else "final verifier"
     rounds = pl["rounds"] or (2 if pattern == "discussion" else None)
@@ -140,7 +156,10 @@ def decide(request, attachments=(), mode="auto", coordinator="auto", constraints
         reasons.append(f"{len(participants)} agents work independently first, then discuss ({rounds} round"
                        f"{'s' if rounds > 1 else ''} in all); {config.AGENT_LABEL[coord]} writes the final answer and "
                        f"{config.AGENT_LABEL[verifier]} checks it")
+    if auto_join:
+        reasons.append("Claude, Codex and agy are all in this conversation: a message to Everyone reaches each of them")
     return {"pattern": pattern, "coordinator": coord, "participants": participants, "roles": roles,
+            "members": list(config.AGENTS) if auto_join else list(participants),
             "verifier": verifier, "reasons": reasons, "capability_hits": hits, "consequential": consequential,
             "plan": pl, "rounds": rounds}
 
@@ -151,6 +170,8 @@ def planned_calls(route, settings):
     rounds = int(settings.get("max_rounds", 3))
     if p == "direct":
         return 1
+    if p == "group":
+        return n            # each member answers once
     if p == "handoff":
         return 3            # executor, coordinator check, verifier note (verifier = coordinator role here)
     if p == "review":

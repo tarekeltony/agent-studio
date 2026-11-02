@@ -227,3 +227,46 @@ def test_api_token_is_not_inherited_by_agent_processes():
     env = {**os.environ, "STUDIO_TOKEN_OVERRIDE": "tok-123", "STUDIO_DATA": str(root / "tests" / "fixtures" / "_tokcheck")}
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env, timeout=120).stdout.strip()
     assert out.splitlines()[-1] == "True False", out
+
+
+# ---------------------------------------------------------------- all three agents join every conversation (02-Nov)
+def test_greeting_is_a_group_chat_with_all_three():
+    sid = create(request="صباح الخير يا رجالة")
+    s = wait_any(sid)
+    assert s["routing"]["pattern"] == "group"
+    assert set(s["routing"]["members"]) == {"claude", "codex", "agy"}
+    assert {t["agent"] for t in s["tasks"]} == {"claude", "codex", "agy"}
+    assert not [t for t in s["tasks"] if t["step_key"].startswith("verify")]
+    assert s["status"] == "completed_unverified"
+    briefs = [b["objective"] for _, _, b in calls_for(sid)]
+    assert all("never say you cannot reach or add the other agents" in b for b in briefs)
+
+
+def test_message_to_everyone_reaches_all_members_even_in_a_one_agent_conversation():
+    sid = create(mode="direct", coordinator="claude", request="Write one line.")
+    wait_any(sid)
+    c.post(f"/api/sessions/{sid}/messages", json={"text": "Codex and agy, join please", "target": "all", "kind": "message"},
+           headers=H)
+    time.sleep(0.5)
+    s = wait_any(sid)
+    follow = [t for t in s["tasks"] if t["step_key"].startswith("follow-")]
+    assert {t["agent"] for t in follow} == {"claude", "codex", "agy"}
+    assert set(c.get(f"/api/sessions/{sid}", headers=H).json()["routing"]["members"]) == {"claude", "codex", "agy"}
+
+
+def test_sensitive_group_chat_leaves_agy_out_without_authorization():
+    sid = create(request="hello team", sensitive=True)
+    s = wait_any(sid)
+    assert "agy" not in s["routing"]["members"]
+    assert {t["agent"] for t in s["tasks"]} == {"claude", "codex"}
+
+
+def test_workspace_check_is_lexical_and_still_strict():
+    """Live run 02-Nov: Path.resolve() raced a parallel mkdir and rejected agy's own folder."""
+    from studio import config
+    from studio.adapters import CallSpec
+    base = dict(agent="agy", task_id="t1", brief={"objective": "x"}, perm_mode="read", caller="studio-claude")
+    CallSpec(**base, workspace=str(config.DATA / "native" / "s-not-created-yet" / "agy")).validate()
+    for bad in (str(config.DATA / "native" / "s1" / ".." / ".." / "x"), "C:/Windows", str(config.DATA / "native") + "-evil/a"):
+        with pytest.raises(ValueError):
+            CallSpec(**base, workspace=bad).validate()

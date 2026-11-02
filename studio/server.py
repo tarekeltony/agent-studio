@@ -205,7 +205,7 @@ async def put_settings(request: Request):
 async def route_preview(request: Request):
     d = await request.json()
     r = router.decide(d.get("request", ""), d.get("attachments") or [], d.get("mode", "auto"), d.get("coordinator", "auto"),
-                      d.get("constraints", ""), d.get("acceptance", ""))
+                      d.get("constraints", ""), d.get("acceptance", ""), auto_join=bool(load_settings().get("auto_join", True)))
     r["planned_calls"] = router.planned_calls(r, load_settings())
     return r
 
@@ -263,7 +263,7 @@ async def create_session(request: Request):
         raise HTTPException(400, "request is empty")
     mode = d.get("mode", "auto")
     coord = d.get("coordinator", "auto")
-    if mode not in ("auto", "team", "review", "discussion", "direct") or coord not in ("auto", *config.AGENTS):
+    if mode not in ("auto", "group", "team", "review", "discussion", "direct") or coord not in ("auto", *config.AGENTS):
         raise HTTPException(400, "invalid mode or coordinator")
     if mode == "direct" and coord == "auto":
         coord = "auto"
@@ -293,6 +293,9 @@ def get_session(sid: str):
     s = store.session(sid)
     if not s:
         raise HTTPException(404)
+    if s.get("routing"):
+        s["routing"]["members"] = router.members(s["routing"], bool(s.get("sensitive")),
+                                                 (s["settings"] or {}).get("native_history_authorization") or "")
     s["settings"] = {k: v for k, v in s["settings"].items() if k not in ("sensitive_authorization", "external_authorization",
                                                                            "native_history_authorization")} | {
         "sensitive_authorized": bool(s["settings"].get("sensitive_authorization")),
