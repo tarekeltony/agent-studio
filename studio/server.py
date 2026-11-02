@@ -90,6 +90,15 @@ def clean_settings(d, session=False):
         st["resume_sessions"] = bool(d["resume_sessions"])
     if "voice_egyptian_tashkeel" in d:
         st["voice_egyptian_tashkeel"] = bool(d["voice_egyptian_tashkeel"])
+    if d.get("voice_engine") in ("gemini", "local"):
+        st["voice_engine"] = d["voice_engine"]
+    if isinstance(d.get("voice_gemini_names"), dict):
+        names = {n for n, _ in voice.GEMINI_VOICES}
+        cur = dict(st.get("voice_gemini_names") or config.DEFAULT_SETTINGS["voice_gemini_names"])
+        for a, n in d["voice_gemini_names"].items():
+            if a in config.AGENTS and n in names:
+                cur[a] = n
+        st["voice_gemini_names"] = cur
     if isinstance(d.get("voices"), dict):
         for a, cid in d["voices"].items():
             if a in config.AGENTS and any(c["id"] == cid for c in voice.CANDIDATES[a]):
@@ -216,7 +225,24 @@ def api_check(agent: str):
 def voice_status():
     st = load_settings()
     return {"worker": voice.worker_ok(), "worker_url": voice.WORKER, "chosen": st.get("voices") or config.DEFAULT_SETTINGS["voices"],
-            "candidates": voice.CANDIDATES}
+            "candidates": voice.CANDIDATES, "engine": st.get("voice_engine", "gemini"),
+            "gemini_names": st.get("voice_gemini_names") or config.DEFAULT_SETTINGS["voice_gemini_names"],
+            "gemini_voices": [{"id": n, "label": l} for n, l in voice.GEMINI_VOICES]}
+
+
+@app.post("/api/voice/gemini_sample")
+async def voice_gemini_sample(request: Request):
+    """Settings preview of a Gemini voice, saying the agent's fixed sample line (no conversation content)."""
+    d = await request.json()
+    agent, name = d.get("agent"), d.get("name")
+    if agent not in config.AGENTS or name not in {n for n, _ in voice.GEMINI_VOICES}:
+        raise HTTPException(400, "unknown agent or voice")
+    st = load_settings()
+    try:
+        wav = await asyncio.to_thread(voice.gemini_tts, voice.SAMPLE[agent], st.get("voice_gemini_model"), name)
+    except Exception as ex:
+        raise HTTPException(503, f"Gemini voice unavailable: {type(ex).__name__}")
+    return Response(wav, media_type="audio/wav")
 
 
 def _voice_call(fn, *a):
@@ -252,13 +278,17 @@ async def voice_speak(request: Request):
     text = str(d.get("text") or "")
     # Egyptian diacritics via Gemini only when the SERVER can tie this text to an agent reply of a non-sensitive
     # conversation (by its task id; the conversation the page names is never trusted). Otherwise speech stays local.
-    model = None
-    if st.get("voice_egyptian_tashkeel") and d.get("task_id"):
+    model, gemini = None, None
+    if d.get("task_id"):
         tsid, stored = store.task_message(str(d["task_id"]))
         sess = store.session(tsid) if tsid else None
         if sess and not sess.get("sensitive") and stored and stored.strip() == text.strip():
-            model = st.get("voice_tashkeel_model")
-    wav, note = await asyncio.to_thread(_voice_call, voice.speak, agent, text, cid, model)
+            if st.get("voice_egyptian_tashkeel"):
+                model = st.get("voice_tashkeel_model")
+            if st.get("voice_engine", "gemini") == "gemini":
+                names = st.get("voice_gemini_names") or config.DEFAULT_SETTINGS["voice_gemini_names"]
+                gemini = {"model": st.get("voice_gemini_model"), "name": names.get(agent) or "Charon"}
+    wav, note = await asyncio.to_thread(_voice_call, voice.speak, agent, text, cid, model, gemini)
     return Response(wav, media_type="audio/wav", headers={"X-Tashkeel": note})
 
 

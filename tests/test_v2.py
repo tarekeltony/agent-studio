@@ -415,7 +415,7 @@ def test_first_message_by_voice_is_spoken_style():
 
 def test_voice_endpoints_and_choices(monkeypatch):
     from studio import voice
-    monkeypatch.setattr(voice, "speak", lambda a, t, cid, model=None: (b"RIFF-fake-" + a.encode() + cid.encode(), "off"))
+    monkeypatch.setattr(voice, "speak", lambda a, t, cid, model=None, gemini=None: (b"RIFF-fake-" + a.encode() + cid.encode(), "off"))
     monkeypatch.setattr(voice, "listen", lambda data, name="x": {"text": "أهلا", "reason": "ok"})
     st = c.get("/api/voice/status", headers=H).json()
     assert set(st["candidates"]) == {"claude", "codex", "agy"}
@@ -630,8 +630,8 @@ def test_tashkeel_never_changes_words(monkeypatch):
 
 def test_sensitive_conversation_speech_never_goes_to_gemini(monkeypatch):
     """The server decides from the reply's own task (never from a conversation id the page names)."""
-    seen = []
-    monkeypatch.setattr(_voice, "speak", lambda agent, text, cid, model=None: (seen.append(model) or (b"RIFF", "off")))
+    seen, gems = [], []
+    monkeypatch.setattr(_voice, "speak", lambda agent, text, cid, model=None, gemini=None: (seen.append(model) or gems.append(gemini) or (b"RIFF", "off")))
     sid = create(mode="direct", coordinator="claude", request="Write one line.")
     wait_any(sid)
     m = next(e for e in events(sid) if e["type"] == "agent.message" and (e.get("body") or {}).get("text"))
@@ -648,6 +648,7 @@ def test_sensitive_conversation_speech_never_goes_to_gemini(monkeypatch):
         server.store.meta.execute("UPDATE sessions SET sensitive=0 WHERE id=?", (sid,))
         server.store.meta.commit()
     assert seen[0] and seen[1:] == [None, None, None, None]
+    assert gems[0] and gems[0]["name"] == "Charon" and gems[1:] == [None, None, None, None]   # Gemini voice: same rule
 
 
 def test_egyptian_pause_on_final_consonant():
@@ -722,3 +723,26 @@ def test_answer_to_another_agent_is_read_only_whatever_its_access():
     perm = {t["step_key"].split(f"follow-{seq}-")[-1]: t["perm_mode"] for t in s["tasks"] if t["step_key"].startswith(f"follow-{seq}-")}
     assert perm.get("claude") == "full"            # Claude's own turn for Tarek keeps the access Tarek gave it
     assert perm.get("reply1-claude") == "read"     # answering agy is conversation only
+
+
+
+def test_gemini_voice_is_checked_and_falls_back_to_local(monkeypatch):
+    calls = []
+    monkeypatch.setattr(_voice, "gemini_tts", lambda text, model, name, timeout=40: b"RIFF-GEMINI")
+    monkeypatch.setattr(_voice, "preview", lambda agent, cid: None)
+    monkeypatch.setattr(_voice, "_ref_paths", lambda agent, cid: (type("P", (), {"read_bytes": lambda s: b"ref"})(),
+                                                                   type("P", (), {"read_text": lambda s, encoding=None: "ref"})()))
+    monkeypatch.setattr(_voice, "_post", lambda path, payload, timeout=0: (calls.append(payload["text"]) or b"RIFF-LOCAL"))
+    line = "طب بص يا طارق، نبدأ بالبند السابع."
+    monkeypatch.setattr(_voice, "listen", lambda data, name="x": {"text": "طب بص يا طارق نبدأ بالبند السابع"})
+    wav, note = _voice.speak("claude", line, "c1", None, {"model": "m", "name": "Charon"})
+    assert wav == b"RIFF-GEMINI" and note.startswith("gemini voice") and not calls
+    monkeypatch.setattr(_voice, "listen", lambda data, name="x": {"text": "حسنا يا سيدي لنبدأ بالمادة السابعة"})
+    wav, note = _voice.speak("claude", line, "c1", None, {"model": "m", "name": "Charon"})
+    assert wav == b"RIFF-LOCAL" and "changed the words" in note and calls       # rewritten: VoiceStudio says it
+
+    def down(*a, **k):
+        raise OSError("offline")
+    monkeypatch.setattr(_voice, "gemini_tts", down)
+    wav, note = _voice.speak("claude", line, "c1", None, {"model": "m", "name": "Charon"})
+    assert wav == b"RIFF-LOCAL" and "failed" in note

@@ -42,6 +42,11 @@ DEFAULT_SETTINGS = {
     # spoken replies: Gemini adds Egyptian-colloquial diacritics before speech (words unchanged; never for sensitive
     # conversations). Key: GEMINI_API_KEY in the environment or in the TV assistant's .env (Tarek, 02-Nov-2026)
     "voice_egyptian_tashkeel": True,
+    # who speaks the replies: "gemini" (Google voices, Tarek's choice 02-Nov) or "local" (VoiceStudio on this PC).
+    # Gemini clips are checked against the agent's words with local STT; sensitive conversations always stay local.
+    "voice_engine": "gemini",
+    "voice_gemini_model": "gemini-3.8-flash-lite-tts",   # 2.9 s, best word match in the 02-Nov probe
+    "voice_gemini_names": {"claude": "Charon", "codex": "Puck", "agy": "Kore"},
     "voice_tashkeel_model": "gemini-3.1-flash-lite",   # 1.8 s, words kept (probe 02-Nov); 3.8-flash took 15 s
     "auto_join": True,
     "discussion_minutes": 3,    # a group discussion runs this long unless Tarek names a duration ("5 دقايق")

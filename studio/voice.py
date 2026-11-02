@@ -247,14 +247,81 @@ def _join_wavs(parts):
     return buf.getvalue()
 
 
-def speak(agent, text, cid, tashkeel_model=None):
-    """Speech in the agent's chosen voice (cloned from its fixed reference). Returns (wav bytes, pronunciation note)."""
+# ---------------------------------------------------------------- Gemini voices
+GEMINI_VOICES = [("Charon", "Man, calm and deep"), ("Orus", "Man, firm"), ("Puck", "Man, upbeat"),
+                 ("Fenrir", "Man, lively"), ("Kore", "Woman, firm"), ("Aoede", "Woman, easy-going"),
+                 ("Leda", "Woman, young"), ("Zephyr", "Woman, bright")]
+GEMINI_MATCH_MIN = 0.6     # word match between the agent's text and what the clip says (local STT); below: local voice
+
+
+def gemini_tts(text, model, name, timeout=40):
+    """Text as spoken by a Gemini voice (plain text only: style prompts get read aloud). Returns wav bytes."""
+    import io
+    import wave
+    key = gemini_key()
+    if not key:
+        raise VoiceError("no Gemini key")
+    body = {"contents": [{"role": "user", "parts": [{"text": text}]}],
+            "generationConfig": {"responseModalities": ["AUDIO"],
+                                 "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": name}}}}}
+    req = urllib.request.Request(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                                 data=json.dumps(body).encode("utf-8"), method="POST",
+                                 headers={"Content-Type": "application/json", "x-goog-api-key": key})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        d = json.loads(r.read())
+    part = next((p for p in d["candidates"][0]["content"]["parts"] if p.get("inlineData")), None)
+    if not part:
+        raise VoiceError("Gemini returned no audio")
+    raw = base64.b64decode(part["inlineData"]["data"])
+    if raw[:4] == b"RIFF":
+        return raw
+    m = re.search(r"rate=(\d+)", part["inlineData"].get("mimeType", ""))
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(int(m.group(1)) if m else 24000)
+        w.writeframes(raw)
+    return buf.getvalue()
+
+
+def _norm_words(t):
+    t = DIAC.sub("", t or "")
+    t = re.sub(r"[^\w\s]", " ", t)
+    for a, b in (("أ", "ا"), ("إ", "ا"), ("آ", "ا"), ("ة", "ه"), ("ى", "ي")):
+        t = t.replace(a, b)
+    return t.split()
+
+
+def word_match(said, heard):
+    import difflib
+    return difflib.SequenceMatcher(None, _norm_words(said), _norm_words(heard)).ratio()
+
+
+def speak(agent, text, cid, tashkeel_model=None, gemini=None):
+    """Speech for one reply. Returns (wav bytes, note).
+    gemini = {"model", "name"}: a Gemini voice says it, checked against the text by local STT; if the words changed
+    (or Gemini fails) the line falls back to the agent's VoiceStudio voice (with Egyptian diacritics when allowed)."""
     t = spoken(text)[:600]
     if not t:
         raise VoiceError("nothing to say")
     note = "off"
+    if gemini:
+        try:
+            wav = gemini_tts(t, gemini["model"], gemini["name"])
+            try:
+                heard = (listen(wav, "gemini.wav") or {}).get("text") or ""
+            except Exception:
+                return wav, "gemini voice (not checked: local STT unavailable)"
+            score = word_match(t, heard)
+            if score >= GEMINI_MATCH_MIN:
+                return wav, f"gemini voice (word match {score:.2f})"
+            note = f"gemini changed the words (match {score:.2f}): VoiceStudio used"
+        except Exception as ex:
+            note = f"gemini voice failed ({type(ex).__name__}): VoiceStudio used"
     if tashkeel_model:
-        t, note = egyptian_tashkeel(t, tashkeel_model)
+        t, tk = egyptian_tashkeel(t, tashkeel_model)
+        note = tk if note == "off" else f"{note}; {tk}"
     preview(agent, cid)                               # makes sure the reference exists
     wav_p, txt_p = _ref_paths(agent, cid)
     ref = {"ref_audio_b64": base64.b64encode(wav_p.read_bytes()).decode(), "ref_text": txt_p.read_text(encoding="utf-8")}
