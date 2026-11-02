@@ -1,0 +1,108 @@
+"""Which models and reasoning efforts each agent offers, read from the agent's own sources (never guessed).
+
+Sources (02-Nov-2026):
+- Claude: `claude --help` documents --model aliases ('fable', 'opus', 'sonnet' or a full model name) and
+  --effort low|medium|high|xhigh|max.
+- Codex: ~/.codex/models_cache.json (the CLI's own model list, entries with visibility "list") and each model's
+  supported reasoning levels. "ultra" ("automatic task delegation", i.e. sub-agents) is never offered.
+- agy: `agy models` (id and label per line); `agy --help` documents --effort low|medium|high|xhigh|max.
+The agent's own current default is shown so "Default" is never a mystery.
+"""
+import json
+import os
+import re
+import subprocess
+import threading
+import time
+
+from . import config
+
+EFFORTS = ["low", "medium", "high", "xhigh", "max"]
+MODEL_RX = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:\-]{0,63}$")
+NOWIN = 0x08000000
+_agy = {"models": None, "at": 0.0, "error": "", "loading": False}
+_lock = threading.Lock()
+
+
+def validate(model, effort):
+    if model and not MODEL_RX.match(model):
+        raise ValueError("invalid model")
+    if effort and effort not in EFFORTS:
+        raise ValueError("invalid effort: use " + "|".join(EFFORTS))
+
+
+def _claude():
+    cur = None
+    try:
+        cur = json.loads((config.HOME / ".claude" / "settings.json").read_text(encoding="utf-8")).get("model")
+    except Exception:
+        pass
+    return {"models": [{"id": "fable", "label": "Fable (latest)"}, {"id": "opus", "label": "Opus (latest)"},
+                       {"id": "sonnet", "label": "Sonnet (latest)"}],
+            "efforts": EFFORTS, "default_model": cur or "Claude Code's own default", "default_effort": "Claude Code's own default",
+            "source": "claude --help"}
+
+
+def _codex():
+    models, cur_m, cur_e = [], None, None
+    try:
+        d = json.loads((config.HOME / ".codex" / "models_cache.json").read_text(encoding="utf-8"))
+        for m in d.get("models") or []:
+            if isinstance(m, dict) and m.get("visibility") == "list" and MODEL_RX.match(m.get("slug") or ""):
+                lv = [x.get("effort") for x in m.get("supported_reasoning_levels") or [] if x.get("effort") in EFFORTS]
+                models.append({"id": m["slug"], "label": m.get("display_name") or m["slug"], "efforts": lv})
+    except Exception:
+        pass
+    try:
+        import tomllib
+        with open(config.HOME / ".codex" / "config.toml", "rb") as f:
+            t = tomllib.load(f)
+        cur_m, cur_e = t.get("model"), t.get("model_reasoning_effort")
+    except Exception:
+        pass
+    return {"models": models, "efforts": EFFORTS, "default_model": cur_m or "Codex's own default",
+            "default_effort": (cur_e if cur_e in EFFORTS else None) or "Codex's own default",
+            "source": "~/.codex/models_cache.json and config.toml; 'ultra' (sub-agent delegation) is never offered"}
+
+
+def _load_agy():
+    exe = config.HOME / "AppData" / "Local" / "agy" / "bin" / "agy.exe"
+    try:
+        out = subprocess.run([str(exe), "models"], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                             timeout=90, stdin=subprocess.DEVNULL, creationflags=NOWIN).stdout
+        ms = []
+        for line in out.splitlines():
+            parts = line.split("\t")
+            if len(parts) == 2 and MODEL_RX.match(parts[0].strip()):
+                ms.append({"id": parts[0].strip(), "label": parts[1].strip()})
+        with _lock:
+            _agy.update(models=ms, at=time.time(), error="" if ms else "agy models returned nothing", loading=False)
+    except Exception as ex:
+        with _lock:
+            _agy.update(error=f"{type(ex).__name__}: {ex}", loading=False, at=time.time())
+
+
+def _agy_entry():
+    with _lock:
+        stale = _agy["models"] is None or time.time() - _agy["at"] > 3600
+        fixtures = os.environ.get("STUDIO_TEST_FIXTURES") == "1"     # tests never launch the real agy
+        if stale and not _agy["loading"] and not fixtures:
+            _agy["loading"] = True
+            threading.Thread(target=_load_agy, daemon=True).start()
+        models, loading, err = _agy["models"] or [], _agy["loading"], _agy["error"]
+    cur = None
+    try:
+        cur = json.loads((config.HOME / ".gemini" / "antigravity-cli" / "settings.json").read_text(encoding="utf-8")).get("model")
+    except Exception:
+        pass
+    return {"models": models, "loading": loading and not models, "error": err, "efforts": EFFORTS,
+            "default_model": cur or "agy's own default", "default_effort": "agy's own default", "source": "agy models"}
+
+
+def catalog():
+    return {"claude": _claude(), "codex": _codex(), "agy": _agy_entry()}
+
+
+def warm():
+    """Start the slow agy listing early (at service start) so the Settings screen does not wait for it."""
+    _agy_entry()

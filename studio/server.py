@@ -17,7 +17,7 @@ from pathlib import Path
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, StreamingResponse
 
-from . import config, health, lifecycle, native, router
+from . import config, health, lifecycle, models, native, router
 from .adapters import CallSpec, load_adapter
 from .orchestrator import Manager
 from .store import Store
@@ -27,6 +27,8 @@ TOKEN = os.environ.pop("STUDIO_TOKEN_OVERRIDE", None) or secrets.token_urlsafe(3
 store = Store()
 adapter = load_adapter()
 mgr = Manager(store, adapter)
+if not getattr(adapter, "is_fixture", False):
+    models.warm()          # agy's model list is slow to fetch: start it now, in the background
 app = FastAPI(title="Agent Studio", docs_url=None, redoc_url=None, openapi_url=None)
 SETTINGS_FILE = config.DATA / "settings.json"
 
@@ -66,8 +68,10 @@ def load_settings():
         return copy.deepcopy(config.DEFAULT_SETTINGS)   # deep copy: nested modes/allow_mcp must never be shared between sessions
 
 
-def clean_settings(d):
+def clean_settings(d, session=False):
     st = load_settings()
+    if session:   # a conversation stores only its OWN model choices; the rest follows Settings live
+        st["agent_models"] = copy.deepcopy(config.DEFAULT_SETTINGS["agent_models"])
     for k in ("max_rounds", "max_parallel", "timeout_s", "confirm_calls", "max_calls_hard"):
         if k in d and d[k] is not None:
             st[k] = int(d[k])
@@ -81,6 +85,15 @@ def clean_settings(d):
         st["web"] = bool(d["web"])
     if "resume_sessions" in d:
         st["resume_sessions"] = bool(d["resume_sessions"])
+    if isinstance(d.get("agent_models"), dict):
+        for a, v in d["agent_models"].items():
+            if a in config.AGENTS and isinstance(v, dict):
+                m, e = str(v.get("model") or "").strip(), str(v.get("effort") or "").strip()
+                try:
+                    models.validate(m, e)
+                except ValueError as ex:
+                    raise HTTPException(400, f"{config.AGENT_LABEL[a]}: {ex}")
+                st.setdefault("agent_models", copy.deepcopy(config.DEFAULT_SETTINGS["agent_models"]))[a] = {"model": m, "effort": e}
     if isinstance(d.get("modes"), dict):
         for a, m in d["modes"].items():
             if a in config.AGENTS and m in ("read", "work", "full"):
@@ -189,6 +202,11 @@ def api_check(agent: str):
             "error": env.get("error") or (env.get("stderr_tail") or "")[-200:], "task_id": tid}
 
 
+@app.get("/api/models")
+def get_models():
+    return models.catalog()
+
+
 @app.get("/api/settings")
 def get_settings():
     return load_settings()
@@ -267,7 +285,7 @@ async def create_session(request: Request):
         raise HTTPException(400, "invalid mode or coordinator")
     if mode == "direct" and coord == "auto":
         coord = "auto"
-    st = clean_settings(d.get("settings") or {})
+    st = clean_settings(d.get("settings") or {}, session=True)
     # Modes without an enforced write boundary (Codex work, any full, Claude work + shell) need an explicit,
     # per-session acknowledgement: a dropdown default must never silently select them.
     unenforced = [f"{a} {m}" for a, m in st["modes"].items() if m == "full" or (a == "codex" and m == "work")]
@@ -411,6 +429,9 @@ async def post_message(sid: str, request: Request):
     if target not in ("coordinator", "all", *config.AGENTS) or kind not in ("message", "source", "correction", "constraint", "question"):
         raise HTTPException(400, "invalid target or kind")
     text = (d.get("text") or "").strip()
+    at = router.mentions(text)
+    if at:   # an @mention decides who receives the message, whatever the To chip says
+        target = at[0] if len(at) == 1 else ",".join(at)
     atts = check_attachments(d.get("attachments"))
     if atts:
         b = store.brief(sid)

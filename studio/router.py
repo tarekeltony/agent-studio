@@ -34,6 +34,21 @@ CAP = {
 AGENT_NAMES = re.compile(r"\b(claude|codex|agy|antigravity)\b|كلود|كلاود|كودكس|كوديكس", re.I)
 
 
+# @mentions: Latin or Arabic spelling, any case. Order of first appearance is kept.
+MENTION = re.compile(r"@(claude|codex|agy|antigravity|كلود|كلاود|كودكس|كوديكس)", re.I)
+MENTION_AGENT = {"claude": "claude", "codex": "codex", "agy": "agy", "antigravity": "agy",
+                 "كلود": "claude", "كلاود": "claude", "كودكس": "codex", "كوديكس": "codex"}
+
+
+def mentions(text):
+    out = []
+    for m in MENTION.finditer(text or ""):
+        a = MENTION_AGENT[m.group(1).lower()]
+        if a not in out:
+            out.append(a)
+    return out
+
+
 def list_items(text):
     return len(re.findall(r"(?m)^\s*(?:[-*•]|\d+[.)])\s+\S", text))
 
@@ -117,10 +132,18 @@ def decide(request, attachments=(), mode="auto", coordinator="auto", constraints
             f"best capability match ({', '.join(f'{config.AGENT_LABEL[a]} {n}' for a, n in hits.items() if n)})" if cap
             else "default for judgement, writing and integration"))
 
+    named_by_at = mentions(request)
+    if named_by_at and mode == "auto" and pattern in ("group", "direct", "handoff") and coordinator not in config.AGENTS:
+        # "@Codex ..." in the first message: only the mentioned agent(s) answer; the others stay in the conversation
+        coord = named_by_at[0]
+        pattern = "group" if len(named_by_at) > 1 else "direct"
+        reasons.append("you mentioned " + ", ".join("@" + config.AGENT_LABEL[a] for a in named_by_at)
+                       + ": only " + ("they answer" if len(named_by_at) > 1 else "that agent answers"))
     others = [a for a in config.AGENTS if a != coord]
     consequential = bool(CONSEQUENTIAL.search(text))
     if pattern == "group":
-        participants = list(config.AGENTS)
+        participants = [a for a in config.AGENTS if a in named_by_at] if len(named_by_at) > 1 and mode == "auto" \
+            else list(config.AGENTS)
         roles = {a: "group member (answers for itself)" for a in participants}
     elif pattern == "direct":
         participants, roles = [coord], {coord: "executor"}

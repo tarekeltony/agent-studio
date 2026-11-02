@@ -40,6 +40,8 @@ class CallSpec:
     new_session_id: str = ""        # claude: start the native session with this UUID
     workspace: str = ""             # stable per-agent folder under <data>/native/<session>/<agent>
     title: str = ""                 # "Agent Studio · <title> · <role>": first prompt line and Claude session name
+    model: str = ""                 # "" = the agent's own default
+    effort: str = ""                # low|medium|high|xhigh|max, "" = the agent's own default
     no_native_history: bool = False # sensitive sessions: keep nothing in the agent's own history
 
     def validate(self):
@@ -64,6 +66,8 @@ class CallSpec:
             ws = os.path.normcase(os.path.abspath(self.workspace))
             if os.path.commonpath([root, ws]) != root:
                 raise ValueError("workspace must be inside the Studio native folder")
+        from . import models as _models
+        _models.validate(self.model, self.effort)
         if self.title and ("\n" in self.title or len(self.title) > 160):
             raise ValueError("invalid title")
 
@@ -190,6 +194,10 @@ class LiveAdapter:
             cmd += ["--new-session-id", spec.new_session_id]
         if spec.no_native_history:
             cmd.append("--no-native-history")
+        if spec.model:
+            cmd += ["--model", spec.model]
+        if spec.effort:
+            cmd += ["--effort", spec.effort]
         env = {k: v for k, v in os.environ.items() if k not in ("PEER_DEPTH", "PEER_SELF")}  # the service is not a peer
         env["PYTHONIOENCODING"] = "utf-8"
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, text=True,

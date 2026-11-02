@@ -289,3 +289,63 @@ def test_plain_greeting_does_not_start_a_dialogue():
     sid = create(request="صباح الخير")
     s = wait_any(sid)
     assert not [t for t in s["tasks"] if "-talk" in t["step_key"]]
+
+
+# ---------------------------------------------------------------- model and effort per agent (02-Nov)
+def test_model_and_effort_reach_the_call_and_conversation_choice_wins():
+    try:
+        r = c.put("/api/settings", json={"agent_models": {"codex": {"model": "gpt-6.1-sol", "effort": "low"},
+                                                          "claude": {"model": "sonnet", "effort": "medium"}}}, headers=H)
+        assert r.status_code == 200
+        sid = create(mode="direct", coordinator="codex", request="Count to three.")
+        wait_any(sid)
+        sp = specs_for(sid)[-1]
+        assert (sp["model"], sp["effort"]) == ("gpt-6.1-sol", "low")
+        sid2 = create(mode="direct", coordinator="claude", request="Say hi.",
+                      settings={"agent_models": {"claude": {"model": "opus", "effort": ""}}})
+        wait_any(sid2)
+        sp2 = specs_for(sid2)[-1]
+        assert (sp2["model"], sp2["effort"]) == ("opus", "medium")     # own model, effort follows Settings
+        ev = [e for e in events(sid2) if e["type"] == "assignment.dispatched"][-1]
+        assert ev["meta"]["model"] == "opus"
+    finally:
+        c.put("/api/settings", json={"agent_models": {a: {"model": "", "effort": ""} for a in ("claude", "codex", "agy")}}, headers=H)
+
+
+def test_unsafe_effort_and_model_values_are_refused():
+    assert c.put("/api/settings", json={"agent_models": {"codex": {"model": "", "effort": "ultra"}}}, headers=H).status_code == 400
+    assert c.put("/api/settings", json={"agent_models": {"claude": {"model": "opus; del *", "effort": ""}}}, headers=H).status_code == 400
+    cat = c.get("/api/models", headers=H).json()
+    assert set(cat) == {"claude", "codex", "agy"}
+    assert all("ultra" not in x["efforts"] for x in cat.values())
+
+
+# ---------------------------------------------------------------- @mentions (02-Nov)
+def test_mention_sends_a_message_to_that_agent_only():
+    sid = create(request="صباح الخير")
+    wait_any(sid)
+    c.post(f"/api/sessions/{sid}/messages", json={"text": "@Codex كام 2+2؟", "target": "all", "kind": "question"}, headers=H)
+    time.sleep(0.5)
+    s = wait_any(sid)
+    seq = max(e["seq"] for e in events(sid) if e["type"] == "user.message")
+    follow = [t for t in s["tasks"] if t["step_key"].startswith(f"follow-{seq}")]
+    assert [t["agent"] for t in follow] == ["codex"]
+    brief = json.dumps(next(b for _, tid, b in calls_for(sid) if tid == follow[0]["id"]), ensure_ascii=False)
+    assert "Tarek mentioned you, @Codex" in brief
+
+
+def test_two_mentions_reach_both_and_arabic_spelling_works():
+    sid = create(request="hello")
+    wait_any(sid)
+    c.post(f"/api/sessions/{sid}/messages", json={"text": "@كلود و @agy رأيكم؟", "target": "codex", "kind": "question"}, headers=H)
+    time.sleep(0.5)
+    s = wait_any(sid)
+    seq = max(e["seq"] for e in events(sid) if e["type"] == "user.message")
+    assert {t["agent"] for t in s["tasks"] if t["step_key"].startswith(f"follow-{seq}")} == {"claude", "agy"}
+
+
+def test_mention_in_the_first_message_decides_who_answers():
+    sid = create(request="@codex احسب عدد الوحدات في الملف")
+    s = wait_any(sid)
+    assert s["routing"]["pattern"] == "direct" and {t["agent"] for t in s["tasks"]} == {"codex"}
+    assert set(s["routing"]["members"]) == {"claude", "codex", "agy"}

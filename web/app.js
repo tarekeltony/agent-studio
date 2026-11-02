@@ -57,7 +57,14 @@ function rich(src) {
   div.setAttribute('dir', dirOf(div.textContent));
   return div.outerHTML;
 }
-function plain(t) { return `<div class="rich" dir="${dirOf(t)}" style="white-space:pre-wrap">${esc(t)}</div>`; }
+// @mentions (same spellings as the server): "@Codex", "@كودكس" ... address a message to that agent only.
+const MENTION_RX = /@(claude|codex|agy|antigravity|كلود|كلاود|كودكس|كوديكس)/gi;
+const MENTION_AGENT = { claude: 'claude', codex: 'codex', agy: 'agy', antigravity: 'agy', 'كلود': 'claude', 'كلاود': 'claude', 'كودكس': 'codex', 'كوديكس': 'codex' };
+const MENTION_PICK = [['claude', 'Claude', 'كلود'], ['codex', 'Codex', 'كودكس'], ['agy', 'agy', 'agy']];
+function mentionsIn(t) { const out = []; for (const m of String(t || '').matchAll(MENTION_RX)) { const a = MENTION_AGENT[m[1].toLowerCase()]; if (a && !out.includes(a)) out.push(a); } return out; }
+function markMentions(html) { return html.replace(MENTION_RX, (s) => `<span class="mention">${s}</span>`); }   // input is already escaped
+function plain(t) { return `<div class="rich" dir="${dirOf(t)}" style="white-space:pre-wrap">${markMentions(esc(t))}</div>`; }
+function targetNames(t) { return String(t || '').split(',').map((a) => LABEL[a] || a).join(', '); }
 function av(a) { return `<span class="av ${esc(a)}" aria-hidden="true">${INI[a] || '?'}</span>`; }
 
 // ---------------------------------------------------------------- data
@@ -170,7 +177,7 @@ function model() {
       case 'plan.understood': plan = m; break;
       case 'confirmation.required': confirm = m; break;
       case 'confirmation.given': confirm = null; break;
-      case 'assignment.dispatched': { const it = { kind: 'task', task: e.task_id, agent: e.recipient, role: m.role, step: m.step, seq: e.seq, ts: e.ts, chunks: '', tool: null, waiting: null, msg: null }; byTask.set(e.task_id, it); items.push(it); break; }
+      case 'assignment.dispatched': { const it = { kind: 'task', task: e.task_id, agent: e.recipient, role: m.role, step: m.step, seq: e.seq, ts: e.ts, chunks: '', tool: null, waiting: null, msg: null, model: m.model || '', effort: m.effort || '' }; byTask.set(e.task_id, it); items.push(it); break; }
       case 'dispatch.waiting': { const it = byTask.get(e.task_id); if (it) it.waiting = m.note; break; }
       case 'output.chunk': { const it = byTask.get(e.task_id); if (it && e.body && e.body.text) it.chunks += e.body.text; break; }
       case 'tool.started': { const it = byTask.get(e.task_id); if (it) it.tool = m.tool; break; }
@@ -247,7 +254,7 @@ function renderHeader() {
 }
 
 // ---------------------------------------------------------------- render: conversation
-function recipientLabel(r) { return r === 'all' ? 'everyone' : r === 'you' ? 'you' : r === 'coordinator' ? LABEL[S.sess && S.sess.coordinator] : (LABEL[r] || r); }
+function recipientLabel(r) { return r === 'all' ? 'everyone' : r === 'you' ? 'you' : r === 'coordinator' ? LABEL[S.sess && S.sess.coordinator] : targetNames(r); }
 function fileChip(a) {
   return `<span class="file"><span dir="auto">${esc(a.name)}</span><button type="button" data-preview="${esc(a.id)}">Preview</button><a href="${withToken(`/api/artifacts/${a.id}/download`)}" download>Download</a></span>`;
 }
@@ -300,7 +307,8 @@ function taskBubble(it) {
   const to = msg && msg.recipient && msg.recipient !== it.agent ? recipientLabel(msg.recipient) : '';   // older records addressed some replies to the sender itself
   const roleTxt = String(it.role || '').replace(/^round \d+: /, '');
   const bad = ['failed', 'blocked', 'timeout'].includes(status);
-  const head = `<div class="meta"><b>${esc(LABEL[it.agent] || it.agent)}</b>${to ? `<span>→ ${esc(to)}</span>` : ''}<span>${esc(roleTxt)}</span>
+  const mtag = it.model || it.effort ? `<span class="mtag" title="Model and reasoning effort used for this call">${esc([it.model, it.effort].filter(Boolean).join(' · '))}</span>` : '';
+  const head = `<div class="meta"><b>${esc(LABEL[it.agent] || it.agent)}</b>${to ? `<span>→ ${esc(to)}</span>` : ''}<span>${esc(roleTxt)}</span>${mtag}
     ${!['completed', 'running', 'queued'].includes(status) ? `<span class="badge ${bad ? 'bad' : 'warn'}">${esc(TASK_WORD[status] || status)}</span>` : ''}
     <span class="when">${esc(clock((msg && msg.ts) || it.ts))}${t.started && t.ended ? ' · ' + dur(t.ended - t.started) : ''}</span></div>`;
   if (msg) {
@@ -321,7 +329,7 @@ function taskBubble(it) {
 }
 function userBubble(u) {
   const busy = S.sess && S.sess.live && S.sess.live.busy;
-  const to = u.target === 'all' ? 'everyone' : u.target === 'coordinator' ? LABEL[S.sess.coordinator] : LABEL[u.target];
+  const to = u.target === 'all' ? 'everyone' : u.target === 'coordinator' ? LABEL[S.sess.coordinator] : targetNames(u.target);
   const deliv = u.delivered.length
     ? `<div class="deliv done">✓ Delivered to ${u.delivered.map((a) => LABEL[a]).join(', ')}</div>`
     : `<div class="deliv">${busy ? 'Queued: it goes out with the next agent call' : 'Sent'}</div>`;
@@ -376,7 +384,7 @@ function renderComposer() {
   const atts = S.sid ? S.msgAtts : S.newAtts;
   const attHtml = atts.length ? `<div class="atts">${atts.map((a, i) => `<span class="att">${esc(a.name)}<button type="button" data-unatt="${i}" aria-label="Remove ${esc(a.name)}">×</button></span>`).join('')}</div>` : '';
   if (!s) {
-    c.innerHTML = `<div class="box"><label class="sr" for="box">Your request</label><textarea id="box" rows="2" dir="${dirOf(S.draft) === 'rtl' ? 'rtl' : 'auto'}" placeholder="Ask Claude, Codex and agy anything. Enter to send, Shift+Enter for a new line.">${esc(S.draft)}</textarea>
+    c.innerHTML = `<div class="box"><div class="mention-pop" id="mentionPop" role="listbox" hidden></div><label class="sr" for="box">Your request</label><textarea id="box" rows="2" dir="${dirOf(S.draft) === 'rtl' ? 'rtl' : 'auto'}" placeholder="Ask Claude, Codex and agy anything. Enter to send, Shift+Enter for a new line.">${esc(S.draft)}</textarea>
       <button class="btn" data-act="attach" type="button" title="Attach files">Attach</button><button class="btn primary" data-act="start" type="button">Start</button></div>${attHtml}
       <div class="hint"><span class="route" id="routeLine">${esc(S.routeText || 'Auto picks the agents and the way they work together.')}</span><button class="linkish" data-act="opts" type="button" aria-expanded="${S.opts}">${S.opts ? 'Hide options' : 'Options'}</button></div>
       ${S.opts ? optionsHtml() : ''}`;
@@ -385,16 +393,70 @@ function renderComposer() {
   const parts = participants();
   const chips = [['all', 'Everyone'], ...parts.map((a) => [a, LABEL[a]])].map(([k, l]) => `<button class="tchip${S.target === k ? ' on' : ''}" data-target="${k}" type="button" aria-pressed="${S.target === k}">${esc(l)}</button>`).join('');
   const busy = s.live && s.live.busy;
-  const hint = busy ? 'Reaches the agents before their next call. Replies already being written will not see it.'
-    : S.target === 'all' ? (isGroup(s) ? `${parts.map((a) => LABEL[a]).join(', ')} each answer for themselves.`
-      : `${parts.map((a) => LABEL[a]).join(', ')} each answer; ${LABEL[s.coordinator]} also updates the final answer.`)
-      : `${LABEL[S.target]} answers in its own continuing conversation.`;
+  const hint = composerHint();
   c.innerHTML = `<div class="targets"><span class="lbl">To</span>${chips}</div>
-    <div class="box"><label class="sr" for="box">Message</label><textarea id="box" rows="1" dir="${dirOf(S.draft) === 'rtl' ? 'rtl' : 'auto'}" placeholder="${busy ? 'Add a correction or an instruction…' : 'Ask a follow-up or correct something…'}">${esc(S.draft)}</textarea>
+    <div class="box"><div class="mention-pop" id="mentionPop" role="listbox" hidden></div><label class="sr" for="box">Message</label><textarea id="box" rows="1" dir="${dirOf(S.draft) === 'rtl' ? 'rtl' : 'auto'}" placeholder="${busy ? 'Add a correction or an instruction…' : 'Ask a follow-up or correct something…'}">${esc(S.draft)}</textarea>
     <button class="btn" data-act="attach" type="button">Attach</button><button class="btn primary" data-act="send" type="button">Send</button></div>${attHtml}
-    <div class="hint">${esc(hint)}</div>`;
+    <div class="hint" id="msgHint">${esc(hint)}</div>`;
 }
-function defaultOpts() { return { mode: 'auto', coordinator: 'auto', rounds: '', modes: { claude: 'read', codex: 'read', agy: 'read' }, web: false, sensitive: false, sensAuth: '', nativeAuth: '', ack: false, acceptance: '' }; }
+function composerHint() {
+  const s = S.sess; if (!s) return '';
+  const parts = participants();
+  const at = mentionsIn(($('box') && $('box').value) || S.draft);
+  if (at.length) return `Goes to ${at.map((a) => '@' + LABEL[a]).join(', ')} only: your @mention decides who answers.`;
+  if (s.live && s.live.busy) return 'Reaches the agents before their next call. Replies already being written will not see it. Type @ to address one agent.';
+  if (S.target === 'all') return (isGroup(s) ? `${parts.map((a) => LABEL[a]).join(', ')} each answer for themselves.`
+    : `${parts.map((a) => LABEL[a]).join(', ')} each answer; ${LABEL[s.coordinator]} also updates the final answer.`) + ' Type @ to address one agent.';
+  return `${LABEL[S.target]} answers in its own continuing conversation.`;
+}
+// @ autocomplete in the message box
+const MP = { open: false, items: [], idx: 0, start: -1 };
+function mentionToken(el) {
+  const upto = el.value.slice(0, el.selectionStart);
+  const m = upto.match(/(^|\s)@([A-Za-z\u0600-\u06FF]*)$/);
+  return m ? { q: m[2].toLowerCase(), start: upto.length - m[2].length - 1 } : null;
+}
+function updateMentionPop() {
+  const el = $('box'), pop = $('mentionPop');
+  if (!el || !pop) return;
+  const tok = mentionToken(el);
+  const pool = MENTION_PICK.filter(([a]) => !S.sess || participants().includes(a));
+  const items = tok ? pool.filter(([a, l, ar]) => !tok.q || a.startsWith(tok.q) || l.toLowerCase().startsWith(tok.q) || ar.startsWith(tok.q)) : [];
+  MP.open = !!items.length; MP.items = items; MP.start = tok ? tok.start : -1; if (MP.idx >= items.length) MP.idx = 0;
+  pop.hidden = !MP.open;
+  pop.innerHTML = items.map(([a, l], i) => `<button type="button" role="option" class="mp-item${i === MP.idx ? ' on' : ''}" data-mention="${a}">${av(a)}<span>@${esc(l)}</span></button>`).join('');
+}
+function pickMention(a) {
+  const el = $('box'); if (!el || MP.start < 0) return;
+  const label = LABEL[a];
+  el.value = el.value.slice(0, MP.start) + '@' + label + ' ' + el.value.slice(el.selectionStart);
+  const pos = MP.start + label.length + 2; el.setSelectionRange(pos, pos); el.focus();
+  MP.open = false; $('mentionPop').hidden = true;
+  if ($('msgHint')) $('msgHint').textContent = composerHint();
+  if (!S.sid) previewRoute();
+}
+function defaultOpts() { return { mode: 'auto', coordinator: 'auto', rounds: '', modes: { claude: 'read', codex: 'read', agy: 'read' }, web: false, sensitive: false, sensAuth: '', nativeAuth: '', ack: false, acceptance: '',
+  models: { claude: { model: '', effort: '' }, codex: { model: '', effort: '' }, agy: { model: '', effort: '' } } }; }
+// Model and effort pickers. defaultLabel: what "" means here (Settings default in Options, the agent's own default in Settings).
+function modelPickers(prefix, values, defaultLabel) {
+  const cat = S.models || {};
+  return AGENTS.map((a) => {
+    const c = cat[a] || {}, v = values[a] || {};
+    const list = c.models || [];
+    const known = !v.model || list.some((m) => m.id === v.model);
+    const mo = [['', defaultLabel(a, 'model', c)], ...(known ? [] : [[v.model, v.model]]), ...list.map((m) => [m.id, m.label])];
+    const eo = [['', defaultLabel(a, 'effort', c)], ...(c.efforts || ['low', 'medium', 'high', 'xhigh', 'max']).map((e) => [e, e])];
+    const sel = (id, val, opts) => `<select id="${id}">${opts.map(([x, l]) => `<option value="${esc(x)}"${x === val ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
+    return `<label>${LABEL[a]} model${c.loading ? ' <span class="sub">(loading the list…)</span>' : ''}${sel(prefix + 'Model_' + a, v.model || '', mo)}</label>
+      <label>${LABEL[a]} effort${sel(prefix + 'Effort_' + a, v.effort || '', eo)}</label>`;
+  }).join('');
+}
+function readPickers(prefix) {
+  const out = {};
+  AGENTS.forEach((a) => { out[a] = { model: ($(prefix + 'Model_' + a) || {}).value || '', effort: ($(prefix + 'Effort_' + a) || {}).value || '' }; });
+  return out;
+}
+async function loadModels() { try { S.models = await api('/api/models'); } catch (_) {} return S.models; }
 function optionsHtml() {
   const o = S.newOpts || (S.newOpts = defaultOpts());
   const unenforced = Object.entries(o.modes).filter(([a, m]) => m === 'full' || (a === 'codex' && m === 'work'));
@@ -405,6 +467,8 @@ function optionsHtml() {
     <label>Rounds limit<input id="optRounds" type="number" min="1" max="6" placeholder="from your request, else 2" value="${esc(o.rounds)}"></label>
     <label class="full">What a good answer must include (optional)<input id="optAcc" type="text" dir="auto" value="${esc(o.acceptance)}" placeholder="The agent that checks the final answer uses this"></label>
     ${AGENTS.map((a) => `<label>${LABEL[a]} may${sel('optMode_' + a, o.modes[a], [['read', 'read only (enforced)'], ['work', 'create files in its own folder'], ['full', 'full access (not enforced)']])}</label>`).join('')}
+    <div class="full sub" style="margin-top:4px">Model and reasoning effort for this conversation (leave on "As in Settings" to follow Settings):</div>
+    ${modelPickers('opt', o.models, () => 'As in Settings')}
     <label class="row"><input id="optWeb" type="checkbox"${o.web ? ' checked' : ''}> Allow web search</label>
     ${unenforced.length ? `<label class="row full warnline"><input id="optAck" type="checkbox"${o.ack ? ' checked' : ''}> I understand ${esc(unenforced.map(([a, m]) => LABEL[a] + ' ' + m).join(', '))} has no enforced write boundary for this conversation.</label>` : ''}
     <label class="row full"><input id="optSens" type="checkbox"${o.sensitive ? ' checked' : ''}> This conversation contains sensitive information</label>
@@ -418,6 +482,7 @@ function readOpts() {
   o.mode = $('optMode').value; o.coordinator = $('optCoord').value; o.rounds = $('optRounds').value; o.acceptance = $('optAcc').value;
   AGENTS.forEach((a) => (o.modes[a] = $('optMode_' + a).value));
   o.web = $('optWeb').checked; o.sensitive = $('optSens').checked;
+  o.models = readPickers('opt');
   if ($('optAck')) o.ack = $('optAck').checked;
   if ($('optSensAuth')) o.sensAuth = $('optSensAuth').value;
   if ($('optNativeAuth')) o.nativeAuth = $('optNativeAuth').value;
@@ -519,7 +584,7 @@ async function startSession() {
   if (!text) { $('box').focus(); return; }
   readOpts();
   const o = S.newOpts || defaultOpts();
-  const settings = { modes: o.modes, web: !!o.web };
+  const settings = { modes: o.modes, web: !!o.web, agent_models: o.models };
   if (o.rounds) settings.max_rounds = Number(o.rounds);
   const body = { request: text, mode: o.mode, coordinator: o.coordinator, attachments: S.newAtts, settings, acceptance: o.acceptance || '',
     sensitive: !!o.sensitive, sensitive_authorization: o.sensitive ? o.sensAuth : '', native_history_authorization: o.sensitive ? o.nativeAuth : '', unenforced_ack: !!o.ack };
@@ -566,10 +631,14 @@ async function previewFile(id) {
 async function openSettings() {
   let st = {};
   try { st = await api('/api/settings'); } catch (_) {}
+  await loadModels();
   const a = (S.health && S.health.agents) || {};
   modal('Settings', `<h4 style="margin:0 0 6px">Agents on this computer</h4><table class="plain"><tr><th>Agent</th><th>Version</th><th>Status</th><th></th></tr>
     ${AGENTS.map((x) => `<tr><td>${LABEL[x]}</td><td class="mono">${esc((a[x] && a[x].version) || '')}</td><td>${a[x] && a[x].cli_found ? 'installed' : 'not found'}</td><td><button class="btn small" data-check="${x}" type="button" title="Makes one small real call">Test</button></td></tr>`).join('')}</table>
     <p class="sub">Test makes one small real call to the agent (a few seconds; Claude reports a small cost).</p>
+    <h4 style="margin:16px 0 6px">Model and reasoning effort</h4>
+    <div class="options" style="background:none;border:0;padding:0">${modelPickers('set', st.agent_models || {}, (a, k, c) => `Default: ${c['default_' + k] || "the agent's own default"}`)}</div>
+    <p class="sub">Applies to the next call in every conversation, unless a conversation chose its own under Options. Lower effort answers faster; higher effort thinks longer.</p>
     <h4 style="margin:16px 0 6px">Defaults</h4><div class="options" style="background:none;border:0;padding:0">
     <label>Rounds limit<input id="setRounds" type="number" min="1" max="8" value="${esc(st.max_rounds ?? 3)}"></label>
     <label>Time limit per call (seconds)<input id="setTimeout" type="number" min="60" max="3600" value="${esc(st.timeout_s ?? 600)}"></label>
@@ -580,7 +649,7 @@ async function openSettings() {
 }
 async function saveSettings() {
   try {
-    await api('/api/settings', { method: 'PUT', body: JSON.stringify({ max_rounds: Number($('setRounds').value), timeout_s: Number($('setTimeout').value), confirm_calls: Number($('setConfirm').value), approved_roots: $('setRoots').value.split('\n').map((x) => x.trim()).filter(Boolean) }) });
+    await api('/api/settings', { method: 'PUT', body: JSON.stringify({ agent_models: readPickers('set'), max_rounds: Number($('setRounds').value), timeout_s: Number($('setTimeout').value), confirm_calls: Number($('setConfirm').value), approved_roots: $('setRoots').value.split('\n').map((x) => x.trim()).filter(Boolean) }) });
     closeModal(); toast('Settings saved');
   } catch (e) { toast(e.message, true); }
 }
@@ -597,6 +666,7 @@ document.addEventListener('click', async (ev) => {
   const t = ev.target.closest('button, a');
   if (!t || t.closest('.rich')) return;     // inside rendered agent text only ordinary link navigation happens
   const d = t.dataset;
+  if (d.mention) return pickMention(d.mention);
   if (d.sid) return openSession(d.sid);
   if (d.example) { S.draft = d.example; renderComposer(); previewRoute(); $('box').focus(); return; }
   if (d.target) { keepDraft(); S.target = d.target; renderComposer(); $('box').focus(); return; }
@@ -618,7 +688,7 @@ document.addEventListener('click', async (ev) => {
     case 'start': return startSession();
     case 'send': return sendMessage();
     case 'attach': keepDraft(); return pickFiles();
-    case 'opts': keepDraft(); if (S.opts) readOpts(); S.opts = !S.opts; renderComposer(); return;
+    case 'opts': keepDraft(); if (S.opts) readOpts(); S.opts = !S.opts; renderComposer(); if (S.opts && !S.models) loadModels().then(() => { keepDraft(); readOpts(); renderComposer(); }); return;
     case 'stop': return control('cancel');
     case 'finish': return control('synthesize');
     case 'pause': return control('pause');
@@ -643,6 +713,8 @@ document.addEventListener('input', (ev) => {
   if (el.id === 'box') {
     el.style.height = 'auto'; el.style.height = Math.min(el.scrollHeight, 220) + 'px';
     el.setAttribute('dir', dirOf(el.value) === 'rtl' ? 'rtl' : 'auto');
+    updateMentionPop();
+    if ($('msgHint')) $('msgHint').textContent = composerHint();
     if (!S.sid) previewRoute();
   }
   if (el.id === 'search') { S.q = el.value; clearTimeout(S._qT); S._qT = setTimeout(loadSessions, 250); }
@@ -651,6 +723,11 @@ document.addEventListener('change', (ev) => {
   if (ev.target.closest && ev.target.closest('#optsPanel')) { readOpts(); keepDraft(); if (['optSens', 'optMode_codex', 'optMode_claude', 'optMode_agy'].includes(ev.target.id)) renderComposer(); previewRoute(); }
 });
 document.addEventListener('keydown', (ev) => {
+  if (ev.target.id === 'box' && MP.open) {
+    if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') { ev.preventDefault(); MP.idx = (MP.idx + (ev.key === 'ArrowDown' ? 1 : MP.items.length - 1)) % MP.items.length; updateMentionPop(); return; }
+    if (ev.key === 'Enter' || ev.key === 'Tab') { ev.preventDefault(); pickMention(MP.items[MP.idx][0]); return; }
+    if (ev.key === 'Escape') { ev.preventDefault(); MP.open = false; $('mentionPop').hidden = true; return; }
+  }
   if (ev.target.id === 'box' && ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) { ev.preventDefault(); S.sid ? sendMessage() : startSession(); }
   if (ev.key === 'Escape') { if ($('modalBg').classList.contains('open')) closeModal(); else if (S.drawer) setDrawer(false); else closeRail(); }
 });

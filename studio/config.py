@@ -35,6 +35,9 @@ DEFAULT_SETTINGS = {
     "modes": {"claude": "read", "codex": "read", "agy": "read"},
     "allow_mcp": {"claude": [], "codex": [], "agy": []},
     "approved_roots": [],       # extra folders whose files may be attached by path
+    # per agent: "" = the agent's own default. A conversation's own choice wins over these app-wide defaults.
+    "agent_models": {"claude": {"model": "", "effort": ""}, "codex": {"model": "", "effort": ""},
+                     "agy": {"model": "", "effort": ""}},
     "auto_join": True,
     "group_turns": 3,           # extra rounds agents talk to each other when Tarek asks them to (each round = one call per agent)          # all three agents are members of every conversation (group chat for short messages)
     "resume_sessions": True,    # per-agent continuity where safe (claude, agy); codex is always stateless
@@ -42,3 +45,12 @@ DEFAULT_SETTINGS = {
 
 for sub in ("logs", "deliverables", "tmp", "uploads"):
     (DATA / sub).mkdir(parents=True, exist_ok=True)
+
+
+def app_settings():
+    """The app-wide settings file (written by the Settings screen); {} if absent or unreadable."""
+    import json
+    try:
+        return json.loads((DATA / "settings.json").read_text(encoding="utf-8"))
+    except Exception:
+        return {}

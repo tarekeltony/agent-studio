@@ -69,6 +69,15 @@ button { cursor: pointer; }
 .btn { border: 1px solid var(--line); background: var(--paper); border-radius: 8px; padding: 7px 12px; font-size: 14px; }
 .btn:hover { border-color: var(--ink-3); }
 a.btn { color: var(--ink); text-decoration: none; display: inline-block; }
+.mention { color: var(--teal); background: var(--teal-l); border-radius: 4px; padding: 0 3px; font-weight: 600; unicode-bidi: isolate; }
+.mtag { font-size: 11px; color: var(--ink-3); border: 1px solid var(--line); border-radius: 10px; padding: 0 7px; }
+.box { position: relative; }
+.mention-pop { position: absolute; bottom: calc(100% + 6px); inset-inline-start: 8px; background: var(--paper); border: 1px solid var(--line);
+  border-radius: 10px; box-shadow: 0 6px 24px rgba(0,0,0,.12); padding: 4px; z-index: 20; min-width: 180px; }
+.mention-pop[hidden] { display: none; }
+.mp-item { display: flex; align-items: center; gap: 8px; width: 100%; border: 0; background: none; padding: 6px 8px; border-radius: 8px;
+  text-align: start; font-size: 14px; cursor: pointer; }
+.mp-item.on, .mp-item:hover { background: var(--teal-l); }
 .btn.primary { background: var(--teal); border-color: var(--teal); color: #fff; }
 .btn.primary:hover { background: var(--teal-d); }
 .btn.stop { border-color: #e0b3aa; color: var(--bad); background: #fff; }

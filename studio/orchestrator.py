@@ -119,6 +119,13 @@ class SessionRunner:
     def settings(self):
         return copy.deepcopy({**config.DEFAULT_SETTINGS, **(self.s["settings"] or {})})
 
+    def agent_model(self, agent):
+        """Model and effort for this agent's next call: the conversation's own choice, else the app-wide Settings
+        (read live, so a change applies to the next call everywhere), else the agent's own default ("")."""
+        own = ((self.s.get("settings") or {}).get("agent_models") or {}).get(agent) or {}
+        app = ((config.app_settings().get("agent_models") or {}).get(agent)) or {}
+        return {"model": own.get("model") or app.get("model") or "", "effort": own.get("effort") or app.get("effort") or ""}
+
     def wait_boundary(self):
         """Dispatch boundary: honour cancel, pause (no new dispatches) and the call budget."""
         announced = False
@@ -173,6 +180,9 @@ class SessionRunner:
             lines += ["", "## Updates from Tarek since the session started (apply them)"]
             for u in updates:
                 lines.append(f"- [{u['kind']}] {u['text']}")
+                if agent in router.mentions(u["text"]):
+                    lines.append(f"  (Tarek mentioned you, @{config.AGENT_LABEL[agent]}: this is addressed to you; "
+                                 "answer it yourself)")
         lines += ["", f"## Session request (brief v{b.get('version', 1)})", b.get("request", "")]
         if allow_consult:
             lines += ["", CONSULT_NOTE]
@@ -188,8 +198,10 @@ class SessionRunner:
         perm = st["modes"].get(agent, "read")
         self.store.create_task(self.sid, task_id, agent, role, round, step_key, perm, b.get("version", 1))
         self.store.put_task_io(self.sid, task_id, brief=brief_json)
+        am = self.agent_model(agent)
         self.ev("assignment.dispatched", kind="system", sender=recipient or "router", recipient=agent, round=round,
                 task_id=task_id, msg_type="assignment", meta={"role": role, "step": step_key, "perm_mode": perm,
+                "model": am["model"], "effort": am["effort"],
                 "brief_version": b.get("version", 1), "applied_updates": [u["event_seq"] for u in updates],
                 "context_chars": len(context or ""), "has_body": True},
                 body={"text": task, "context": context or "", "brief": brief_json})
@@ -204,7 +216,7 @@ class SessionRunner:
                         external_ok=(s["settings"].get("external_authorization") or ""),
                         resume_session=ns["resume"], budget_usd=st.get("claude_budget_usd") if agent == "claude" else None,
                         new_session_id=ns["new_id"], workspace=str(ns["folder"]), title=ns["title"],
-                        no_native_history=ns["no_native"])
+                        no_native_history=ns["no_native"], model=am["model"], effort=am["effort"])
         if recipient is None:
             recipient = "you" if agent == s["coordinator"] else s["coordinator"]
         t0 = time.time()
@@ -368,12 +380,15 @@ class SessionRunner:
                 got = m.setdefault("delivered", [])
                 if agent in got:
                     continue
-                if m["target"] == agent or m["target"] == "all" or (m["target"] == "coordinator" and agent == coord):
+                listed = m["target"].split(",") if "," in m["target"] else None
+                if (m["target"] == agent or m["target"] == "all" or (listed and agent in listed)
+                        or (m["target"] == "coordinator" and agent == coord)):
                     got.append(agent)
                     mine.append(m)
             self.inbox = [m for m in self.inbox if not (
                 (m["target"] == "all" and parts <= set(m.get("delivered", []))) or
-                (m["target"] != "all" and m.get("delivered")))]
+                ("," in m["target"] and set(m["target"].split(",")) <= set(m.get("delivered", []))) or
+                (m["target"] != "all" and "," not in m["target"] and m.get("delivered")))]
         return mine
 
     def post_user(self, target, kind, text, reply_to=None):
@@ -877,6 +892,10 @@ class SessionRunner:
                 continue
             if it["target"] == "all" and len(mem) > 1:
                 self.followup_everyone(it, mem, coord, group)
+                continue
+            if "," in it["target"]:
+                listed = [a for a in it["target"].split(",") if a in config.AGENTS]
+                self.followup_everyone(it, listed, coord, group)
                 continue
             target = coord if it["target"] in ("coordinator", "all") else it["target"]
             ctx = ""
