@@ -281,6 +281,7 @@ async def route_preview(request: Request):
     r = router.decide(d.get("request", ""), d.get("attachments") or [], d.get("mode", "auto"), d.get("coordinator", "auto"),
                       d.get("constraints", ""), d.get("acceptance", ""), auto_join=bool(load_settings().get("auto_join", True)))
     r["planned_calls"] = router.planned_calls(r, load_settings())
+    r["estimate"] = store.time_estimate(r["pattern"])
     return r
 
 
@@ -483,9 +484,16 @@ async def post_message(sid: str, request: Request):
         raise HTTPException(404)
     target = d.get("target", "coordinator")
     kind = d.get("kind", "message")
-    if target not in ("coordinator", "all", *config.AGENTS) or kind not in ("message", "source", "correction", "constraint", "question"):
+    if target not in ("coordinator", "all", *config.AGENTS) or kind not in ("message", "source", "correction", "constraint", "question", "note"):
         raise HTTPException(400, "invalid target or kind")
     text = (d.get("text") or "").strip()
+    if kind == "note":   # hold mode: saved in the conversation, NO agent is called; it goes out with the next real message
+        if d.get("attachments"):
+            raise HTTPException(400, "attach files to a real message, not to a note")
+        if not text:
+            raise HTTPException(400, "empty note")
+        e = mgr.runner(sid).post_note(text, spoken=bool(d.get("spoken")))
+        return {"seq": e["seq"], "note": True}
     at = router.mentions(text)
     if at:   # an @mention decides who receives the message, whatever the To chip says
         target = at[0] if len(at) == 1 else ",".join(at)

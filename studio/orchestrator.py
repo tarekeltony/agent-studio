@@ -397,10 +397,34 @@ class SessionRunner:
                 (m["target"] != "all" and "," not in m["target"] and m.get("delivered")))]
         return mine
 
+    def post_note(self, text, spoken=False):
+        """Hold mode: Tarek thinks out loud. The note is part of the conversation (group transcripts show it) but it is
+        NOT queued, does not count as "Tarek wrote again", and calls nobody. His next real message carries it."""
+        return self.ev("user.message", kind="user", sender="you", recipient="all", msg_type="note",
+                       meta={"kind": "note", "note": True, "has_body": True, "spoken": spoken}, body={"text": text})
+
+    def pending_notes(self):
+        """Notes written since Tarek's last real message, oldest first."""
+        notes = []
+        for e in reversed(self.store.events(self.sid)):
+            if e["type"] != "user.message":
+                continue
+            if (e.get("meta") or {}).get("note") or e.get("msg_type") == "note":
+                notes.append(((e.get("body") or {}).get("text") or "").strip())
+            else:
+                break
+        return [n for n in reversed(notes) if n]
+
     def post_user(self, target, kind, text, reply_to=None, spoken=False):
+        notes = self.pending_notes()
         e = self.ev("user.message", kind="user", sender="you", recipient=target, msg_type=kind,
-                    meta={"reply_to": reply_to, "kind": kind, "has_body": True, "spoken": spoken}, body={"text": text})
-        item = {"target": target, "kind": kind, "text": text, "reply_to": reply_to, "event_seq": e["seq"], "spoken": spoken}
+                    meta={"reply_to": reply_to, "kind": kind, "has_body": True, "spoken": spoken,
+                          "carries_notes": len(notes)}, body={"text": text})
+        sent = text
+        if notes:   # the held notes go out together with this message, as Tarek's own words
+            sent = ("Tarek held the agents while he thought out loud. His notes, in order:\n"
+                    + "\n".join(f"- {n}" for n in notes) + f"\n\nHis message now: {text}")
+        item = {"target": target, "kind": kind, "text": sent, "reply_to": reply_to, "event_seq": e["seq"], "spoken": spoken}
         self.spoken_mode = bool(spoken)    # the latest message decides: talking by voice, or typing again
         running = [t["id"] for t in self.store.tasks(self.sid) if t["status"] == "running"]
         with self.lock:
@@ -1181,7 +1205,7 @@ class Manager:
         if planned > int(st["confirm_calls"]) and not confirmed:
             self.store.update_session(sid, status="awaiting_confirmation")
             self.store.add_event(sid, "confirmation.required", meta={
-                "planned_calls": planned, "threshold": st["confirm_calls"],
+                "planned_calls": planned, "threshold": st["confirm_calls"], "estimate": self.store.time_estimate(route["pattern"]),
                 "note": "planned agent calls exceed your confirmation threshold; this is a call count, not a cost estimate"})
         else:
             self.runner(sid).start()

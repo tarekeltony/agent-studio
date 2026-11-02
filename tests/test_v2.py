@@ -474,3 +474,73 @@ def test_correction_after_verification_is_not_shown_as_verified():
     s = c.get(f"/api/sessions/{sid}", headers=H).json()
     assert s["outcome"]["final_task"] != checked_task            # the coordinator's revision is now the final answer
     assert s["status"] != "verified", "a revised answer kept the verdict given to the previous version"
+
+
+# ---------------------------------------------------------------- time estimate from past runs (02-Nov)
+def test_time_estimate_uses_only_finished_kept_runs():
+    st = server.store
+    pat = "zz-estimate-test"
+    made = []
+
+    def run(i, secs, status="verified", sensitive=0, retention="persist", follow_secs=0):
+        sid = f"est-{i}"
+        made.append(sid)
+        st.meta.execute("INSERT INTO sessions(id, title, created, updated, status, mode, coordinator, retention, sensitive, "
+                        "fixture, settings, routing, outcome) VALUES(?,?,?,?,?,?,?,?,?,0,'{}',?,'{}')",
+                        (sid, "t", 1, 1, status, pat, "claude", retention, sensitive, json.dumps({"pattern": pat})))
+        st.meta.execute("INSERT INTO tasks(id, session_id, agent, step_key, status, started, ended) VALUES(?,?,?,?,?,?,?)",
+                        (sid + "-a", sid, "claude", "r1-claude", "completed", 1000.0, 1000.0 + secs))
+        if follow_secs:   # a later follow-up must not stretch the first run
+            st.meta.execute("INSERT INTO tasks(id, session_id, agent, step_key, status, started, ended) VALUES(?,?,?,?,?,?,?)",
+                            (sid + "-f", sid, "claude", "follow-9", "completed", 5000.0, 5000.0 + follow_secs))
+    try:
+        for i, secs in enumerate([100, 200, 300, 400]):
+            run(i, secs, follow_secs=9999 if i == 0 else 0)
+        run(10, 5, status="cancelled")
+        run(11, 7, sensitive=1)
+        run(12, 9, retention="ephemeral")
+        st.meta.commit()
+        assert st.time_estimate(pat) == {"pattern": pat, "runs": 4, "min_runs": 5}      # too few: no figure
+        run(4, 500)
+        st.meta.commit()
+        assert st.time_estimate(pat) == {"pattern": pat, "runs": 5, "median_s": 300, "p80_s": 400}
+    finally:
+        for sid in made:
+            st.meta.execute("DELETE FROM tasks WHERE session_id=?", (sid,))
+            st.meta.execute("DELETE FROM sessions WHERE id=?", (sid,))
+        st.meta.commit()
+    r = c.post("/api/route-preview", json={"request": "Review this policy draft"}, headers=H).json()
+    assert "estimate" in r and r["estimate"]["pattern"] == r["pattern"]
+
+
+# ---------------------------------------------------------------- hold mode: notes call nobody until Tarek releases (02-Nov)
+def test_notes_call_nobody_and_go_out_with_the_next_message():
+    sid = create(mode="direct", coordinator="claude", request="Write one line.")
+    wait_any(sid)
+    n = len(calls_for(sid))
+    for t in ("NOTE-ONE first thought", "NOTE-TWO second thought"):
+        r = c.post(f"/api/sessions/{sid}/messages", json={"text": t, "kind": "note", "target": "all"}, headers=H)
+        assert r.status_code == 200 and r.json()["note"] is True
+    time.sleep(1.0)
+    s = wait_idle(sid)
+    assert len(calls_for(sid)) == n, "a note started an agent call"
+    assert not s["live"]["queued_messages"]
+    assert c.post(f"/api/sessions/{sid}/messages", json={"text": "", "kind": "note"}, headers=H).status_code == 400
+    c.post(f"/api/sessions/{sid}/messages", json={"text": "Go ahead.", "target": "claude", "kind": "message"}, headers=H)
+    t0 = time.time()
+    while len(calls_for(sid)) == n and time.time() - t0 < 10:
+        time.sleep(0.1)
+    wait_idle(sid)
+    sent = json.dumps([b for a, t, b in calls_for(sid)[n:]], ensure_ascii=False)
+    assert "NOTE-ONE first thought" in sent and "NOTE-TWO second thought" in sent and "Go ahead." in sent
+    ev = [e for e in events(sid) if e["type"] == "user.message"]
+    assert [e["msg_type"] for e in ev[-3:]] == ["note", "note", "message"] and ev[-1]["meta"]["carries_notes"] == 2
+    # a later message does not carry the same notes again
+    n2 = len(calls_for(sid))
+    c.post(f"/api/sessions/{sid}/messages", json={"text": "Thanks.", "target": "claude", "kind": "message"}, headers=H)
+    t0 = time.time()
+    while len(calls_for(sid)) == n2 and time.time() - t0 < 10:
+        time.sleep(0.1)
+    wait_idle(sid)
+    later = json.dumps([b for a, t, b in calls_for(sid)[n2:]], ensure_ascii=False)
+    assert later and "His notes, in order" not in later    # history still shows the notes; they are not re-sent as new

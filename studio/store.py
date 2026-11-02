@@ -279,6 +279,22 @@ class Store:
                 self.meta.execute(f"UPDATE tasks SET {k}=? WHERE id=?", (v, task_id))
             self.meta.commit()
 
+    def time_estimate(self, pattern, min_runs=5):
+        """How long a first run of this kind of conversation took before (wall clock, first call start to last call end).
+        Only finished, kept, non-sensitive, non-fixture conversations; follow-ups excluded. Fewer than min_runs: no figure."""
+        rows = self.meta.execute(
+            "SELECT s.routing, MIN(t.started), MAX(t.ended) FROM sessions s JOIN tasks t ON t.session_id = s.id "
+            "WHERE COALESCE(s.fixture, 0) = 0 AND COALESCE(s.sensitive, 0) = 0 AND s.retention != 'ephemeral' "
+            "AND s.status IN ('verified', 'completed_unverified', 'checked_with_gaps', 'partial') "
+            "AND t.started IS NOT NULL AND t.ended IS NOT NULL AND t.step_key NOT LIKE 'follow%' GROUP BY s.id").fetchall()
+        d = sorted(b - a for rt, a, b in rows if b > a and (json.loads(rt or "{}") or {}).get("pattern") == pattern)
+        n = len(d)
+        if n < min_runs:
+            return {"pattern": pattern, "runs": n, "min_runs": min_runs}
+        median = d[n // 2] if n % 2 else (d[n // 2 - 1] + d[n // 2]) / 2
+        p80 = d[max(0, -(-8 * n // 10) - 1)]          # 80th percentile, nearest rank
+        return {"pattern": pattern, "runs": n, "median_s": round(median), "p80_s": round(p80)}
+
     def tasks(self, sid):
         cols = [c[0] for c in self.meta.execute("SELECT * FROM tasks LIMIT 0").description]
         out = []

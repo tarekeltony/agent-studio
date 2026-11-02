@@ -27,6 +27,25 @@ function when(ts) {
   return d.toDateString() === now.toDateString() ? clock(ts) : d.toLocaleDateString([], { day: 'numeric', month: 'short' });
 }
 function dur(s) { if (s == null) return ''; s = Math.max(0, Math.round(s)); return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`; }
+// Live elapsed time on a running call (system status from the stored start time, never agent content).
+const SLOW_AFTER = 20;   // seconds: after this a call is marked "still working" so a slow call does not look stuck
+// Time estimate from Tarek's own past runs (never a quote): median and the time most runs finished within.
+function approx(s) { return s < 90 ? `${Math.round(s)} s` : `${Math.round(s / 60)} min`; }
+function estText(e) {
+  if (!e) return '';
+  if (!e.median_s) return `no time estimate yet (${e.runs || 0} of ${e.min_runs || 5} finished runs of this kind)`;
+  return `usually about ${approx(e.median_s)}, most within ${approx(e.p80_s)} (estimate from your ${e.runs} past runs)`;
+}
+function since(started, cls = '') { return started ? `<span class="elapsed ${cls}" data-since="${started}"></span>` : ''; }
+function tickElapsed() {
+  const now = Date.now() / 1000;
+  document.querySelectorAll('[data-since]').forEach((el) => {
+    const s = Math.max(0, now - Number(el.dataset.since)); const slow = s >= SLOW_AFTER;
+    el.textContent = el.classList.contains('short') ? dur(s) : (slow ? `still working, ${dur(s)}` : dur(s));
+    el.classList.toggle('slow', slow);
+  });
+}
+setInterval(tickElapsed, 1000);
 function toast(msg, err) { const t = $('toast'); t.textContent = msg; t.className = 'toast show' + (err ? ' err' : ''); clearTimeout(t._h); t._h = setTimeout(() => (t.className = 'toast'), 4200); }
 function withToken(url) { return url + (url.includes('?') ? '&' : '?') + 'token=' + encodeURIComponent(TOKEN); }
 async function api(path, opts = {}) {
@@ -75,7 +94,7 @@ async function loadSessions() {
 async function loadHealth() { try { S.health = await api('/api/health'); } catch (_) {} renderConn(); }
 async function openSession(sid, push = true) {
   if (S.es) { S.es.close(); S.es = null; }
-  Object.assign(S, { sid, sess: null, events: [], lastSeq: 0, native: null, target: 'all', msgAtts: [], focusAgent: null, draft: '' });
+  Object.assign(S, { sid, sess: null, events: [], lastSeq: 0, native: null, target: 'all', msgAtts: [], focusAgent: null, draft: '', hold: false, lastNote: '' });
   if (push) history.replaceState(null, '', '#' + sid);
   closeRail();
   try {
@@ -112,7 +131,7 @@ function connect() {
   });
 }
 let rT = null, fT = null;
-function scheduleRender() { if (rT) return; rT = requestAnimationFrame(() => { rT = null; renderConv(); renderHeader(); }); }
+function scheduleRender() { if (rT) return; rT = requestAnimationFrame(() => { rT = null; renderConv(); renderHeader(); tickElapsed(); }); }
 function scheduleRefresh() {
   clearTimeout(fT);
   fT = setTimeout(async () => {
@@ -186,7 +205,7 @@ function model() {
       case 'tool.started': { const it = byTask.get(e.task_id); if (it) it.tool = m.tool; break; }
       case 'tool.completed': { const it = byTask.get(e.task_id); if (it) it.tool = null; break; }
       case 'agent.message': { const it = byTask.get(e.task_id); if (it) it.msg = e; break; }
-      case 'user.message': { const u = { kind: 'user', seq: e.seq, ts: e.ts, text: e.body && e.body.text, target: e.recipient, delivered: [] }; users.set(e.seq, u); items.push(u); break; }
+      case 'user.message': { const u = { kind: 'user', seq: e.seq, ts: e.ts, text: e.body && e.body.text, target: e.recipient, delivered: [], note: e.msg_type === 'note', carries: (e.meta || {}).carries_notes || 0 }; users.set(e.seq, u); items.push(u); break; }
       case 'user.applied': { const u = users.get(m.message_seq); if (u && !u.delivered.includes(m.agent)) u.delivered.push(m.agent); break; }
       case 'final.result': final = e; break;
       default: { const n = noteFor(e); if (n && n[1]) items.push({ kind: 'note', cls: n[0], text: n[1], seq: e.seq }); }
@@ -338,7 +357,8 @@ function statusWord(s) {
 }
 function agentState(a) {
   const ts = ((S.sess && S.sess.tasks) || []).filter((t) => t.agent === a);
-  if (ts.some((t) => t.status === 'running')) return ['working', 'working'];
+  const run = ts.filter((t) => t.status === 'running');
+  if (run.length) return ['working', 'working', run[run.length - 1].started];
   if (ts.some((t) => t.status === 'queued')) return ['working', 'waiting'];
   const last = ts[ts.length - 1];
   return last ? ['', TASK_WORD[last.status] || last.status] : ['', 'ready'];
@@ -356,7 +376,7 @@ function renderHeader() {
     if (ph) extra = ' · ' + ph;
   }
   $('status').innerHTML = `<span class="dot ${cls}"></span>${esc(word + extra)}`;
-  $('chips').innerHTML = participants().map((a) => { const [c, w] = agentState(a); return `<button class="chip ${c}" data-agent="${a}" type="button" title="${LABEL[a]}: ${esc(w)}. Click to see ${LABEL[a]}'s own history.">${av(a)}<span>${LABEL[a]}</span><span class="st">${esc(w)}</span></button>`; }).join('');
+  $('chips').innerHTML = participants().map((a) => { const [c, w, t0] = agentState(a); return `<button class="chip ${c}" data-agent="${a}" type="button" title="${LABEL[a]}: ${esc(w)}. Click to see ${LABEL[a]}'s own history.">${av(a)}<span>${LABEL[a]}</span><span class="st">${esc(w)}${t0 ? ' ' + since(t0, 'short') : ''}</span></button>`; }).join('');
   const busy = s.live && s.live.busy;
   const synthStarted = (s.tasks || []).some((t) => (t.step_key || '').startsWith('synthesis') || t.step_key === 'team-integrate');
   let act = '';
@@ -411,7 +431,7 @@ function planCard(p) {
     <div class="sub">Not what you meant? Send a correction below; it reaches the agents before their next call.</div></section>`;
 }
 function confirmCard(c) {
-  return `<section class="card confirm"><p><b>Ready to start.</b> This plan uses about ${esc(c.planned_calls)} agent calls (you asked to be asked above ${esc(c.threshold)}).</p>
+  return `<section class="card confirm"><p><b>Ready to start.</b> This plan uses about ${esc(c.planned_calls)} agent calls (you asked to be asked above ${esc(c.threshold)}).${c.estimate ? `<br><span class="sub">Time: ${esc(estText(c.estimate))}.</span>` : ''}</p>
     <button class="btn primary" data-act="confirm" type="button">Start</button><button class="btn" data-act="stop" type="button">Cancel</button></section>`;
 }
 function taskBubble(it) {
@@ -436,7 +456,7 @@ function taskBubble(it) {
   if (status === 'running' || status === 'queued') {
     const live = it.chunks ? plain(it.chunks.slice(-1200)) : '';
     const what = status === 'queued' ? (it.waiting ? 'Queued: ' + esc(it.waiting) : 'Queued') : it.tool ? `Using a tool (${esc(it.tool)})` : it.chunks ? 'Writing' : 'Working';
-    return `<div class="msg">${av(it.agent)}<div class="bubble live">${head}<div class="livebar"><span class="spin"></span>${what}…</div>${live}</div></div>`;
+    return `<div class="msg">${av(it.agent)}<div class="bubble live">${head}<div class="livebar"><span class="spin"></span>${what}…${status === 'running' ? ' ' + since(t.started) : ''}</div>${live}</div></div>`;
   }
   const err = (t.outcome && t.outcome.error) || '';
   return `<div class="msg">${av(it.agent)}<div class="bubble failed">${head}<div class="sub">${esc(cap(TASK_WORD[status] || status))}${err ? ': ' + esc(err) : ''}</div></div></div>`;
@@ -447,7 +467,9 @@ function userBubble(u) {
   const deliv = u.delivered.length
     ? `<div class="deliv done">✓ Delivered to ${u.delivered.map((a) => LABEL[a]).join(', ')}</div>`
     : `<div class="deliv">${busy ? 'Queued: it goes out with the next agent call' : 'Sent'}</div>`;
-  return `<div class="msg you">${av('you')}<div class="bubble"><div class="meta"><b>You</b><span>→ ${esc(to)}</span><span class="when">${esc(clock(u.ts))}</span></div>${plain(u.text)}${deliv}</div></div>`;
+  if (u.note) return `<div class="msg you">${av('you')}<div class="bubble note"><div class="meta"><b>You</b><span class="ntag">note</span><span class="when">${esc(clock(u.ts))}</span></div>${plain(u.text)}<div class="deliv">Agents not called: it goes out with your next message</div></div></div>`;
+  const carried = u.carries ? `<div class="sub">With your ${u.carries} note${u.carries > 1 ? 's' : ''} above</div>` : '';
+  return `<div class="msg you">${av('you')}<div class="bubble"><div class="meta"><b>You</b><span>→ ${esc(to)}</span><span class="when">${esc(clock(u.ts))}</span></div>${plain(u.text)}${carried}${deliv}</div></div>`;
 }
 function renderConv() {
   const inner = $('inner');
@@ -509,11 +531,12 @@ function renderComposer() {
   const hint = composerHint();
   c.innerHTML = `<div class="targets"><span class="lbl">To</span>${chips}</div>
     <div class="box"><div class="mention-pop" id="mentionPop" role="listbox" hidden></div><label class="sr" for="box">Message</label><textarea id="box" rows="1" dir="${dirOf(S.draft) === 'rtl' ? 'rtl' : 'auto'}" placeholder="${busy ? 'Add a correction or an instruction…' : 'Ask a follow-up or correct something…'}">${esc(S.draft)}</textarea>
-    <button class="btn talk${VM.on ? ' on' : ''}" data-act="voice" type="button" title="Talk to the agents by voice">${VM.on ? 'Stop talking' : 'Talk'}</button><button class="btn" data-act="attach" type="button">Attach</button><button class="btn primary" data-act="send" type="button">Send</button></div>${attHtml}${voiceBar()}
+    <button class="btn talk${VM.on ? ' on' : ''}" data-act="voice" type="button" title="Talk to the agents by voice">${VM.on ? 'Stop talking' : 'Talk'}</button><button class="btn" data-act="attach" type="button">Attach</button><button class="btn hold${S.hold ? ' on' : ''}" data-act="hold" type="button" aria-pressed="${!!S.hold}" title="${S.hold ? 'Send everything you noted to the agents now' : 'Hold the agents: write or talk as much as you like; nobody answers until you press Answer now'}">${S.hold ? 'Answer now' : 'Hold'}</button><button class="btn primary" data-act="send" type="button">${S.hold ? 'Add note' : 'Send'}</button></div>${attHtml}${voiceBar()}
     <div class="hint" id="msgHint">${esc(hint)}</div>`;
 }
 function composerHint() {
   const s = S.sess; if (!s) return '';
+  if (S.hold) return 'Holding: what you write or say is saved as a note and nobody is called. Press Answer now when you are done; your notes go out together.';
   const parts = participants();
   const at = mentionsIn(($('box') && $('box').value) || S.draft);
   if (at.length) return `Goes to ${at.map((a) => '@' + LABEL[a]).join(', ')} only: your @mention decides who answers.`;
@@ -611,7 +634,7 @@ function previewRoute() {
     try {
       const r = await post('/api/route-preview', { request: text, mode: o.mode, coordinator: o.coordinator, attachments: S.newAtts });
       const how = { group: 'group chat: each agent answers', direct: 'one agent answers', handoff: 'one agent does it, another checks', review: 'independent review', discussion: 'discussion', team: 'split into workstreams' }[r.pattern] || r.pattern;
-      S.routeText = `${o.mode === 'auto' ? 'Auto: ' : ''}${how} · ${r.participants.map((a) => LABEL[a]).join(', ')}${r.rounds ? ` · ${r.rounds} rounds` : ''} · about ${r.planned_calls} agent call${r.planned_calls > 1 ? 's' : ''}`;
+      S.routeText = `${o.mode === 'auto' ? 'Auto: ' : ''}${how} · ${r.participants.map((a) => LABEL[a]).join(', ')}${r.rounds ? ` · ${r.rounds} rounds` : ''} · about ${r.planned_calls} agent call${r.planned_calls > 1 ? 's' : ''}${r.estimate ? ' · ' + estText(r.estimate) : ''}`;
       if (line()) line().textContent = S.routeText;
     } catch (_) {}
   }, 450);
@@ -715,6 +738,15 @@ async function startSession() {
 async function sendMessage() {
   const text = $('box').value.trim();
   if (!text && !S.msgAtts.length) return;
+  if (S.hold) {   // hold mode: saved as a note, no agent is called
+    if (!text) { toast('Files go with a real message: press Answer now to send them.', true); return; }
+    try {
+      await post(`/api/sessions/${S.sid}/messages`, { text, kind: 'note', target: 'all', spoken: !!S.spokenNext });
+      S.spokenNext = false; S.lastNote = text; S.draft = ''; S.nearBottom = true;
+      renderComposer(); scheduleRefresh(); setTimeout(scrollBottom, 60);
+    } catch (e) { toast(e.message, true); }
+    return;
+  }
   try {
     await post(`/api/sessions/${S.sid}/messages`, { text, target: S.target, kind: /[?؟]\s*$/.test(text) ? 'question' : 'message', attachments: S.msgAtts, spoken: !!S.spokenNext });
     S.spokenNext = false;
@@ -722,6 +754,17 @@ async function sendMessage() {
     renderComposer(); scheduleRefresh();
     setTimeout(scrollBottom, 60);
   } catch (e) { toast(e.message, true); }
+}
+// Release the hold: the typed text (or a short go-ahead in Tarek's language) goes out with every note above it.
+async function releaseHold() {
+  S.hold = false;
+  const box = $('box');
+  if (box && !box.value.trim() && !S.msgAtts.length) {
+    box.value = dirOf(S.lastNote || '') === 'rtl' ? 'تمام كده، ردوا دلوقتي.' : "That's all, go ahead and answer.";
+  }
+  if (VM.on) S.spokenNext = true;
+  await sendMessage();
+  renderComposer();
 }
 function pickFiles() {
   const inp = document.createElement('input'); inp.type = 'file'; inp.multiple = true;
@@ -832,6 +875,7 @@ document.addEventListener('click', async (ev) => {
     case 'attach': keepDraft(); return pickFiles();
     case 'voice': return VM.on ? VM.stop() : VM.start();
     case 'opts': return toggleOpts();
+    case 'hold': return S.hold ? releaseHold() : (keepDraft(), S.hold = true, renderComposer(), $('box') && $('box').focus());
     case 'newconv': return newConversation();
     case 'stop': return control('cancel');
     case 'finish': return control('synthesize');
@@ -1031,7 +1075,7 @@ function encodeWav16k(chunks, rate) {
   return buf;
 }
 
-function renderAll() { renderRail(); renderHeader(); renderConv(); renderComposer(); renderDrawer(); renderOptsPanel(); }
+function renderAll() { renderRail(); renderHeader(); renderConv(); renderComposer(); renderDrawer(); renderOptsPanel(); tickElapsed(); }
 (async function init() {
   renderAll();
   await Promise.all([loadSessions(), loadHealth()]);
