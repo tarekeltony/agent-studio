@@ -507,7 +507,20 @@ process.on('exit', () => {
 // ------------------------------------------------------------------ boot
 app.whenReady().then(() => {
   log('shell', `Agent Studio shell ${app.getVersion()} pid ${process.pid} (packaged ${app.isPackaged}, service dir ${SERVICE_DIR})`);
-  session.defaultSession.setPermissionRequestHandler((_wc, permission, cb) => cb(permission === 'clipboard-sanitized-write'));
+  // Everything is denied except clipboard writes and the MICROPHONE (audio only, never camera or screen) for the
+  // app's own local service page: voice mode records Tarek's speech and sends it to the local speech worker.
+  const fromService = (url) => { try { return !!(svc && svc.origin && new URL(url).origin === svc.origin); } catch (_) { return false; } };
+  session.defaultSession.setPermissionRequestHandler((wc, permission, cb, details) => {
+    if (permission === 'clipboard-sanitized-write') return cb(true);
+    if (permission === 'media') {
+      const types = (details && details.mediaTypes) || [];
+      return cb(types.length > 0 && types.every((t) => t === 'audio') && fromService((details && details.requestingUrl) || wc.getURL()));
+    }
+    cb(false);
+  });
+  session.defaultSession.setPermissionCheckHandler((_wc, permission, origin, details) =>
+    permission === 'clipboard-sanitized-write' ||
+    (permission === 'media' && (!details || !details.mediaType || details.mediaType === 'audio') && fromService(origin)));
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     { role: 'editMenu' },
     { label: 'View', submenu: [{ role: 'reload' }, { role: 'toggleDevTools' }, { type: 'separator' },

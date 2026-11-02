@@ -83,6 +83,7 @@ async function openSession(sid, push = true) {
     S.events = await api(`/api/sessions/${sid}/events`);
   } catch (e) { toast('Could not open that conversation: ' + e.message, true); return; }
   S.lastSeq = S.events.length ? S.events[S.events.length - 1].seq : 0;
+  if (VM.on) { VM.fromSeq = S.lastSeq; VM.queue = []; }   // speak only what is said from now on, in this conversation
   S.nearBottom = !S.sess.outcome;
   renderAll();
   if (S.sess.outcome && S.sess.outcome.final_task) { S.scrolledFinal.delete(sid); scrollToFinal(); } else scrollBottom();
@@ -105,6 +106,7 @@ function connect() {
     const e = JSON.parse(m.data);
     if (e.seq <= S.lastSeq) return;
     S.lastSeq = e.seq; S.events.push(e);
+    if (VM.on && e.type === 'agent.message' && e.seq > VM.fromSeq && e.body && e.body.text) VM.enqueue(e.sender, e.body.text, e.task_id);
     if (e.type !== 'output.chunk') scheduleRefresh();
     scheduleRender();
   });
@@ -386,7 +388,7 @@ function renderComposer() {
   const attHtml = atts.length ? `<div class="atts">${atts.map((a, i) => `<span class="att">${esc(a.name)}<button type="button" data-unatt="${i}" aria-label="Remove ${esc(a.name)}">×</button></span>`).join('')}</div>` : '';
   if (!s) {
     c.innerHTML = `<div class="box"><div class="mention-pop" id="mentionPop" role="listbox" hidden></div><label class="sr" for="box">Your request</label><textarea id="box" rows="2" dir="${dirOf(S.draft) === 'rtl' ? 'rtl' : 'auto'}" placeholder="Ask Claude, Codex and agy anything. Enter to send, Shift+Enter for a new line.">${esc(S.draft)}</textarea>
-      <button class="btn" data-act="attach" type="button" title="Attach files">Attach</button><button class="btn primary" data-act="start" type="button">Start</button></div>${attHtml}
+      <button class="btn talk${VM.on ? ' on' : ''}" data-act="voice" type="button" title="Talk to the agents by voice">${VM.on ? 'Stop talking' : 'Talk'}</button><button class="btn" data-act="attach" type="button" title="Attach files">Attach</button><button class="btn primary" data-act="start" type="button">Start</button></div>${attHtml}${voiceBar()}
       <div class="hint"><span class="route" id="routeLine">${esc(S.routeText || 'Auto picks the agents and the way they work together.')}</span><button class="linkish" data-act="opts" type="button" aria-expanded="${S.opts}">${S.opts ? 'Hide options' : 'Options'}</button></div>
       ${S.opts ? optionsHtml() : ''}`;
     return;
@@ -397,7 +399,7 @@ function renderComposer() {
   const hint = composerHint();
   c.innerHTML = `<div class="targets"><span class="lbl">To</span>${chips}</div>
     <div class="box"><div class="mention-pop" id="mentionPop" role="listbox" hidden></div><label class="sr" for="box">Message</label><textarea id="box" rows="1" dir="${dirOf(S.draft) === 'rtl' ? 'rtl' : 'auto'}" placeholder="${busy ? 'Add a correction or an instruction…' : 'Ask a follow-up or correct something…'}">${esc(S.draft)}</textarea>
-    <button class="btn" data-act="attach" type="button">Attach</button><button class="btn primary" data-act="send" type="button">Send</button></div>${attHtml}
+    <button class="btn talk${VM.on ? ' on' : ''}" data-act="voice" type="button" title="Talk to the agents by voice">${VM.on ? 'Stop talking' : 'Talk'}</button><button class="btn" data-act="attach" type="button">Attach</button><button class="btn primary" data-act="send" type="button">Send</button></div>${attHtml}${voiceBar()}
     <div class="hint" id="msgHint">${esc(hint)}</div>`;
 }
 function composerHint() {
@@ -588,7 +590,9 @@ async function startSession() {
   const settings = { modes: o.modes, web: !!o.web, agent_models: o.models };
   if (o.rounds) settings.max_rounds = Number(o.rounds);
   const body = { request: text, mode: o.mode, coordinator: o.coordinator, attachments: S.newAtts, settings, acceptance: o.acceptance || '',
-    sensitive: !!o.sensitive, sensitive_authorization: o.sensitive ? o.sensAuth : '', native_history_authorization: o.sensitive ? o.nativeAuth : '', unenforced_ack: !!o.ack };
+    sensitive: !!o.sensitive, sensitive_authorization: o.sensitive ? o.sensAuth : '', native_history_authorization: o.sensitive ? o.nativeAuth : '', unenforced_ack: !!o.ack,
+    spoken: !!S.spokenNext };
+  S.spokenNext = false;
   const btn = document.querySelector('[data-act=start]'); if (btn) btn.disabled = true;
   try {
     const r = await post('/api/sessions', body);
@@ -601,7 +605,8 @@ async function sendMessage() {
   const text = $('box').value.trim();
   if (!text && !S.msgAtts.length) return;
   try {
-    await post(`/api/sessions/${S.sid}/messages`, { text, target: S.target, kind: /[?؟]\s*$/.test(text) ? 'question' : 'message', attachments: S.msgAtts });
+    await post(`/api/sessions/${S.sid}/messages`, { text, target: S.target, kind: /[?؟]\s*$/.test(text) ? 'question' : 'message', attachments: S.msgAtts, spoken: !!S.spokenNext });
+    S.spokenNext = false;
     S.draft = ''; S.msgAtts = []; S.nearBottom = true;
     renderComposer(); scheduleRefresh();
     setTimeout(scrollBottom, 60);
@@ -634,7 +639,12 @@ async function openSettings() {
   try { st = await api('/api/settings'); } catch (_) {}
   await loadModels();
   const a = (S.health && S.health.agents) || {};
-  modal('Settings', `<h4 style="margin:0 0 6px">Agents on this computer</h4><table class="plain"><tr><th>Agent</th><th>Version</th><th>Status</th><th></th></tr>
+  let vs = null; try { vs = await api('/api/voice/status'); } catch (_) {}
+  const voicesHtml = vs ? `<h4 style="margin:0 0 6px">Voices</h4>
+    <p class="sub">${vs.worker ? 'The local speech worker is running (VoiceStudio voices, nothing leaves this computer).' : 'The speech worker is not running: start lg-tv/ai-gateway/speech/start_worker.cmd.'} Press ▶ to hear a voice; "New take" designs that voice again.</p>
+    <div class="voices">${AGENTS.map((a) => `<div class="vrow"><b>${LABEL[a]}</b>${(vs.candidates[a] || []).map((c) => `<label class="vopt"><input type="radio" name="voice_${a}" value="${c.id}"${vs.chosen[a] === c.id ? ' checked' : ''}> ${esc(c.label)}
+      <button class="btn small" data-voice-play="${a}|${c.id}" type="button" aria-label="Play ${esc(c.label)}">▶</button><button class="btn small" data-voice-redo="${a}|${c.id}" type="button">New take</button></label>`).join('')}</div>`).join('')}</div>` : '';
+  modal('Settings', `${voicesHtml}<h4 style="margin:16px 0 6px">Agents on this computer</h4><table class="plain"><tr><th>Agent</th><th>Version</th><th>Status</th><th></th></tr>
     ${AGENTS.map((x) => `<tr><td>${LABEL[x]}</td><td class="mono">${esc((a[x] && a[x].version) || '')}</td><td>${a[x] && a[x].cli_found ? 'installed' : 'not found'}</td><td><button class="btn small" data-check="${x}" type="button" title="Makes one small real call">Test</button></td></tr>`).join('')}</table>
     <p class="sub">Test makes one small real call to the agent (a few seconds; Claude reports a small cost).</p>
     <h4 style="margin:16px 0 6px">Model and reasoning effort</h4>
@@ -650,7 +660,7 @@ async function openSettings() {
 }
 async function saveSettings() {
   try {
-    await api('/api/settings', { method: 'PUT', body: JSON.stringify({ agent_models: readPickers('set'), max_rounds: Number($('setRounds').value), timeout_s: Number($('setTimeout').value), confirm_calls: Number($('setConfirm').value), approved_roots: $('setRoots').value.split('\n').map((x) => x.trim()).filter(Boolean) }) });
+    await api('/api/settings', { method: 'PUT', body: JSON.stringify({ agent_models: readPickers('set'), voices: Object.fromEntries(AGENTS.map((a) => [a, (document.querySelector(`input[name=voice_${a}]:checked`) || {}).value]).filter(([, v]) => v)), max_rounds: Number($('setRounds').value), timeout_s: Number($('setTimeout').value), confirm_calls: Number($('setConfirm').value), approved_roots: $('setRoots').value.split('\n').map((x) => x.trim()).filter(Boolean) }) });
     closeModal(); toast('Settings saved');
   } catch (e) { toast(e.message, true); }
 }
@@ -668,6 +678,17 @@ document.addEventListener('click', async (ev) => {
   if (!t || t.closest('.rich')) return;     // inside rendered agent text only ordinary link navigation happens
   const d = t.dataset;
   if (d.mention) return pickMention(d.mention);
+  if (d.voicePlay || d.voiceRedo) {
+    const [a, cid] = (d.voicePlay || d.voiceRedo).split('|');
+    t.disabled = true;
+    try {
+      if (d.voiceRedo) await post(`/api/voice/redo/${a}/${cid}`);
+      const r = await fetch(`/api/voice/preview/${a}/${cid}`, { headers: { 'X-Studio-Token': TOKEN } });
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
+      VM.stopPlayback(); const au = new Audio(URL.createObjectURL(await r.blob())); VM.preview = au; au.play();
+    } catch (e) { toast('Voice: ' + e.message, true); }
+    t.disabled = false; return;
+  }
   if (d.sid) return openSession(d.sid);
   if (d.example) { S.draft = d.example; renderComposer(); previewRoute(); $('box').focus(); return; }
   if (d.target) { keepDraft(); S.target = d.target; renderComposer(); $('box').focus(); return; }
@@ -689,6 +710,7 @@ document.addEventListener('click', async (ev) => {
     case 'start': return startSession();
     case 'send': return sendMessage();
     case 'attach': keepDraft(); return pickFiles();
+    case 'voice': return VM.on ? VM.stop() : VM.start();
     case 'opts': keepDraft(); if (S.opts) readOpts(); S.opts = !S.opts; renderComposer(); if (S.opts && !S.models) loadModels().then(() => { keepDraft(); readOpts(); renderComposer(); }); return;
     case 'stop': return control('cancel');
     case 'finish': return control('synthesize');
@@ -745,6 +767,124 @@ $('conv').addEventListener('scroll', () => {
   S.nearBottom = near; $('jump').hidden = near || !S.sid;
 });
 window.matchMedia('(max-width: 1023px)').addEventListener('change', (m) => { if (m.matches) closeRail(); });
+
+// ---------------------------------------------------------------- voice mode
+// Hands-free: listens all the time while on; a phrase ends after ~0.9 s of silence; the recording (16 kHz WAV) goes to
+// the LOCAL speech worker; the text is sent as a normal message (mentions work by voice too). Replies are spoken in
+// each agent's own voice in arrival order. Speaking while an agent talks stops it (barge-in).
+const VM = { on: false, state: 'off', fromSeq: 0, queue: [], playing: null, preview: null, level: 0, ctx: null, stream: null, node: null,
+  buf: [], pre: [], hearing: false, loud: 0, quiet: 0, floor: 0.01, speaker: '' };
+const VOICE_WORDS = () => ({ listening: 'Listening… just talk', hearing: 'Hearing you…', thinking: 'Turning your words into text…',
+  speaking: `${LABEL[VM.speaker] || ''} is speaking (talk to interrupt)` });
+function voiceBar() {
+  if (!VM.on) return '';
+  return `<div class="voicebar" id="voiceBar"><span class="vdot ${VM.state}"></span><span id="voiceState">${esc(VOICE_WORDS()[VM.state] || '')}</span><span class="vlevel"><i id="voiceLevel" style="width:${Math.min(100, Math.round(VM.level * 400))}%"></i></span></div>`;
+}
+function voiceRefresh() {
+  if ($('voiceState')) $('voiceState').textContent = VOICE_WORDS()[VM.state] || '';
+  const dot = document.querySelector('#voiceBar .vdot'); if (dot) dot.className = 'vdot ' + VM.state;
+  if ($('voiceLevel')) $('voiceLevel').style.width = Math.min(100, Math.round(VM.level * 400)) + '%';
+}
+VM.start = async function () {
+  try {
+    VM.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+  } catch (e) { toast('Microphone not available: ' + e.message, true); return; }
+  VM.ctx = new AudioContext();
+  const src = VM.ctx.createMediaStreamSource(VM.stream);
+  VM.node = VM.ctx.createScriptProcessor(2048, 1, 1);
+  VM.node.onaudioprocess = (ev) => VM.onAudio(ev.inputBuffer.getChannelData(0));
+  src.connect(VM.node); VM.node.connect(VM.ctx.destination);
+  VM.on = true; VM.state = 'listening'; VM.fromSeq = S.lastSeq; VM.queue = [];
+  renderComposer();
+};
+VM.stop = function () {
+  VM.on = false; VM.state = 'off'; VM.stopPlayback(); VM.queue = [];
+  try { VM.node && VM.node.disconnect(); } catch (_) {}
+  try { VM.ctx && VM.ctx.close(); } catch (_) {}
+  if (VM.stream) VM.stream.getTracks().forEach((t) => t.stop());
+  VM.stream = VM.ctx = VM.node = null; VM.hearing = false; VM.buf = []; VM.pre = [];
+  renderComposer();
+};
+VM.onAudio = function (data) {
+  let sum = 0; for (let i = 0; i < data.length; i++) sum += data[i] * data[i];
+  const rms = Math.sqrt(sum / data.length);
+  VM.level = rms; voiceRefresh();
+  const chunk = new Float32Array(data);
+  if (!VM.hearing) { VM.pre.push(chunk); if (VM.pre.length > 6) VM.pre.shift(); VM.floor = 0.95 * VM.floor + 0.05 * Math.min(rms, 0.05); }
+  if (VM.state === 'thinking') return;
+  const speaking = !!VM.playing;
+  const thr = Math.max(0.018, VM.floor * 3) * (speaking ? 2.5 : 1);      // louder needed to interrupt a speaking agent
+  const step = data.length / VM.ctx.sampleRate;
+  if (rms > thr) { VM.loud += step; VM.quiet = 0; } else { VM.quiet += step; if (!VM.hearing) VM.loud = 0; }
+  if (!VM.hearing && VM.loud > 0.18) {
+    VM.hearing = true; VM.buf = VM.pre.slice(); VM.pre = []; VM.state = 'hearing';
+    if (speaking) { VM.stopPlayback(); VM.queue = []; }                      // barge-in: Tarek talks, the agent stops
+  }
+  if (VM.hearing) {
+    VM.buf.push(chunk);
+    const dur = VM.buf.length * step;
+    if ((VM.quiet > 0.9 && dur > 0.6) || dur > 30) { const b = VM.buf; VM.buf = []; VM.hearing = false; VM.loud = 0; VM.finish(b); }
+  }
+};
+VM.finish = async function (chunks) {
+  VM.state = 'thinking'; voiceRefresh();
+  try {
+    const wav = encodeWav16k(chunks, VM.ctx.sampleRate);
+    const fd = new FormData(); fd.append('file', new Blob([wav], { type: 'audio/wav' }), 'speech.wav');
+    const r = await api('/api/voice/listen', { method: 'POST', body: fd });
+    const text = (r.text || '').trim();
+    if (text && r.reason !== 'silence') {
+      S.spokenNext = true;
+      if ($('box')) $('box').value = text;
+      if (S.sid) await sendMessage(); else await startSession();
+    }
+  } catch (e) { toast('Voice: ' + e.message, true); }
+  if (VM.on) { VM.state = VM.playing ? 'speaking' : 'listening'; voiceRefresh(); }
+};
+VM.enqueue = function (agent, text, taskId) {
+  VM.queue.push({ agent, text, taskId, wav: null });
+  VM.prefetch(); VM.next();
+};
+VM.prefetch = function () {
+  VM.queue.filter((q) => !q.wav).slice(0, 2).forEach((q) => {
+    q.wav = fetch('/api/voice/speak', { method: 'POST', headers: { 'X-Studio-Token': TOKEN, 'Content-Type': 'application/json' }, body: JSON.stringify({ agent: q.agent, text: q.text }) })
+      .then((r) => (r.ok ? r.blob() : null)).catch(() => null);
+  });
+};
+VM.next = async function () {
+  if (VM.playing || !VM.queue.length || !VM.on) return;
+  const q = VM.queue.shift(); VM.prefetch();
+  VM.playing = 'loading';
+  const blob = await q.wav;
+  if (!blob || !VM.on || VM.playing !== 'loading') { if (VM.playing === 'loading') VM.playing = null; VM.next(); return; }
+  const au = new Audio(URL.createObjectURL(blob));
+  VM.playing = au; VM.speaker = q.agent; VM.state = 'speaking'; voiceRefresh();
+  const done = () => { if (VM.playing === au) { VM.playing = null; VM.speaker = ''; if (VM.on && VM.state === 'speaking') { VM.state = 'listening'; voiceRefresh(); } VM.next(); } };
+  au.onended = done; au.onerror = done;
+  au.play().catch(done);
+};
+VM.stopPlayback = function () {
+  if (VM.playing && VM.playing !== 'loading') { try { VM.playing.pause(); } catch (_) {} }
+  VM.playing = null; VM.speaker = '';
+  if (VM.preview) { try { VM.preview.pause(); } catch (_) {} VM.preview = null; }
+};
+function encodeWav16k(chunks, rate) {
+  let n = 0; chunks.forEach((c) => (n += c.length));
+  const all = new Float32Array(n); let o = 0; chunks.forEach((c) => { all.set(c, o); o += c.length; });
+  const ratio = rate / 16000, len = Math.floor(n / ratio), pcm = new Int16Array(len);
+  for (let i = 0; i < len; i++) {
+    const a = Math.floor(i * ratio), b = Math.min(n, Math.floor((i + 1) * ratio)); let s = 0;
+    for (let j = a; j < b; j++) s += all[j];
+    const v = Math.max(-1, Math.min(1, s / Math.max(1, b - a))); pcm[i] = v < 0 ? v * 0x8000 : v * 0x7fff;
+  }
+  const buf = new ArrayBuffer(44 + pcm.length * 2), dv = new DataView(buf);
+  const w = (p, s) => { for (let i = 0; i < s.length; i++) dv.setUint8(p + i, s.charCodeAt(i)); };
+  w(0, 'RIFF'); dv.setUint32(4, 36 + pcm.length * 2, true); w(8, 'WAVE'); w(12, 'fmt '); dv.setUint32(16, 16, true);
+  dv.setUint16(20, 1, true); dv.setUint16(22, 1, true); dv.setUint32(24, 16000, true); dv.setUint32(28, 32000, true);
+  dv.setUint16(32, 2, true); dv.setUint16(34, 16, true); w(36, 'data'); dv.setUint32(40, pcm.length * 2, true);
+  new Int16Array(buf, 44).set(pcm);
+  return buf;
+}
 
 function renderAll() { renderRail(); renderHeader(); renderConv(); renderComposer(); renderDrawer(); }
 (async function init() {

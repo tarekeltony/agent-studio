@@ -15,9 +15,9 @@ import uuid
 from pathlib import Path
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
 
-from . import config, health, lifecycle, models, native, router
+from . import config, health, lifecycle, models, native, router, voice
 from .adapters import CallSpec, load_adapter
 from .orchestrator import Manager
 from .store import Store
@@ -88,6 +88,10 @@ def clean_settings(d, session=False):
         st["web"] = bool(d["web"])
     if "resume_sessions" in d:
         st["resume_sessions"] = bool(d["resume_sessions"])
+    if isinstance(d.get("voices"), dict):
+        for a, cid in d["voices"].items():
+            if a in config.AGENTS and any(c["id"] == cid for c in voice.CANDIDATES[a]):
+                st.setdefault("voices", copy.deepcopy(config.DEFAULT_SETTINGS["voices"]))[a] = cid
     if isinstance(d.get("agent_models"), dict):
         for a, v in d["agent_models"].items():
             if a in config.AGENTS and isinstance(v, dict):
@@ -205,6 +209,55 @@ def api_check(agent: str):
             "error": env.get("error") or (env.get("stderr_tail") or "")[-200:], "task_id": tid}
 
 
+# ---------------------------------------------------------------- voice (local speech worker only)
+@app.get("/api/voice/status")
+def voice_status():
+    st = load_settings()
+    return {"worker": voice.worker_ok(), "worker_url": voice.WORKER, "chosen": st.get("voices") or config.DEFAULT_SETTINGS["voices"],
+            "candidates": voice.CANDIDATES}
+
+
+def _voice_call(fn, *a):
+    try:
+        return fn(*a)
+    except voice.VoiceError as ex:
+        raise HTTPException(503 if "not running" in str(ex) else 400, str(ex))
+
+
+@app.get("/api/voice/preview/{agent}/{cid}")
+def voice_preview(agent: str, cid: str):
+    if agent not in config.AGENTS:
+        raise HTTPException(404)
+    return Response(_voice_call(voice.preview, agent, cid), media_type="audio/wav")
+
+
+@app.post("/api/voice/redo/{agent}/{cid}")
+def voice_redo(agent: str, cid: str):
+    if agent not in config.AGENTS:
+        raise HTTPException(404)
+    _voice_call(voice.redo, agent, cid)
+    return {"ok": True}
+
+
+@app.post("/api/voice/speak")
+async def voice_speak(request: Request):
+    d = await request.json()
+    agent = d.get("agent")
+    if agent not in config.AGENTS:
+        raise HTTPException(400, "unknown agent")
+    cid = (load_settings().get("voices") or {}).get(agent) or config.DEFAULT_SETTINGS["voices"][agent]
+    wav = await asyncio.to_thread(_voice_call, voice.speak, agent, str(d.get("text") or ""), cid)
+    return Response(wav, media_type="audio/wav")
+
+
+@app.post("/api/voice/listen")
+async def voice_listen(file: UploadFile = File(...)):
+    data = await file.read()
+    if len(data) > 20 * 1024 * 1024:
+        raise HTTPException(413, "recording too long")
+    return await asyncio.to_thread(_voice_call, voice.listen, data, re.sub(r"[^\w.]", "_", file.filename or "speech.webm"))
+
+
 @app.get("/api/models")
 def get_models():
     return models.catalog()
@@ -289,6 +342,7 @@ async def create_session(request: Request):
     if mode == "direct" and coord == "auto":
         coord = "auto"
     st = clean_settings(d.get("settings") or {}, session=True)
+    st["spoken_first"] = bool(d.get("spoken"))      # first message said by voice: replies in spoken style
     # Modes without an enforced write boundary (Codex work, any full, Claude work + shell) need an explicit,
     # per-session acknowledgement: a dropdown default must never silently select them.
     unenforced = [f"{a} {m}" for a, m in st["modes"].items() if m == "full" or (a == "codex" and m == "work")]
@@ -445,7 +499,7 @@ async def post_message(sid: str, request: Request):
         text = (text + "\n" if text else "") + "New source file(s) attached: " + ", ".join(a["name"] for a in atts)
     if not text:
         raise HTTPException(400, "empty message")
-    e = mgr.runner(sid).post_user(target, kind, text, d.get("reply_to"))
+    e = mgr.runner(sid).post_user(target, kind, text, d.get("reply_to"), spoken=bool(d.get("spoken")))
     return {"seq": e["seq"]}
 
 

@@ -38,6 +38,7 @@ DEFAULT_SETTINGS = {
     # per agent: "" = the agent's own default. A conversation's own choice wins over these app-wide defaults.
     "agent_models": {"claude": {"model": "", "effort": ""}, "codex": {"model": "", "effort": ""},
                      "agy": {"model": "", "effort": ""}},
+    "voices": {"claude": "c1", "codex": "x1", "agy": "a1"},   # chosen voice per agent (see studio/voice.py)
     "auto_join": True,
     "discussion_minutes": 3,    # a group discussion runs this long unless Tarek names a duration ("5 دقايق")
     "discussion_max_turns": 12, # and never more turns than this (one turn = one agent speaking once)          # all three agents are members of every conversation (group chat for short messages)

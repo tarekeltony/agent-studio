@@ -397,10 +397,11 @@ class SessionRunner:
                 (m["target"] != "all" and "," not in m["target"] and m.get("delivered")))]
         return mine
 
-    def post_user(self, target, kind, text, reply_to=None):
+    def post_user(self, target, kind, text, reply_to=None, spoken=False):
         e = self.ev("user.message", kind="user", sender="you", recipient=target, msg_type=kind,
-                    meta={"reply_to": reply_to, "kind": kind, "has_body": True}, body={"text": text})
-        item = {"target": target, "kind": kind, "text": text, "reply_to": reply_to, "event_seq": e["seq"]}
+                    meta={"reply_to": reply_to, "kind": kind, "has_body": True, "spoken": spoken}, body={"text": text})
+        item = {"target": target, "kind": kind, "text": text, "reply_to": reply_to, "event_seq": e["seq"], "spoken": spoken}
+        self.spoken_mode = bool(spoken)    # the latest message decides: talking by voice, or typing again
         running = [t["id"] for t in self.store.tasks(self.sid) if t["status"] == "running"]
         with self.lock:
             self.inbox.append(item)
@@ -643,7 +644,16 @@ class SessionRunner:
             rows.append(("Tarek", self.brief().get("request") or ""))
         return "\n\n".join(f"**{who}:** {txt[:per]}" for who, txt in rows[-limit:])
 
+    SPOKEN_NOTE = ("\nVOICE CONVERSATION: Tarek is talking to you by voice and your reply will be read aloud in your own "
+                   "voice. Speak naturally like a friend on a call: one to three short spoken sentences, no lists, no "
+                   "symbols, no code, no English jargon unless needed, numbers in words.")
+
     def group_turn(self, agent, task, rnd, key):
+        spoken = getattr(self, "spoken_mode", None)
+        if spoken is None:
+            spoken = bool(self.settings().get("spoken_first"))
+        if spoken:
+            task = task + self.SPOKEN_NOTE
         ctx = "### The conversation so far (latest last)\n" + self.transcript()
         return self.call(agent, "group conversation", "response", task, rnd, key, context=ctx, recipient="all",
                          follow_up=True)

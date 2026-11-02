@@ -385,3 +385,49 @@ def test_mention_in_the_first_message_decides_who_answers():
     s = wait_any(sid)
     assert s["routing"]["pattern"] == "direct" and {t["agent"] for t in s["tasks"]} == {"codex"}
     assert set(s["routing"]["members"]) == {"claude", "codex", "agy"}
+
+
+# ---------------------------------------------------------------- voice layer (02-Nov); the speech worker is faked
+def test_spoken_message_makes_replies_conversational():
+    sid = create(request="hello")
+    wait_any(sid)
+    c.post(f"/api/sessions/{sid}/messages", json={"text": "إزيكم يا شباب", "target": "all", "kind": "message", "spoken": True},
+           headers=H)
+    time.sleep(0.5)
+    s = wait_idle(sid)
+    seq = max(e["seq"] for e in events(sid) if e["type"] == "user.message")
+    ids = {t["id"] for t in s["tasks"] if t["step_key"].startswith(f"follow-{seq}")}
+    briefs = [json.dumps(b, ensure_ascii=False) for _, tid, b in calls_for(sid) if tid in ids]
+    assert len(briefs) == 3 and all("VOICE CONVERSATION" in b for b in briefs)
+
+
+def test_first_message_by_voice_is_spoken_style():
+    r = c.post("/api/sessions", json={"request": "صباح الخير", "spoken": True}, headers=H)
+    sid = r.json()["id"]
+    wait_any(sid)
+    assert all("VOICE CONVERSATION" in json.dumps(b, ensure_ascii=False) for _, _, b in calls_for(sid))
+
+
+def test_voice_endpoints_and_choices(monkeypatch):
+    from studio import voice
+    monkeypatch.setattr(voice, "speak", lambda a, t, cid: b"RIFF-fake-" + a.encode() + cid.encode())
+    monkeypatch.setattr(voice, "listen", lambda data, name="x": {"text": "أهلا", "reason": "ok"})
+    st = c.get("/api/voice/status", headers=H).json()
+    assert set(st["candidates"]) == {"claude", "codex", "agy"}
+    try:
+        c.put("/api/settings", json={"voices": {"codex": "x2", "agy": "nope"}}, headers=H)
+        st = c.get("/api/voice/status", headers=H).json()
+        assert st["chosen"]["codex"] == "x2" and st["chosen"]["agy"] == "a1"        # unknown voice ignored
+        r = c.post("/api/voice/speak", json={"agent": "codex", "text": "hi"}, headers=H)
+        assert r.status_code == 200 and r.headers["content-type"] == "audio/wav" and r.content.endswith(b"codexx2")
+        r = c.post("/api/voice/listen", files={"file": ("s.wav", b"RIFFxxxx", "audio/wav")}, headers=H)
+        assert r.json()["text"] == "أهلا"
+        assert c.post("/api/voice/speak", json={"agent": "evil", "text": "hi"}, headers=H).status_code == 400
+    finally:
+        c.put("/api/settings", json={"voices": {"claude": "c1", "codex": "x1", "agy": "a1"}}, headers=H)
+
+
+def test_spoken_text_has_no_markdown():
+    from studio import voice
+    t = voice.spoken("## عنوان\n- **أول** نقطة\n- تانية [رابط](http://x.y)\n```py\nprint(1)\n```\nخلاص.")
+    assert "#" not in t and "*" not in t and "print" not in t and "http" not in t and "رابط" in t

@@ -69,6 +69,17 @@ button { cursor: pointer; }
 .btn { border: 1px solid var(--line); background: var(--paper); border-radius: 8px; padding: 7px 12px; font-size: 14px; }
 .btn:hover { border-color: var(--ink-3); }
 a.btn { color: var(--ink); text-decoration: none; display: inline-block; }
+.btn.talk.on { background: var(--bad-l); border-color: #e0b3aa; color: var(--bad); }
+.voicebar { display: flex; align-items: center; gap: 10px; margin-top: 8px; padding: 8px 12px; border: 1px solid var(--line);
+  border-radius: 10px; background: var(--teal-l); font-size: 14px; }
+.vdot { width: 10px; height: 10px; border-radius: 50%; background: var(--ink-3); flex: none; }
+.vdot.listening { background: var(--teal); } .vdot.hearing { background: #c0392b; animation: vpulse 1s infinite; }
+.vdot.thinking { background: #b07d2a; } .vdot.speaking { background: #2e7d32; animation: vpulse 1.4s infinite; }
+@keyframes vpulse { 50% { opacity: .35; } }
+.vlevel { flex: 1; height: 6px; background: rgba(0,0,0,.08); border-radius: 3px; overflow: hidden; max-width: 220px; }
+.vlevel i { display: block; height: 100%; background: var(--teal); transition: width .08s linear; }
+.voices { display: grid; gap: 8px; } .vrow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.vrow b { min-width: 60px; } .vopt { display: inline-flex; align-items: center; gap: 6px; }
 .mention { color: var(--teal); background: var(--teal-l); border-radius: 4px; padding: 0 3px; font-weight: 600; unicode-bidi: isolate; }
 .mtag { font-size: 11px; color: var(--ink-3); border: 1px solid var(--line); border-radius: 10px; padding: 0 7px; }
 .box { position: relative; }
