@@ -11,6 +11,10 @@ DATA = Path(tempfile.mkdtemp(prefix="studio-test-"))
 os.environ["STUDIO_DATA"] = str(DATA)
 os.environ["STUDIO_TEST_FIXTURES"] = "1"
 os.environ["STUDIO_TOKEN_OVERRIDE"] = "test-token"
+# These tests check the guarded path (read-only defaults, acknowledgement, boundary rule). Tarek's 02-Nov default
+# (full access + web, no acknowledgement) is tested separately in test_v2 with this setting turned on.
+(DATA / "settings.json").write_text(json.dumps({"full_access_standing": False, "web": False,
+                                                "modes": {"claude": "read", "codex": "read", "agy": "read"}}), encoding="utf-8")
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import pytest  # noqa: E402
@@ -299,7 +303,8 @@ def test_session_permissions_never_leak_into_defaults():
     b = create(mode="direct", coordinator="codex")
     s = c.get(f"/api/sessions/{b}", headers=H).json()
     assert s["settings"]["modes"]["codex"] == "read" and s["settings"]["allow_mcp"]["agy"] == []
-    assert config.DEFAULT_SETTINGS["modes"]["codex"] == "read" and config.DEFAULT_SETTINGS["allow_mcp"]["agy"] == []
+    # the built-in default (full since Tarek's 02-Nov choice) is untouched by a session's own "work"
+    assert config.DEFAULT_SETTINGS["modes"]["codex"] == "full" and config.DEFAULT_SETTINGS["allow_mcp"]["agy"] == []
     wait(b)
 
 

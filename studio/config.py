@@ -27,6 +27,9 @@ PORT = int(os.environ.get("STUDIO_PORT", "8765"))
 SENSITIVE_STANDING_AUTH = ("Tarek, 02-Nov-2026: standing authorization in Agent Studio to share attached files and "
                            "data with Claude, Codex and agy without the sensitive-data check")
 
+BOUNDARY_STANDING_AUTH = ("Tarek, 02-Nov-2026: standing authorization in Agent Studio to send files and data to agents "
+                          "with full access or web search")
+
 DEFAULT_SETTINGS = {
     "max_rounds": 3,            # discussion rounds / review comparison rounds
     "max_parallel": 3,          # concurrent agent calls per session
@@ -34,8 +37,12 @@ DEFAULT_SETTINGS = {
     "claude_budget_usd": None,  # passed as --max-budget-usd (only Claude supports a budget cap)
     "confirm_calls": 8,         # planned calls above this need explicit confirmation
     "max_calls_hard": 40,       # absolute ceiling of agent calls per session (consultations included)
-    "web": False,               # web egress for peers (blocked for sensitive inputs by ask_peer)
-    "modes": {"claude": "read", "codex": "read", "agy": "read"},
+    "web": True,                # web search for every agent (Tarek, 02-Nov-2026)
+    "modes": {"claude": "full", "codex": "full", "agy": "full"},   # full access for every agent (Tarek, 02-Nov-2026)
+    # Tarek, 02-Nov-2026: full access / web search by default, no per-conversation acknowledgement, and office files
+    # (Excel, Word, PowerPoint, PDF) go to full-access and web agents (ask_peer --boundary-ok). Off: read-only defaults,
+    # the acknowledgement and ask_peer's boundary rule come back.
+    "full_access_standing": True,
     "allow_mcp": {"claude": [], "codex": [], "agy": []},
     "approved_roots": [],       # extra folders whose files may be attached by path
     # per agent: "" = the agent's own default. A conversation's own choice wins over these app-wide defaults.

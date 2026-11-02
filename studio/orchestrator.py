@@ -260,6 +260,8 @@ class SessionRunner:
                         perm_mode=perm, timeout_s=int(st["timeout_s"]), web=bool(st.get("web")),
                         allow_mcp=list(st["allow_mcp"].get(agent) or []),
                         sensitive_ok=self.sensitive_ok(),
+                        boundary_ok=(config.BOUNDARY_STANDING_AUTH
+                                     if config.app_settings().get("full_access_standing", True) else ""),
                         external_ok=(s["settings"].get("external_authorization") or ""),
                         resume_session=ns["resume"], budget_usd=st.get("claude_budget_usd") if agent == "claude" else None,
                         new_session_id=ns["new_id"], workspace=str(ns["folder"]), title=ns["title"],

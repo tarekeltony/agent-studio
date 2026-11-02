@@ -91,7 +91,9 @@ async function loadSessions() {
   try { S.sessions = await api('/api/sessions' + (S.q ? `?q=${encodeURIComponent(S.q)}` : '')); } catch (e) { return; }
   renderRail();
 }
-async function loadHealth() { try { S.health = await api('/api/health'); } catch (_) {} renderConn(); }
+async function loadHealth() { try { S.health = await api('/api/health'); } catch (_) {} try { S.appSt = await api('/api/settings'); } catch (_) {} renderConn(); }
+// Tarek 02-Nov: full access + web search by default, no acknowledgement (Settings switch; on unless turned off)
+function fullStanding() { return !S.appSt || S.appSt.full_access_standing !== false; }
 async function openSession(sid, push = true) {
   if (S.es) { S.es.close(); S.es = null; }
   Object.assign(S, { sid, sess: null, events: [], lastSeq: 0, native: null, target: 'all', msgAtts: [], focusAgent: null, draft: '', hold: false, lastNote: '', soDraft: null });
@@ -341,7 +343,7 @@ function sessionSetupHtml(s) {
     ['Sensitive', s.sensitive ? 'Yes, kept in memory only' : 'No']];
   const fixed = rows.filter(([k]) => ['How they work', 'Final answer by', 'Rounds limit', 'Agents', 'Sensitive'].includes(k));
   const d = sessDraft(s);
-  const unenforced = Object.entries(d.modes).filter(([a, m]) => m === 'full' || (a === 'codex' && m === 'work'));
+  const unenforced = fullStanding() ? [] : Object.entries(d.modes).filter(([a, m]) => m === 'full' || (a === 'codex' && m === 'work'));
   const sel = (id, val, opts) => `<select id="${id}">${opts.map(([v, l]) => `<option value="${v}"${v === val ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
   return `<dl class="kv">${fixed.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>
     <h3 class="opts-sub">Change during the conversation</h3>
@@ -615,7 +617,7 @@ function pickMention(a) {
   if ($('msgHint')) $('msgHint').textContent = composerHint();
   if (!S.sid) previewRoute();
 }
-function defaultOpts() { return { mode: 'auto', coordinator: 'auto', rounds: '', modes: { claude: 'read', codex: 'read', agy: 'read' }, web: false, sensitive: false, sensAuth: '', nativeAuth: '', ack: false, acceptance: '',
+function defaultOpts() { return { mode: 'auto', coordinator: 'auto', rounds: '', modes: Object.assign({ claude: 'full', codex: 'full', agy: 'full' }, (S.appSt && S.appSt.modes) || {}), web: S.appSt ? !!S.appSt.web : true, sensitive: false, sensAuth: '', nativeAuth: '', ack: false, acceptance: '',
   models: { claude: { model: '', effort: '' }, codex: { model: '', effort: '' }, agy: { model: '', effort: '' } } }; }
 // Model and effort pickers. defaultLabel: what "" means here (Settings default in Options, the agent's own default in Settings).
 function modelPickers(prefix, values, defaultLabel) {
@@ -639,7 +641,7 @@ function readPickers(prefix) {
 async function loadModels() { try { S.models = await api('/api/models'); } catch (_) {} return S.models; }
 function optionsHtml() {
   const o = S.newOpts || (S.newOpts = defaultOpts());
-  const unenforced = Object.entries(o.modes).filter(([a, m]) => m === 'full' || (a === 'codex' && m === 'work'));
+  const unenforced = fullStanding() ? [] : Object.entries(o.modes).filter(([a, m]) => m === 'full' || (a === 'codex' && m === 'work'));
   const sel = (id, val, opts) => `<select id="${id}">${opts.map(([v, l]) => `<option value="${v}"${v === val ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
   return `<div class="options" id="optsPanel">
     <label>How they work together${sel('optMode', o.mode, [['auto', 'Auto (recommended)'], ['group', 'Group chat: each agent answers'], ['direct', 'One agent answers'], ['discussion', 'Discussion'], ['review', 'Independent review'], ['team', 'Split into workstreams']])}</label>
@@ -863,6 +865,9 @@ async function openSettings() {
     <h4 style="margin:16px 0 6px">Model and reasoning effort</h4>
     <div class="options" style="background:none;border:0;padding:0">${modelPickers('set', st.agent_models || {}, (a, k, c) => `Default: ${c['default_' + k] || "the agent's own default"}`)}</div>
     <p class="sub">Applies to the next call in every conversation, unless a conversation chose its own under Options. Lower effort answers faster; higher effort thinks longer.</p>
+    <h4 style="margin:16px 0 6px">Access</h4>
+    <label class="row" style="margin:0 0 4px"><input id="setFullStanding" type="checkbox"${st.full_access_standing !== false ? ' checked' : ''}> Full access and web search for every agent, with Excel, Word, PowerPoint and PDF files, without asking each time</label>
+    <p class="sub" style="margin-top:0">Your choice, 02-Nov. Untick to go back to read only by default, a confirmation for full access, and no office files for agents with full access or web search. A conversation can still pick other access under Options.</p>
     <h4 style="margin:16px 0 6px">Sensitive data</h4>
     <label class="row" style="margin:0 0 4px"><input id="setSensCheck" type="checkbox"${st.sensitive_check ? ' checked' : ''}> Check attached files and messages for sensitive data before they go to an agent</label>
     <p class="sub" style="margin-top:0">Off (your choice, 02-Nov): files and data go to the agents without this check, under your standing authorization. On: a conversation needs its own written authorization. Either way, conversations whose input looks sensitive are spoken by VoiceStudio, never Gemini.</p>
@@ -876,7 +881,11 @@ async function openSettings() {
 }
 async function saveSettings() {
   try {
-    await api('/api/settings', { method: 'PUT', body: JSON.stringify({ sensitive_check: $('setSensCheck') ? $('setSensCheck').checked : undefined, voice_fast_replies: $('setFastVoice') ? $('setFastVoice').checked : undefined, voice_engine: $('setEngine') ? $('setEngine').value : undefined, voice_gemini_names: $('setGv_claude') ? Object.fromEntries(AGENTS.map((a) => [a, $('setGv_' + a).value])) : undefined, voice_egyptian_tashkeel: $('setTashkeel') ? $('setTashkeel').checked : undefined, agent_models: readPickers('set'), voices: Object.fromEntries(AGENTS.map((a) => [a, (document.querySelector(`input[name=voice_${a}]:checked`) || {}).value]).filter(([, v]) => v)), max_rounds: Number($('setRounds').value), timeout_s: Number($('setTimeout').value), confirm_calls: Number($('setConfirm').value), approved_roots: $('setRoots').value.split('\n').map((x) => x.trim()).filter(Boolean) }) });
+    await api('/api/settings', { method: 'PUT', body: JSON.stringify({ ...(($('setFullStanding') && $('setFullStanding').checked !== (S.appSt ? S.appSt.full_access_standing !== false : true))
+        ? ($('setFullStanding').checked ? { modes: { claude: 'full', codex: 'full', agy: 'full' }, web: true } : { modes: { claude: 'read', codex: 'read', agy: 'read' }, web: false })
+        : {}),
+      full_access_standing: $('setFullStanding') ? $('setFullStanding').checked : undefined, sensitive_check: $('setSensCheck') ? $('setSensCheck').checked : undefined, voice_fast_replies: $('setFastVoice') ? $('setFastVoice').checked : undefined, voice_engine: $('setEngine') ? $('setEngine').value : undefined, voice_gemini_names: $('setGv_claude') ? Object.fromEntries(AGENTS.map((a) => [a, $('setGv_' + a).value])) : undefined, voice_egyptian_tashkeel: $('setTashkeel') ? $('setTashkeel').checked : undefined, agent_models: readPickers('set'), voices: Object.fromEntries(AGENTS.map((a) => [a, (document.querySelector(`input[name=voice_${a}]:checked`) || {}).value]).filter(([, v]) => v)), max_rounds: Number($('setRounds').value), timeout_s: Number($('setTimeout').value), confirm_calls: Number($('setConfirm').value), approved_roots: $('setRoots').value.split('\n').map((x) => x.trim()).filter(Boolean) }) });
+    try { S.appSt = await api('/api/settings'); S.newOpts = null; } catch (_) {}
     closeModal(); toast('Settings saved');
   } catch (e) { toast(e.message, true); }
 }

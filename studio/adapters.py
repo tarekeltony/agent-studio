@@ -35,6 +35,7 @@ class CallSpec:
     allow_shell: bool = False
     sensitive_ok: str = ""
     external_ok: str = ""
+    boundary_ok: str = ""           # Tarek's standing authorization: sensitive input may go to full access / web (02-Nov)
     resume_session: str = ""
     budget_usd: float = None
     new_session_id: str = ""        # claude: start the native session with this UUID
@@ -181,6 +182,8 @@ class LiveAdapter:
             cmd += ["--sensitive-ok", spec.sensitive_ok]
         if spec.external_ok:
             cmd += ["--external-ok", spec.external_ok]
+        if spec.boundary_ok:
+            cmd += ["--boundary-ok", spec.boundary_ok]
         if spec.resume_session:
             cmd += ["--resume-session", spec.resume_session]
         if spec.budget_usd:

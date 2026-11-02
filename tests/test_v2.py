@@ -915,3 +915,27 @@ def test_office_file_with_full_access_is_explained_before_anything_runs():
     assert len(server.adapter.calls) == n                             # nothing was dispatched
     sid = create(mode="direct", coordinator="claude", request="read it", attachments=[up])   # read only: fine
     assert wait(sid)["tasks"][0]["status"] == "completed"
+
+
+
+def test_full_access_by_default_takes_office_files_without_asking(monkeypatch):
+    """Tarek 02-Nov: every agent full access + web search by default, office files allowed, no acknowledgement."""
+    import copy
+    monkeypatch.setattr(server, "load_settings", lambda: copy.deepcopy(_config.DEFAULT_SETTINGS))
+    monkeypatch.setattr(_config, "app_settings", lambda: {})
+    up = c.post("/api/uploads", files={"file": ("request.xlsx", b"PK fixture")}, headers=H).json()
+    r = c.post("/api/sessions", json={"request": "read it", "mode": "direct", "coordinator": "codex", "attachments": [up],
+                                      "settings": {"confirm_calls": 99}}, headers=H)
+    assert r.status_code == 200, r.text                       # no acknowledgement asked, file accepted
+    sid = r.json()["id"]
+    wait(sid)
+    sp = specs_for(sid)[0]
+    assert sp["perm"] == "full" and sp["web"] is True
+    assert sp["boundary_ok"] == _config.BOUNDARY_STANDING_AUTH and sp["sensitive_ok"] == _config.SENSITIVE_STANDING_AUTH
+
+
+def test_turning_full_access_off_brings_back_the_boundary(monkeypatch):
+    monkeypatch.setattr(_config, "app_settings", lambda: {"full_access_standing": False})
+    sid = create(mode="direct", coordinator="claude", request="Write one line.")
+    wait(sid)
+    assert specs_for(sid)[0]["boundary_ok"] == ""

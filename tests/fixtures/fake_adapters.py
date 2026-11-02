@@ -151,5 +151,5 @@ class FakeAdapter:
         self.specs.append({"agent": spec.agent, "task_id": spec.task_id, "resume": spec.resume_session,
                            "new_id": spec.new_session_id, "title": spec.title, "workspace": spec.workspace,
                            "no_native": spec.no_native_history, "model": spec.model, "effort": spec.effort,
-                           "perm": spec.perm_mode, "web": spec.web, "sensitive_ok": spec.sensitive_ok})
+                           "perm": spec.perm_mode, "web": spec.web, "sensitive_ok": spec.sensitive_ok, "boundary_ok": spec.boundary_ok})
         return FakeHandle(spec, on_event)

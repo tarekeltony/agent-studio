@@ -90,6 +90,8 @@ def clean_settings(d, session=False):
         st["resume_sessions"] = bool(d["resume_sessions"])
     if "voice_egyptian_tashkeel" in d:
         st["voice_egyptian_tashkeel"] = bool(d["voice_egyptian_tashkeel"])
+    if "full_access_standing" in d:
+        st["full_access_standing"] = bool(d["full_access_standing"])
     if "sensitive_check" in d:
         st["sensitive_check"] = bool(d["sensitive_check"])
     if "voice_fast_replies" in d:
@@ -403,7 +405,8 @@ async def create_session(request: Request):
     unenforced = [f"{a} {m}" for a, m in st["modes"].items() if m == "full" or (a == "codex" and m == "work")]
     office = [Path(str(a.get("path") or a.get("name") or "")).name for a in (d.get("attachments") or [])
               if str(a.get("path") or a.get("name") or "").lower().endswith(OFFICE_EXT)]
-    if office and (unenforced or st.get("web")):
+    standing = bool(load_settings().get("full_access_standing", True))   # Tarek 02-Nov: no acknowledgement, files allowed
+    if office and (unenforced or st.get("web")) and not standing:
         # ask_peer never sends an Excel/Word/PowerPoint/PDF file (contents cannot be checked) to an agent without an
         # enforced boundary or with web search: say so before anything runs instead of stopping at the first call.
         who = ", ".join(config.AGENT_LABEL[x.split()[0]] for x in unenforced) or "the agents"
@@ -412,7 +415,7 @@ async def create_session(request: Request):
                                      "folder") if unenforced else "web search on") + ": Excel, Word, PowerPoint and PDF "
                                  "files only go to agents set to read only or (Claude and agy) their own folder. Change that "
                                  "in Options, or remove the file.")
-    if unenforced and not d.get("unenforced_ack"):
+    if unenforced and not d.get("unenforced_ack") and not standing:
         raise HTTPException(400, f"{', '.join(unenforced)} has no enforced write boundary. Tick the acknowledgement for "
                                  "this session, or use read mode (enforced for all three agents).")
     st["unenforced_ack"] = bool(unenforced)
@@ -598,7 +601,7 @@ async def update_session_settings(sid: str, request: Request):
                 modes[a] = m
                 changed.append(f"{config.AGENT_LABEL[a]} may now: {word[m]}")
         unenforced = [f"{a} {m}" for a, m in modes.items() if m == "full" or (a == "codex" and m == "work")]
-        if unenforced and not d.get("unenforced_ack"):
+        if unenforced and not d.get("unenforced_ack") and not load_settings().get("full_access_standing", True):
             raise HTTPException(400, f"{', '.join(unenforced)} has no enforced write boundary. Tick the acknowledgement, "
                                      "or keep read mode.")
         st["modes"] = modes
