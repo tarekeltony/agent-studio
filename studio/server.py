@@ -90,6 +90,8 @@ def clean_settings(d, session=False):
         st["resume_sessions"] = bool(d["resume_sessions"])
     if "voice_egyptian_tashkeel" in d:
         st["voice_egyptian_tashkeel"] = bool(d["voice_egyptian_tashkeel"])
+    if "voice_fast_replies" in d:
+        st["voice_fast_replies"] = bool(d["voice_fast_replies"])
     if d.get("voice_engine") in ("gemini", "local"):
         st["voice_engine"] = d["voice_engine"]
     if isinstance(d.get("voice_gemini_names"), dict):
@@ -412,6 +414,11 @@ async def create_session(request: Request):
 
 @app.get("/api/sessions/{sid}")
 def get_session(sid: str):
+    # live state FIRST: a run writes its outcome before it stops being busy, so "not busy" read here guarantees the
+    # outcome read next is the final one (reading the outcome first could pair an old outcome with "not busy")
+    r = mgr.runners.get(sid)
+    live = {"busy": bool(r and r.active), "paused": bool(r and r.paused),
+            "queued_messages": [{"target": m["target"], "kind": m["kind"], "seq": m["event_seq"]} for m in (r.inbox if r else [])]}
     s = store.session(sid)
     if not s:
         raise HTTPException(404)
@@ -429,9 +436,7 @@ def get_session(sid: str):
     s["brief_versions"] = store.brief_versions(sid)
     s["original_brief"] = store.brief(sid, 1)
     s["last_seq"] = store.last_seq(sid)
-    r = mgr.runners.get(sid)
-    s["live"] = {"busy": bool(r and r.active), "paused": bool(r and r.paused),
-                 "queued_messages": [{"target": m["target"], "kind": m["kind"], "seq": m["event_seq"]} for m in (r.inbox if r else [])]}
+    s["live"] = live
     return s
 
 

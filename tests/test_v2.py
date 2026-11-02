@@ -759,7 +759,9 @@ def _collab(text, setup=None):
         setup(sid)
     c.post(f"/api/sessions/{sid}/messages", json={"text": text, "target": "all", "kind": "message"}, headers=H)
     time.sleep(0.5)
-    s = wait_idle(sid, timeout=40)
+    wait_idle(sid, timeout=40)
+    # read again once idle: a poll can catch the old outcome just before the run's final write, then "not busy"
+    s = c.get(f"/api/sessions/{sid}", headers=H).json()
     seq = max(e["seq"] for e in events(sid) if e["type"] == "user.message")
     tasks = [t for t in s["tasks"] if t["step_key"].startswith(f"follow-{seq}-")]
     return sid, s, seq, tasks
@@ -844,3 +846,28 @@ def test_letter_match_tolerates_stt_spelling_but_not_rewrites():
     said = "طب بص، أنا شايف إننا نبدأ بالشغل اللي فاضل من امبارح، وبعدين نشوف هنعمل إيه في العرض عشان لسه مخلصناش."
     assert _voice.letter_match("تمام، أنا راجعت الأرقام وفيه حالتين", "تمام، أنا رجعت الأرقام وفي حالتين") >= _voice.GEMINI_MATCH_MIN
     assert _voice.letter_match(said, "حسنا، رأينا أن نبدأ بالشغل الفضل من المبارح. ثم نرى ما في العرض؟ لكي لا تخلصنا.") < _voice.GEMINI_MATCH_MIN
+
+
+# ---------------------------------------------------------------- faster replies when talking (02-Nov)
+def _turn_models(sid, text, spoken):
+    n = len(specs_for(sid))
+    c.post(f"/api/sessions/{sid}/messages", json={"text": text, "target": "all", "kind": "message", "spoken": spoken}, headers=H)
+    t0 = time.time()
+    while len(specs_for(sid)) == n and time.time() - t0 < 10:
+        time.sleep(0.1)
+    wait_idle(sid)
+    return {x["agent"]: (x["model"], x["effort"]) for x in specs_for(sid)[n:] if x["agent"] in ("claude", "codex")}
+
+
+def test_spoken_turns_use_fast_models_typed_turns_do_not():
+    sid = create(request="hello")
+    wait_any(sid)
+    assert _turn_models(sid, "إزيكم", True) == {"claude": ("sonnet", "low"), "codex": ("gpt-6-luna", "low")}
+    assert _turn_models(sid, "how are you", False) == {"claude": ("", ""), "codex": ("", "")}
+    c.put("/api/settings", json={"voice_fast_replies": False}, headers=H)
+    try:
+        assert _turn_models(sid, "إزيكم تاني", True) == {"claude": ("", ""), "codex": ("", "")}
+    finally:
+        c.put("/api/settings", json={"voice_fast_replies": True}, headers=H)
+    c.patch(f"/api/sessions/{sid}/settings", json={"agent_models": {"claude": {"model": "opus", "effort": "high"}}}, headers=H)
+    assert _turn_models(sid, "إزيكم يا جماعة", True)["claude"] == ("opus", "high")      # the conversation's own choice wins

@@ -47,6 +47,11 @@ DEFAULT_SETTINGS = {
     "voice_engine": "gemini",
     "voice_gemini_model": "gemini-3.8-flash-lite-tts",   # 2.9 s, best word match in the 02-Nov probe
     "voice_gemini_names": {"claude": "Charon", "codex": "Puck", "agy": "Kore"},
+    # spoken turns use lighter models unless the conversation chose its own (measured 02-Nov, short spoken reply:
+    # Claude opus default 7.5-9.5 s vs sonnet/low 6.1-7.0 s; Codex default 10.8 s vs gpt-6-luna/low 8.2 s)
+    "voice_fast_replies": True,
+    "voice_fast_models": {"claude": {"model": "sonnet", "effort": "low"}, "codex": {"model": "gpt-6-luna", "effort": "low"},
+                          "agy": {"model": "", "effort": ""}},
     "voice_tashkeel_model": "gemini-3.1-flash-lite",   # 1.8 s, words kept (probe 02-Nov); 3.8-flash took 15 s
     "auto_join": True,
     "discussion_minutes": 3,    # a group discussion runs this long unless Tarek names a duration ("5 دقايق")

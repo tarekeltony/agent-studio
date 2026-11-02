@@ -142,11 +142,17 @@ class SessionRunner:
     def settings(self):
         return copy.deepcopy({**config.DEFAULT_SETTINGS, **(self.s["settings"] or {})})
 
-    def agent_model(self, agent):
-        """Model and effort for this agent's next call: the conversation's own choice, else the app-wide Settings
-        (read live, so a change applies to the next call everywhere), else the agent's own default ("")."""
+    def agent_model(self, agent, voice=False):
+        """Model and effort for this agent's next call: the conversation's own choice, else (for a SPOKEN turn, when
+        "faster replies when talking" is on) the voice profile, else the app-wide Settings (all read live, so a change
+        applies to the next call everywhere), else the agent's own default ("")."""
         own = ((self.s.get("settings") or {}).get("agent_models") or {}).get(agent) or {}
-        app = ((config.app_settings().get("agent_models") or {}).get(agent)) or {}
+        appst = config.app_settings()
+        if voice and not (own.get("model") or own.get("effort")) and appst.get("voice_fast_replies", True):
+            vf = ((appst.get("voice_fast_models") or config.DEFAULT_SETTINGS["voice_fast_models"]).get(agent)) or {}
+            if vf.get("model") or vf.get("effort"):
+                return {"model": vf.get("model") or "", "effort": vf.get("effort") or ""}
+        app = ((appst.get("agent_models") or {}).get(agent)) or {}
         return {"model": own.get("model") or app.get("model") or "", "effort": own.get("effort") or app.get("effort") or ""}
 
     def wait_boundary(self):
@@ -165,7 +171,7 @@ class SessionRunner:
 
     # ------------------------------------------------------------------ the one way an agent is invoked
     def call(self, agent, role, msg_type, task, round, step_key, context=None, expected=None, recipient=None,
-             extra_contract="", allow_consult=False, follow_up=False, thread="main", perm_override=None):
+             extra_contract="", allow_consult=False, follow_up=False, thread="main", perm_override=None, voice=False):
         reuse = self.store.find_step(self.sid, step_key)
         if reuse and not follow_up:
             io = self.store.task_io(self.sid, reuse["id"])
@@ -221,7 +227,7 @@ class SessionRunner:
         perm = perm_override or st["modes"].get(agent, "read")   # override: only ever narrower ("read")
         self.store.create_task(self.sid, task_id, agent, role, round, step_key, perm, b.get("version", 1))
         self.store.put_task_io(self.sid, task_id, brief=brief_json)
-        am = self.agent_model(agent)
+        am = self.agent_model(agent, voice=voice)
         self.ev("assignment.dispatched", kind="system", sender=recipient or "router", recipient=agent, round=round,
                 task_id=task_id, msg_type="assignment", meta={"role": role, "step": step_key, "perm_mode": perm,
                 "model": am["model"], "effort": am["effort"],
@@ -704,7 +710,7 @@ class SessionRunner:
             task = task + self.SPOKEN_NOTE
         ctx = "### The conversation so far (latest last)\n" + self.transcript()
         return self.call(agent, "group conversation", "response", task, rnd, key, context=ctx, recipient="all",
-                         follow_up=True, perm_override=perm)
+                         follow_up=True, perm_override=perm, voice=bool(spoken))
 
     @staticmethod
     def minutes_in(text):
