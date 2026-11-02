@@ -939,3 +939,15 @@ def test_turning_full_access_off_brings_back_the_boundary(monkeypatch):
     sid = create(mode="direct", coordinator="claude", request="Write one line.")
     wait(sid)
     assert specs_for(sid)[0]["boundary_ok"] == ""
+
+
+def test_agy_joins_sensitive_conversations_with_full_access_on(monkeypatch):
+    """Tarek 02-Nov: agy takes part in every conversation like the others; only agy keeps its own copy."""
+    monkeypatch.setattr(_config, "app_settings", lambda: {})          # full-access switch on (its default)
+    sid = create(request="hello team", sensitive=True)
+    s = wait_any(sid)
+    assert "agy" in s["routing"]["members"]
+    wait_idle(sid)
+    sp = {x["agent"]: x for x in specs_for(sid)}
+    assert set(sp) == {"claude", "codex", "agy"}
+    assert sp["agy"]["no_native"] is False and sp["claude"]["no_native"] is True and sp["codex"]["no_native"] is True

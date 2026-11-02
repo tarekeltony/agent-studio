@@ -655,7 +655,7 @@ function optionsHtml() {
     <label class="row"><input id="optWeb" type="checkbox"${o.web ? ' checked' : ''}> Allow web search</label>
     <label class="row full"><input id="optSens" type="checkbox"${o.sensitive ? ' checked' : ''}> This conversation contains sensitive information</label>
     ${o.sensitive ? `<label class="full">Authorization to send it to the agents (who, what, why)<input id="optSensAuth" type="text" value="${esc(o.sensAuth)}" placeholder="Required if the request contains salaries, rosters, credentials or similar"></label>
-      <label class="full">Keep it in each agent's own history? Leave empty for no (agy cannot take part then). To allow it, write your authorization:<input id="optNativeAuth" type="text" value="${esc(o.nativeAuth)}" placeholder="e.g. I authorise durable storage in Claude Code and Codex history"></label>
+      <label class="full">Keep it in each agent's own history? Leave empty for no (${fullStanding() ? 'agy still takes part and keeps its own copy, by your standing choice' : 'agy cannot take part then'}). To allow it, write your authorization:<input id="optNativeAuth" type="text" value="${esc(o.nativeAuth)}" placeholder="e.g. I authorise durable storage in Claude Code and Codex history"></label>
       <div class="full sub">Agent Studio keeps sensitive conversations in memory only; they are gone when the app closes.</div>` : ''}
   </div>`;
 }

@@ -443,8 +443,7 @@ def get_session(sid: str):
     if not s:
         raise HTTPException(404)
     if s.get("routing"):
-        s["routing"]["members"] = router.members(s["routing"], bool(s.get("sensitive")),
-                                                 (s["settings"] or {}).get("native_history_authorization") or "")
+        s["routing"]["members"] = router.members(s["routing"], bool(s.get("sensitive")), config.native_auth(s["settings"]))
     s["settings"] = {k: v for k, v in s["settings"].items() if k not in ("sensitive_authorization", "external_authorization",
                                                                            "native_history_authorization")} | {
         "sensitive_authorized": bool(s["settings"].get("sensitive_authorization")),
@@ -480,10 +479,13 @@ def get_native(sid: str):
             "continuation": n["continuation"]})
     sensitive = bool(s["sensitive"])
     native_on = not sensitive or bool((s["settings"] or {}).get("native_history_authorization"))
+    agy_on = bool(config.native_auth(s["settings"] or {}))
     return {"agents": agents, "studio_history": "saved in Agent Studio" if s["retention"] == "persist" else
             "ephemeral: kept in memory only, lost when the app closes",
             "native_history": "on: each agent keeps its own copy" if native_on else
-            "off for this sensitive session: agents keep no copy (agy cannot run without one, so it is not used)",
+            ("off for this sensitive session for Claude and Codex; agy keeps its own copy (your standing authorization, "
+             "it cannot run without one)" if agy_on else
+             "off for this sensitive session: agents keep no copy (agy cannot run without one, so it is not used)"),
             "export": f"/api/sessions/{sid}/export?format=md",
             "retention_note": "Each agent applies its own retention to its copy (Claude Code: 30 days by default). Studio's "
                               "transcript export is the durable copy."}

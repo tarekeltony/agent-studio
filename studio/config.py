@@ -77,6 +77,22 @@ for sub in ("logs", "deliverables", "tmp", "uploads"):
     (DATA / sub).mkdir(parents=True, exist_ok=True)
 
 
+AGY_HISTORY_STANDING_AUTH = ("Tarek, 02-Nov-2026: agy takes part in every conversation, sensitive ones included, "
+                             "with the same access as Claude and Codex; it keeps its own history (it cannot run without one)")
+
+
+def native_auth(settings, agent="agy"):
+    """History authorization for this agent in a sensitive conversation: the conversation's own, else (agy only, while
+    the full-access switch is on) Tarek's standing one, so agy is never left out (02-Nov). Claude and Codex can run
+    without keeping history, so a sensitive conversation still keeps none for them unless it says otherwise."""
+    own = (settings or {}).get("native_history_authorization") or ""
+    if own:
+        return own
+    if agent == "agy" and app_settings().get("full_access_standing", True):
+        return AGY_HISTORY_STANDING_AUTH
+    return ""
+
+
 def app_settings():
     """The app-wide settings file (written by the Settings screen); {} if absent or unreadable."""
     import json

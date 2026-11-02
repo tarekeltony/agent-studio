@@ -524,7 +524,7 @@ class SessionRunner:
         title = f"Agent Studio · {(s.get('title') or 'session')[:60]} · " + (f"{config.AGENT_LABEL[agent]}'s thread"
                                                                              if thread == "main" else role)
         out = {"resume": "", "new_id": "", "folder": folder, "title": title, "key": None, "kind": "thread",
-               "no_native": bool(s.get("sensitive")) and not (s["settings"].get("native_history_authorization") or "")}
+               "no_native": bool(s.get("sensitive")) and not config.native_auth(s["settings"], agent)}
         if out["no_native"]:
             out["kind"] = "none (sensitive session: not kept in the agent's own history)"
             return out
@@ -1185,8 +1185,7 @@ class SessionRunner:
         coord = self.s["coordinator"]
         route = self.s.get("routing") or {}
         group = route.get("pattern") == "group"
-        mem = router.members(route, bool(self.s.get("sensitive")),
-                             (self.s.get("settings") or {}).get("native_history_authorization") or "")
+        mem = router.members(route, bool(self.s.get("sensitive")), config.native_auth(self.s.get("settings")))
         chat = route.get("pattern") in ("group", "direct")
         for it in items:
             if it not in self.inbox:
@@ -1399,7 +1398,7 @@ class Manager:
         st = copy.deepcopy({**config.DEFAULT_SETTINGS, **(settings or {})})
         route = router.decide(request, attachments, mode, coordinator, constraints, acceptance,
                               auto_join=bool(st.get("auto_join", True)))
-        if sensitive and not (st.get("native_history_authorization") or ""):
+        if sensitive and not config.native_auth(st):
             route["members"] = router.members(route, True, "")
             if route["pattern"] == "group":
                 route["participants"] = [a for a in route["participants"] if a in route["members"]]
