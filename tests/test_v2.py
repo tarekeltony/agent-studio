@@ -871,3 +871,31 @@ def test_spoken_turns_use_fast_models_typed_turns_do_not():
         c.put("/api/settings", json={"voice_fast_replies": True}, headers=H)
     c.patch(f"/api/sessions/{sid}/settings", json={"agent_models": {"claude": {"model": "opus", "effort": "high"}}}, headers=H)
     assert _turn_models(sid, "إزيكم يا جماعة", True)["claude"] == ("opus", "high")      # the conversation's own choice wins
+
+
+# ---------------------------------------------------------------- sensitive-data check off by default (Tarek, 02-Nov)
+from studio import config as _config  # noqa: E402
+
+
+def test_sensitive_check_off_sends_the_file_with_the_standing_authorization(monkeypatch):
+    monkeypatch.setattr(_config, "app_settings", lambda: {})
+    sid = create(mode="direct", coordinator="codex", request="[fixture:sensitive] read the hiring request")
+    s = wait(sid)
+    assert s["tasks"][0]["status"] == "completed"
+    assert [x["sensitive_ok"] for x in specs_for(sid)] == [_config.SENSITIVE_STANDING_AUTH]
+    seen = []
+    monkeypatch.setattr(_voice, "speak", lambda agent, text, cid, model=None, gemini=None: (seen.append(gemini) or (b"RIFF", "off")))
+    m = next(e for e in events(sid) if e["type"] == "agent.message" and (e.get("body") or {}).get("text"))
+    assert c.post("/api/voice/speak", json={"agent": "codex", "text": m["body"]["text"], "task_id": m["task_id"]},
+                  headers=H).status_code == 200
+    assert seen == [None]          # input looked sensitive: spoken locally, never by Gemini
+
+
+def test_sensitive_check_on_stops_at_the_first_refusal(monkeypatch):
+    monkeypatch.setattr(_config, "app_settings", lambda: {"sensitive_check": True})
+    sid = create(mode="team", coordinator="codex", request="[fixture:sensitive] plan the hiring request")
+    s = wait(sid)
+    assert len(calls_for(sid)) == 1                     # no workstream or integration call with the same refused input
+    assert s["status"] == "blocked"
+    halted = [e for e in events(sid) if e["type"] == "run.halted"]
+    assert len(halted) == 1 and "Settings" in halted[0]["meta"]["note"]

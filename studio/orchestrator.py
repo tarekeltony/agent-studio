@@ -62,6 +62,11 @@ class Cancelled(Exception):
     pass
 
 
+class Halted(Cancelled):
+    """ask_peer refused the input itself (sensitive-data check or execution boundary): every further call would be
+    refused the same way, so the run stops here instead of dispatching it again."""
+
+
 class Result:
     def __init__(self, task_id, agent, status, text, peer_result, env, reused=False):
         self.task_id, self.agent, self.status, self.text, self.pr, self.env, self.reused = (
@@ -155,6 +160,13 @@ class SessionRunner:
         app = ((appst.get("agent_models") or {}).get(agent)) or {}
         return {"model": own.get("model") or app.get("model") or "", "effort": own.get("effort") or app.get("effort") or ""}
 
+    def sensitive_ok(self):
+        """The conversation's own written authorization, else Tarek's standing one while the check is off (02-Nov)."""
+        own = (self.s["settings"].get("sensitive_authorization") or "")
+        if own:
+            return own
+        return "" if config.app_settings().get("sensitive_check", False) else config.SENSITIVE_STANDING_AUTH
+
     def wait_boundary(self):
         """Dispatch boundary: honour cancel, pause (no new dispatches) and the call budget."""
         announced = False
@@ -185,6 +197,8 @@ class SessionRunner:
                 "step": step_key, "note": "this step finished before an interruption but its content was not retained "
                                           "(ephemeral session); it is dispatched again"})
         self.wait_boundary()
+        if getattr(self, "halted", None):
+            raise Halted()
         st = self.settings()
         s = self.s
         b = self.brief()
@@ -245,7 +259,7 @@ class SessionRunner:
         spec = CallSpec(agent=agent, brief=brief_json, task_id=task_id, caller=f"studio-{s['coordinator']}",
                         perm_mode=perm, timeout_s=int(st["timeout_s"]), web=bool(st.get("web")),
                         allow_mcp=list(st["allow_mcp"].get(agent) or []),
-                        sensitive_ok=(s["settings"].get("sensitive_authorization") or ""),
+                        sensitive_ok=self.sensitive_ok(),
                         external_ok=(s["settings"].get("external_authorization") or ""),
                         resume_session=ns["resume"], budget_usd=st.get("claude_budget_usd") if agent == "claude" else None,
                         new_session_id=ns["new_id"], workspace=str(ns["folder"]), title=ns["title"],
@@ -317,7 +331,7 @@ class SessionRunner:
         u = {**usage, **{k: v for k, v in (env.get("usage") or {}).items() if k not in ("token_detail",)}}
         self.store.update_task(task_id, status=status, ended=ended, enforcement=env.get("enforcement"), usage=u,
                                outcome={k: env.get(k) for k in ("transport", "task_status", "tripwire", "error", "duration_s",
-                                                                "workspace", "attempts")})
+                                                                "workspace", "attempts", "sensitive_signals")})
         self.store.put_task_io(self.sid, task_id, result={"text": text, "peer_result": pr})
         observed = {"transport": env.get("transport"), "duration_s": env.get("duration_s") or int(time.time() - t0),
                     "enforcement": env.get("enforcement"), "tripwire": env.get("tripwire"), "error": env.get("error"),
@@ -336,6 +350,16 @@ class SessionRunner:
                      "timeout": "time limit reached; the process tree was terminated",
                      "cancelled": "terminated by you", "failed": "the call failed"}.get(status, "")})
         self.register_artifacts(task_id, agent, env)
+        if status == "blocked" and env.get("transport") == "refused" and env.get("sensitive_signals"):
+            boundary = str(env.get("task_status") or "") == "blocked_boundary"
+            self.halted = {"agent": agent, "task": task_id, "kind": "boundary" if boundary else "check"}
+            self.ev("run.halted", task_id=task_id, meta={"agent": agent, "kind": self.halted["kind"], "note": (
+                f"Stopped here: this input looks sensitive, and {config.AGENT_LABEL[agent]} is set to full access or web "
+                "search. Switch that agent to read only or its own folder, or turn web search off, then send again."
+                if boundary else
+                "Stopped here: the sensitive-data check is on and this conversation has no authorization. Turn the check "
+                "off in Settings, or start the conversation with an authorization, then send again.")})
+            raise Halted()
         res = Result(task_id, agent, status, text, pr, env)
         if self.blind_round and allow_consult:
             allow_consult = False      # round 1 is independent: no agent may consult another before it closes
@@ -630,6 +654,7 @@ class SessionRunner:
             return
         self.busy = True
         self.cancelled = False
+        self.halted = None
         threading.Thread(target=self._run, args=(follow_up, synth_only), daemon=True).start()
 
     def _run(self, follow_up, synth_only):
@@ -641,6 +666,8 @@ class SessionRunner:
                 self.run_followups()
             else:
                 self.run_pattern()
+            self.finalize()
+        except Halted:
             self.finalize()
         except Cancelled:
             self.finalize(cancelled=True)

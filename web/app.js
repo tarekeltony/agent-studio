@@ -185,6 +185,7 @@ function noteFor(e) {
     case 'consult.routed': return ['', `${LABEL[m.from]} asked ${LABEL[e.recipient]} a question; Agent Studio passed it on.`];
     case 'consult.refused': return ['', 'A request to consult another agent was not passed on: ' + (m.reason || '')];
     case 'plan.unusable': return ['warn', m.note];
+    case 'run.halted': return ['bad', m.note];
     case 'service.stopping': return ['warn', 'The app was closing, so running agent calls were stopped.'];
     case 'artifact.rejected': return ['warn', "A file outside the agent's own folder was not imported."];
     case 'brief.updated': return ['', 'Criteria updated. Calls already running keep their original instructions.'];
@@ -855,6 +856,9 @@ async function openSettings() {
     <h4 style="margin:16px 0 6px">Model and reasoning effort</h4>
     <div class="options" style="background:none;border:0;padding:0">${modelPickers('set', st.agent_models || {}, (a, k, c) => `Default: ${c['default_' + k] || "the agent's own default"}`)}</div>
     <p class="sub">Applies to the next call in every conversation, unless a conversation chose its own under Options. Lower effort answers faster; higher effort thinks longer.</p>
+    <h4 style="margin:16px 0 6px">Sensitive data</h4>
+    <label class="row" style="margin:0 0 4px"><input id="setSensCheck" type="checkbox"${st.sensitive_check ? ' checked' : ''}> Check attached files and messages for sensitive data before they go to an agent</label>
+    <p class="sub" style="margin-top:0">Off (your choice, 02-Nov): files and data go to the agents without this check, under your standing authorization. On: a conversation needs its own written authorization. Either way, conversations whose input looks sensitive are spoken by VoiceStudio, never Gemini.</p>
     <h4 style="margin:16px 0 6px">Defaults</h4><div class="options" style="background:none;border:0;padding:0">
     <label>Rounds limit<input id="setRounds" type="number" min="1" max="8" value="${esc(st.max_rounds ?? 3)}"></label>
     <label>Time limit per call (seconds)<input id="setTimeout" type="number" min="60" max="3600" value="${esc(st.timeout_s ?? 600)}"></label>
@@ -865,7 +869,7 @@ async function openSettings() {
 }
 async function saveSettings() {
   try {
-    await api('/api/settings', { method: 'PUT', body: JSON.stringify({ voice_fast_replies: $('setFastVoice') ? $('setFastVoice').checked : undefined, voice_engine: $('setEngine') ? $('setEngine').value : undefined, voice_gemini_names: $('setGv_claude') ? Object.fromEntries(AGENTS.map((a) => [a, $('setGv_' + a).value])) : undefined, voice_egyptian_tashkeel: $('setTashkeel') ? $('setTashkeel').checked : undefined, agent_models: readPickers('set'), voices: Object.fromEntries(AGENTS.map((a) => [a, (document.querySelector(`input[name=voice_${a}]:checked`) || {}).value]).filter(([, v]) => v)), max_rounds: Number($('setRounds').value), timeout_s: Number($('setTimeout').value), confirm_calls: Number($('setConfirm').value), approved_roots: $('setRoots').value.split('\n').map((x) => x.trim()).filter(Boolean) }) });
+    await api('/api/settings', { method: 'PUT', body: JSON.stringify({ sensitive_check: $('setSensCheck') ? $('setSensCheck').checked : undefined, voice_fast_replies: $('setFastVoice') ? $('setFastVoice').checked : undefined, voice_engine: $('setEngine') ? $('setEngine').value : undefined, voice_gemini_names: $('setGv_claude') ? Object.fromEntries(AGENTS.map((a) => [a, $('setGv_' + a).value])) : undefined, voice_egyptian_tashkeel: $('setTashkeel') ? $('setTashkeel').checked : undefined, agent_models: readPickers('set'), voices: Object.fromEntries(AGENTS.map((a) => [a, (document.querySelector(`input[name=voice_${a}]:checked`) || {}).value]).filter(([, v]) => v)), max_rounds: Number($('setRounds').value), timeout_s: Number($('setTimeout').value), confirm_calls: Number($('setConfirm').value), approved_roots: $('setRoots').value.split('\n').map((x) => x.trim()).filter(Boolean) }) });
     closeModal(); toast('Settings saved');
   } catch (e) { toast(e.message, true); }
 }

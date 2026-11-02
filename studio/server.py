@@ -90,6 +90,8 @@ def clean_settings(d, session=False):
         st["resume_sessions"] = bool(d["resume_sessions"])
     if "voice_egyptian_tashkeel" in d:
         st["voice_egyptian_tashkeel"] = bool(d["voice_egyptian_tashkeel"])
+    if "sensitive_check" in d:
+        st["sensitive_check"] = bool(d["sensitive_check"])
     if "voice_fast_replies" in d:
         st["voice_fast_replies"] = bool(d["voice_fast_replies"])
     if d.get("voice_engine") in ("gemini", "local"):
@@ -285,7 +287,8 @@ async def voice_speak(request: Request):
         tsid, stored = store.task_message(str(d["task_id"]))
         sess = store.session(tsid) if tsid else None
         piece = voice.flat(text)       # the page speaks a reply sentence by sentence: each piece must be part of it
-        if sess and not sess.get("sensitive") and stored and piece and piece in voice.flat(stored):
+        tripped = bool(sess) and any((t.get("outcome") or {}).get("sensitive_signals") for t in store.tasks(tsid))
+        if sess and not sess.get("sensitive") and not tripped and stored and piece and piece in voice.flat(stored):
             if st.get("voice_egyptian_tashkeel"):
                 model = st.get("voice_tashkeel_model")
             if st.get("voice_engine", "gemini") == "gemini":

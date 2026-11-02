@@ -61,6 +61,10 @@ class FakeHandle:
         if "[fixture:fail]" in obj or f"[fixture:fail-{s.agent}]" in obj:
             self.result = {"transport": "exit_1", "task_status": "unreported", "result_text": "", "stderr_tail": "FIXTURE failure"}
             return
+        if "[fixture:sensitive]" in obj and not s.sensitive_ok:   # like ask_peer's sensitive-data check
+            self.result = {"transport": "refused", "task_status": "blocked", "sensitive_signals": ["FIXTURE office file"],
+                           "error": "FIXTURE: possible sensitive content: needs --sensitive-ok"}
+            return
         if "[fixture:blocked]" in obj:
             self.result = {"transport": "refused", "task_status": "blocked_boundary",
                            "error": "FIXTURE: sensitive input authorized for transfer, but this mode has no enforced write boundary"}
@@ -119,6 +123,8 @@ class FakeHandle:
                        "peer_result": pr, "artifacts": arts, "duration_s": 0, "usage": {"tokens": 1234},
                        "workspace": str(ws) if ws else "", "native_session": self.native_id,
                        "enforcement": "TEST FIXTURE (no real enforcement)", "tripwire": "ok (originals unchanged)"}
+        if "[fixture:sensitive]" in obj:
+            self.result["sensitive_signals"] = ["FIXTURE office file"]
 
     def wait(self):
         self.t.join()
@@ -145,5 +151,5 @@ class FakeAdapter:
         self.specs.append({"agent": spec.agent, "task_id": spec.task_id, "resume": spec.resume_session,
                            "new_id": spec.new_session_id, "title": spec.title, "workspace": spec.workspace,
                            "no_native": spec.no_native_history, "model": spec.model, "effort": spec.effort,
-                           "perm": spec.perm_mode, "web": spec.web})
+                           "perm": spec.perm_mode, "web": spec.web, "sensitive_ok": spec.sensitive_ok})
         return FakeHandle(spec, on_event)

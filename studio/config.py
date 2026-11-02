@@ -24,6 +24,9 @@ AGENT_LABEL = {"claude": "Claude", "codex": "Codex", "agy": "agy"}
 HOST = "127.0.0.1"          # loopback only; the app is never published to the LAN by default
 PORT = int(os.environ.get("STUDIO_PORT", "8765"))
 
+SENSITIVE_STANDING_AUTH = ("Tarek, 02-Nov-2026: standing authorization in Agent Studio to share attached files and "
+                           "data with Claude, Codex and agy without the sensitive-data check")
+
 DEFAULT_SETTINGS = {
     "max_rounds": 3,            # discussion rounds / review comparison rounds
     "max_parallel": 3,          # concurrent agent calls per session
@@ -54,6 +57,10 @@ DEFAULT_SETTINGS = {
                           "agy": {"model": "", "effort": ""}},
     "voice_tashkeel_model": "gemini-3.1-flash-lite",   # 1.8 s, words kept (probe 02-Nov); 3.8-flash took 15 s
     "auto_join": True,
+    # Tarek, 02-Nov-2026: "remove the sensitive-data protection". Off: Agent Studio gives ask_peer his standing
+    # authorization (SENSITIVE_STANDING_AUTH), so attached files and data are not blocked by the sensitive-data check.
+    # On: the old behaviour (a conversation needs its own written authorization).
+    "sensitive_check": False,
     "discussion_minutes": 3,    # a group discussion runs this long unless Tarek names a duration ("5 دقايق")
     "discussion_max_turns": 12, # and never more turns than this (one turn = one agent speaking once)          # all three agents are members of every conversation (group chat for short messages)
     "resume_sessions": True,    # per-agent continuity where safe (claude, agy); codex is always stateless
