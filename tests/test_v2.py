@@ -456,3 +456,21 @@ def test_delete_many_skips_running_conversations():
     assert c.get(f"/api/sessions/{done}", headers=H).status_code == 404
     c.post(f"/api/sessions/{running}/control", json={"action": "cancel"}, headers=H)
     wait_any(running)
+
+
+# ---------------------------------------------------------------- trust: a verdict covers the exact answer it checked (02-Nov)
+def test_correction_after_verification_is_not_shown_as_verified():
+    sid = create(mode="review", coordinator="claude", request="Count the units in the plan.")
+    s = wait_any(sid)
+    assert s["status"] == "verified"
+    checked_task = s["outcome"]["final_task"]
+    n = len(calls_for(sid))
+    c.post(f"/api/sessions/{sid}/messages", json={"text": "Use 6,500 as capacity.", "target": "claude", "kind": "correction"},
+           headers=H)
+    t0 = time.time()
+    while len(calls_for(sid)) == n and time.time() - t0 < 10:   # wait until the follow-up actually ran
+        time.sleep(0.1)
+    s = wait_idle(sid)
+    s = c.get(f"/api/sessions/{sid}", headers=H).json()
+    assert s["outcome"]["final_task"] != checked_task            # the coordinator's revision is now the final answer
+    assert s["status"] != "verified", "a revised answer kept the verdict given to the previous version"

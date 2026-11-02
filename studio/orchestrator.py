@@ -1042,6 +1042,7 @@ class SessionRunner:
                       "[{\"criterion\": \"...\", \"met\": true, \"evidence\": \"...\"}].", rnd, f"verify-{res.task_id[-4:]}",
                       context=ctx, recipient="you", thread="verifier")
         self.verification = v
+        self.verified_task = res.task_id      # the verdict covers THIS answer only (a later revision is unchecked)
 
     def finalize(self, cancelled=False, error=None):
         cancelled = cancelled or self.cancelled     # a run that returned after a user cancel is still a cancelled session
@@ -1049,6 +1050,10 @@ class SessionRunner:
         tasks = self.store.tasks(self.sid)
         final = getattr(self, "final", None)
         ver = getattr(self, "verification", None)
+        # a verdict given to an earlier version does not carry over to a revision (e.g. a correction after verification)
+        stale = bool(ver and final and getattr(self, "verified_task", None) not in (None, final.task_id))
+        if stale:
+            ver = None
         verdict = str((ver.pr.get("verdict") if ver else "") or "").upper()
         tripwire_bad = [t["id"] for t in tasks if "VIOLATION" in str((t["outcome"] or {}).get("tripwire") or "")]
         issues = []
@@ -1066,6 +1071,8 @@ class SessionRunner:
             issues += [f"verifier could not check: {c}" for c in unchecked]
             issues += [f"{config.AGENT_LABEL[ver.agent]} (verifier): {u}" for u in (ver.pr.get("unresolved") or [])]
         issues += [f"input files changed during task {t}" for t in tripwire_bad]
+        if stale:
+            issues.append("revised after verification: the revised answer was not checked by another agent")
         if cancelled:
             status = "cancelled"
         elif error:
@@ -1113,6 +1120,7 @@ class SessionRunner:
                                     "criteria": ver.pr.get("criteria") or [], "status": ver.status,
                                     "participant": any(t["agent"] == ver.agent and t["id"] != ver.task_id for t in tasks),
                                     "unchecked": unchecked} if ver else None,
+                   "verification_stale": stale,
                    "objections_raised": getattr(self, "objections_raised", []) or [],
                    "changes_by_agent": (final.pr.get("changes_by_agent") if final and isinstance(final.pr.get("changes_by_agent"), dict) else {}),
                    "independence_risk": self.independence_risk,
