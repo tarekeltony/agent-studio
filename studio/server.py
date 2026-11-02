@@ -19,7 +19,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTex
 
 from . import config, health, lifecycle, models, native, router, voice
 from .adapters import CallSpec, load_adapter
-from .orchestrator import Manager
+from .orchestrator import Manager, collab_request
 from .store import Store
 
 # pop, not get: agent CLIs are child processes of this service and must not inherit the API token.
@@ -323,6 +323,9 @@ async def route_preview(request: Request):
     r = router.decide(d.get("request", ""), d.get("attachments") or [], d.get("mode", "auto"), d.get("coordinator", "auto"),
                       d.get("constraints", ""), d.get("acceptance", ""), auto_join=bool(load_settings().get("auto_join", True)))
     r["planned_calls"] = router.planned_calls(r, load_settings())
+    r["collab"] = r.get("pattern") == "group" and collab_request(d.get("request", ""), r.get("participants") or [])
+    if r["collab"]:   # drafts + merge + checks
+        r["planned_calls"] = 2 * len(r.get("participants") or [])
     r["estimate"] = store.time_estimate(r["pattern"])
     return r
 

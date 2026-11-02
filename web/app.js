@@ -106,7 +106,7 @@ async function openSession(sid, push = true) {
   if (VM.on) { VM.fromSeq = S.lastSeq; VM.queue = []; }   // speak only what is said from now on, in this conversation
   S.nearBottom = !S.sess.outcome;
   renderAll();
-  if (S.sess.outcome && S.sess.outcome.final_task) { S.scrolledFinal.delete(sid); scrollToFinal(); } else scrollBottom();
+  if (S.sess.outcome && S.sess.outcome.final_task && !isGroup(S.sess)) { S.scrolledFinal.delete(sid); scrollToFinal(); } else scrollBottom();
   connect();
   if (S.drawer) loadNative();
 }
@@ -126,7 +126,7 @@ function connect() {
     const e = JSON.parse(m.data);
     if (e.seq <= S.lastSeq) return;
     S.lastSeq = e.seq; S.events.push(e);
-    if (VM.on && e.type === 'agent.message' && e.sender !== 'agy' && e.seq > VM.fromSeq && e.body && e.body.text) VM.enqueue(e.sender, e.body.text, e.task_id);   // agy writes only in voice
+    if (VM.on && e.type === 'agent.message' && e.sender !== 'agy' && ['response', 'decision'].includes(e.msg_type || 'response') && e.seq > VM.fromSeq && e.body && e.body.text) VM.enqueue(e.sender, e.body.text, e.task_id);   // agy writes only; drafts and checks are not read aloud   // agy writes only in voice
     if (e.type !== 'output.chunk') scheduleRefresh();
     scheduleRender();
   });
@@ -188,6 +188,7 @@ function noteFor(e) {
     case 'service.stopping': return ['warn', 'The app was closing, so running agent calls were stopped.'];
     case 'artifact.rejected': return ['warn', "A file outside the agent's own folder was not imported."];
     case 'brief.updated': return ['', 'Criteria updated. Calls already running keep their original instructions.'];
+    case 'collab.started': return ['', m.note];
     case 'settings.changed': return ['', `You changed: ${(m.changes || []).join('; ')}. It applies from the next agent call.`];
     default: return null;
   }
@@ -449,7 +450,7 @@ function finalCard(fin) {
   const changes = Object.entries(o.changes_by_agent || {}).filter(([, x]) => Array.isArray(x) && x.length);
   const open = o.unresolved || [];
   return `<article class="card final" id="finalCard" aria-label="Final answer">
-    <div class="final-h"><h2>Final answer${o.final_agent ? ` <span class="sub">by ${esc(LABEL[o.final_agent])}</span>` : ''}</h2>${badge}
+    <div class="final-h"><h2>${/^made together/.test(o.final_label || '') ? `Made together${o.final_agent ? ` <span class="sub">merged by ${esc(LABEL[o.final_agent])} from everyone's drafts</span>` : ''}` : `Final answer${o.final_agent ? ` <span class="sub">by ${esc(LABEL[o.final_agent])}</span>` : ''}`}</h2>${badge}
       ${text ? `<button class="btn small" data-act="copy-final" type="button">Copy</button>` : ''}
       ${finalArt ? `<a class="btn small" href="${withToken(`/api/artifacts/${finalArt.id}/download`)}" download>Download</a>` : ''}</div>
     <div class="final-b">${text ? rich(text) : '<p class="sub">No final answer was produced.</p>'}</div>
@@ -513,7 +514,9 @@ function renderConv() {
   if (!S.sess) { inner.innerHTML = welcome(); $('jump').hidden = true; return; }
   const { items, final, plan, confirm } = model();
   let h = FIXTURE || S.sess.fixture ? `<div class="fixture-banner">Test mode: these replies come from test fixtures, not real agents.</div>` : '';
-  if (final && !isGroup(S.sess)) h += finalCard(final);     // a group chat has replies, not one final answer
+  // a group chat has replies, not one final answer; except a deliverable the agents made together
+  const together = /^made together/.test(((S.sess.outcome || {}).final_label) || ((final && final.body && final.body.outcome) || {}).final_label || '');
+  if (final && (!isGroup(S.sess) || together)) h += finalCard(final);
   if (plan) h += planCard(plan);
   if (confirm && S.sess.status === 'awaiting_confirmation') h += confirmCard(confirm);
   const req = S.sess.original_brief && S.sess.original_brief.request;
@@ -670,7 +673,7 @@ function previewRoute() {
     const o = S.newOpts || defaultOpts();
     try {
       const r = await post('/api/route-preview', { request: text, mode: o.mode, coordinator: o.coordinator, attachments: S.newAtts });
-      const how = { group: 'group chat: each agent answers', direct: 'one agent answers', handoff: 'one agent does it, another checks', review: 'independent review', discussion: 'discussion', team: 'split into workstreams' }[r.pattern] || r.pattern;
+      const how = r.collab ? 'work together: each drafts alone, one merges the anonymous drafts, the others check' : { group: 'group chat: each agent answers', direct: 'one agent answers', handoff: 'one agent does it, another checks', review: 'independent review', discussion: 'discussion', team: 'split into workstreams' }[r.pattern] || r.pattern;
       S.routeText = `${o.mode === 'auto' ? 'Auto: ' : ''}${how} · ${r.participants.map((a) => LABEL[a]).join(', ')}${r.rounds ? ` · ${r.rounds} rounds` : ''} · about ${r.planned_calls} agent call${r.planned_calls > 1 ? 's' : ''}${r.estimate ? ' · ' + estText(r.estimate) : ''}`;
       if (line()) line().textContent = S.routeText;
     } catch (_) {}

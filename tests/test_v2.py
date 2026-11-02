@@ -746,3 +746,82 @@ def test_gemini_voice_is_checked_and_falls_back_to_local(monkeypatch):
     monkeypatch.setattr(_voice, "gemini_tts", down)
     wav, note = _voice.speak("claude", line, "c1", None, {"model": "m", "name": "Charon"})
     assert wav == b"RIFF-LOCAL" and "failed" in note
+
+
+# ---------------------------------------------------------------- "make this together": blind drafts, anonymous merge, cross-check (02-Nov)
+COLLAB_MSG = "اشتركوا مع بعض واعملولي ملف فيه مقارنة بين قبل وبعد"
+
+
+def _collab(text, setup=None):
+    sid = create(request="hello")
+    wait_any(sid)
+    if setup:
+        setup(sid)
+    c.post(f"/api/sessions/{sid}/messages", json={"text": text, "target": "all", "kind": "message"}, headers=H)
+    time.sleep(0.5)
+    s = wait_idle(sid, timeout=40)
+    seq = max(e["seq"] for e in events(sid) if e["type"] == "user.message")
+    tasks = [t for t in s["tasks"] if t["step_key"].startswith(f"follow-{seq}-")]
+    return sid, s, seq, tasks
+
+
+def test_together_request_runs_blind_drafts_then_anonymous_merge_then_checks():
+    sid, s, seq, tasks = _collab(COLLAB_MSG + " [fixture:slow-agy]")
+    step = lambda t: t["step_key"].split(f"follow-{seq}-")[-1]
+    drafts = [t for t in tasks if step(t).startswith("draft-")]
+    merge = [t for t in tasks if step(t).startswith("merge-")]
+    checks = [t for t in tasks if step(t).startswith("check-")]
+    assert sorted(t["agent"] for t in drafts) == ["agy", "claude", "codex"]
+    assert len(merge) == 1 and len(checks) == 2 and merge[0]["agent"] not in [t["agent"] for t in checks]
+    assert all(t["perm_mode"] == "read" for t in drafts + checks)
+    # drafts run side by side and the merge waits for all of them (agy is 3 s late)
+    agy = next(t for t in drafts if t["agent"] == "agy")
+    assert all(t["ended"] < agy["ended"] for t in drafts if t["agent"] != "agy")
+    assert merge[0]["started"] >= agy["ended"]
+    briefs = {tid: json.dumps(b, ensure_ascii=False) for _, tid, b in calls_for(sid)}
+    tokens = {t["agent"]: f"FIXTURE-ANSWER-{t['agent'].upper()}-{t['id'][-4:]}" for t in drafts}
+    for t in drafts:                                      # blind: no draft brief holds another agent's draft
+        assert not any(tok in briefs[t["id"]] for a, tok in tokens.items() if a != t["agent"])
+    mb = briefs[merge[0]["id"]]
+    assert all(f"### Draft {L}" in mb for L in "ABC") and all(tok in mb for tok in tokens.values())
+    spec = next(x for x in server.adapter.specs if x["task_id"] == merge[0]["id"])
+    assert spec["resume"] == ""                           # fresh thread: the merger does not hold its own draft
+    o = s["outcome"]
+    assert o["final_task"] == merge[0]["id"] and o["final_label"].startswith("made together")
+    assert set(o["changes_by_agent"]) == {"claude", "codex", "agy"}   # A/B/C mapped back to names
+    types = [e["type"] for e in events(sid) if e["seq"] > seq]
+    assert "collab.started" in types
+    assert all(step(t).split("-")[0] in ("draft", "merge", "check", "revise") for t in tasks)   # no plain chat turn
+
+
+def test_together_objection_gets_one_revision():
+    sid, s, seq, tasks = _collab(COLLAB_MSG + " [fixture:object]")
+    steps = [t["step_key"].split(f"follow-{seq}-")[-1] for t in tasks]
+    rev = [t for t in tasks if "revise-" in t["step_key"]]
+    assert len(rev) == 1 and s["outcome"]["final_task"] == rev[0]["id"], steps
+    assert s["outcome"]["objections_raised"]
+
+
+def test_together_merger_is_whoever_can_write():
+    def codex_writes(sid):
+        assert c.patch(f"/api/sessions/{sid}/settings", json={"modes": {"codex": "work"}, "unenforced_ack": True},
+                       headers=H).status_code == 200
+    sid, s, seq, tasks = _collab(COLLAB_MSG, codex_writes)
+    merge = next(t for t in tasks if "merge-" in t["step_key"])
+    assert merge["agent"] == "codex" and merge["perm_mode"] == "work"
+    assert all(t["perm_mode"] == "read" for t in tasks if "draft-" in t["step_key"])
+
+
+def test_route_preview_flags_together_requests():
+    r = c.post("/api/route-preview", json={"request": COLLAB_MSG}, headers=H).json()
+    assert r["collab"] is True and r["planned_calls"] == 2 * len(r["participants"])
+    assert c.post("/api/route-preview", json={"request": "صباح الخير يا شباب"}, headers=H).json()["collab"] is False
+
+
+
+def test_together_request_as_the_first_message():
+    sid = create(request=COLLAB_MSG)
+    s = wait_any(sid, timeout=40)
+    steps = [t["step_key"] for t in s["tasks"]]
+    assert sorted(k for k in steps if k.startswith("group-draft-")) == ["group-draft-agy", "group-draft-claude", "group-draft-codex"]
+    assert any(k.startswith("group-merge-") for k in steps) and s["outcome"]["final_label"].startswith("made together")

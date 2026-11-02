@@ -35,6 +35,23 @@ CONTRACT_BLOCK = re.compile(r"```peer-result[\s\S]*?```")
 # an agent addressed by name in another agent's reply (Latin or Arabic spelling)
 AGENT_NAME = {"claude": re.compile(r"\bclaude\b|كلود", re.I), "codex": re.compile(r"\bcodex\b|كودكس|كوديكس", re.I),
               "agy": re.compile(r"\bagy\b", re.I)}
+# Tarek asks several agents for ONE piece of work ("اشتركوا مع بعض واعملولي ملف فيه مقارنة"). Imperative forms only, with an
+# optional و/ف prefix, so everyday words (حضرتك، سواء، هنعمل) never trigger it.
+_PRE = r"(?<![\w])(?:و|ف)?"
+COLLAB_VERB = re.compile(_PRE + r"(?:اعمل|اعملوا|اعملو|اعملولي|اعملوها|اكتب|اكتبوا|اكتبولي|جهز|جهزوا|جهزولي|حضروا|حضرولي|"
+                         r"ابنوا|صمموا|طلعوا|طلعولي)(?![\w])|\b(?:make|create|write|build|prepare|draft|produce)\b", re.I)
+COLLAB_NOUN = re.compile(r"(?<![\w])(?:و|ف|ب)?(?:ال)?(?:ملف|تقرير|مقارن|جدول|عرض|مسود|وثيق|مستند|خطة|خطه|نسخة|نسخه)|"
+                         r"\b(?:file|report|document|deck|table|comparison|presentation|plan|draft)\b", re.I)
+COLLAB_WORDS = re.compile(r"اشتركوا|اشتغلوا مع بعض|مع بعض|(?<![\w])سوا(?![\w])|كلكم|التلاتة|الثلاثة|together|collaborat|"
+                          r"all three|all of you|as a team", re.I)
+
+
+def collab_request(text, members):
+    """True when Tarek asks two or more agents to MAKE something together (a file, a report, a comparison...)."""
+    t = text or ""
+    if len([m for m in (members or []) if m in config.AGENTS]) < 2 or not COLLAB_VERB.search(t):
+        return False
+    return bool(COLLAB_WORDS.search(t) or COLLAB_NOUN.search(t))
 
 CONSULT_NOTE = ("If you genuinely need another agent's input, add to your peer-result block: \"consult\": {\"agent\": "
                 "\"claude|codex|agy\", \"question\": \"...\"}. The router decides whether to ask; you cannot call agents yourself.")
@@ -761,6 +778,100 @@ class SessionRunner:
         else:
             self.answer_handoffs(members, prefix, rnd, last)
 
+    COLLAB_DRAFT = ("Tarek asked all of you to make this TOGETHER. Round 1 of 3: work on it ON YOUR OWN. The other agents "
+                    "are doing the same right now, in parallel, and nobody sees anyone else's draft until this round is "
+                    "over, so give YOUR best independent version: the structure and the full content you would put in the "
+                    "deliverable (for a comparison: every before/after point you find, with where it comes from). Do not "
+                    "create files in this round. Be complete but concise. Next, one of you merges the drafts without "
+                    "knowing whose is whose, and the others check the merge against their own drafts.")
+
+    def collab_task(self, text, members, prefix, rnd):
+        """ONE piece of work from several agents, without letting any single agent set the frame for the others:
+        1) every member drafts on its own, in parallel, READ-ONLY and blind to the others;
+        2) one merger, chosen only because it can write files (else the coordinator), merges the drafts presented
+           anonymously as A, B, C, in a fresh thread that does not hold its own draft, and lists what it took from each;
+        3) the others check the merge against their own drafts; one revision when they object."""
+        st = self.settings()
+        members = [m for m in members if m in config.AGENTS]
+        k = sum(map(ord, prefix)) % len(members)                 # letters rotate from one request to the next
+        order = members[k:] + members[:k]
+        letter = {a: "ABCDE"[i] for i, a in enumerate(order)}
+        back = {v: a for a, v in letter.items()}
+        self.ev("collab.started", round=rnd, meta={"members": members, "note": "Working together: each agent drafts "
+                "on its own first (in parallel, without seeing the others), then one merges the drafts without knowing "
+                "whose is whose, and the others check the result against their own drafts."})
+        base = f"### Tarek's request\n{text}\n\n### The conversation so far (latest last)\n{self.transcript()}"
+        r1 = self.parallel([(a, "independent drafter", "proposal", self.COLLAB_DRAFT, rnd, f"{prefix}-draft-{a}", base)
+                            for a in members], st, recipient="you", perm="read")
+        usable = [r for r in r1 if r.ok and CONTRACT_BLOCK.sub("", r.text).strip()]
+        self.ev("round.completed", round=rnd, meta={"label": "independent drafts complete",
+                "statuses": {r.agent: r.status for r in r1}})
+        if not usable:
+            return
+        modes = st.get("modes") or {}
+        writers = [a for a in members if modes.get(a) in ("work", "full")]
+        coord = self.s["coordinator"]
+        merger = coord if coord in writers else (writers[0] if writers else (coord if coord in members else members[0]))
+        can_write = merger in writers
+        mine = {r.agent: CONTRACT_BLOCK.sub("", r.text).strip() for r in usable}
+        drafts = "\n\n".join(f"### Draft {letter[a]}\n{mine[a][:9000]}" for a in sorted(mine, key=lambda a: letter[a]))
+        keys = ", ".join(sorted(letter[a] for a in mine))
+        task = ("Merge the independent drafts below into ONE deliverable for Tarek's request. The drafts are anonymous "
+                f"({keys}) and were written without seeing each other: treat them as equals and do not favour any of "
+                "them. Part by part, take the strongest content, combine complementary points, and keep everything "
+                "relevant that only one draft found. Where drafts disagree, keep the better-supported view and list the "
+                "disagreement for Tarek. "
+                + ("Create the file Tarek asked for in your own folder, and also give its full content in your reply. "
+                   if can_write else "You cannot create files in this conversation: give the full deliverable in your "
+                   "reply. ")
+                + "Add to your peer-result block \"taken_from\": {\"A\": [\"...\"], ...}: what you used from each draft.")
+        merged = self.call(merger, "merger (anonymous drafts)", "decision", task, rnd + 1, f"{prefix}-merge-{merger}",
+                           context=f"### Tarek's request\n{text}\n\n### Independent drafts (anonymous)\n{drafts}",
+                           recipient="you", thread="merge")
+
+        def by_agent(res):
+            tf = res.pr.get("taken_from")
+            if not isinstance(tf, dict):
+                return {}
+            return {back[L.strip().upper()]: (v if isinstance(v, list) else [str(v)])
+                    for L, v in tf.items() if L.strip().upper() in back and v}
+        reveal = ", ".join(f"{letter[a]} = {config.AGENT_LABEL[a]}" for a in sorted(mine, key=lambda a: letter[a]))
+        self.ev("round.completed", round=rnd + 1, meta={"label": f"merged by {config.AGENT_LABEL[merger]} from the "
+                f"anonymous drafts ({reveal})", "statuses": {merger: merged.status}})
+        if not merged.ok:
+            return
+        if by_agent(merged):
+            merged.pr["changes_by_agent"] = by_agent(merged)
+        mtext = CONTRACT_BLOCK.sub("", merged.text).strip()
+        check = ("Check the merged deliverable below against Tarek's request and against YOUR OWN round-1 draft. Did the "
+                 "merge drop or distort anything important you proposed? Is anything in it wrong? Add to your "
+                 "peer-result block: \"position\": \"agree\" or \"object\", and \"objections\": [\"...\"] (empty "
+                 "when you agree).")
+        jobs = [(a, "cross-checker", "critique", check, rnd + 2, f"{prefix}-check-{a}",
+                 f"### Tarek's request\n{text}\n\n### Your own round-1 draft\n{mine[a][:9000]}\n\n"
+                 f"### The merged deliverable\n{mtext[:12000]}") for a in mine if a != merger]
+        checks = self.parallel(jobs, st, recipient="you", perm="read") if jobs else []
+        objections = [(c.agent, str(o)) for c in checks if c.ok and str(c.pr.get("position") or "").lower() == "object"
+                      for o in (c.pr.get("objections") or [])]
+        if checks:
+            self.ev("round.completed", round=rnd + 2, meta={"label": "checked by " + ", ".join(
+                config.AGENT_LABEL[c.agent] for c in checks), "positions": {c.agent: c.pr.get("position") for c in checks}})
+        final = merged
+        if objections and self.call_count + 1 <= int(st.get("max_calls_hard", 40)):
+            obj = "\n".join(f"- {config.AGENT_LABEL[a]}: {o}" for a, o in objections)
+            rev = self.call(merger, "merger (revision)", "decision",
+                            "Revise the merged deliverable to address the objections below from the other agents (or say "
+                            "briefly why one should not be applied). Give the full revised deliverable"
+                            + (" and update the file" if can_write else "") + ". Keep \"taken_from\" in your peer-result "
+                            "block.", rnd + 3, f"{prefix}-revise-{merger}",
+                            context=f"### Tarek's request\n{text}\n\n### Merged deliverable\n{mtext[:12000]}\n\n"
+                                    f"### Objections\n{obj}", recipient="you", thread="merge")
+            if rev.ok:
+                rev.pr["changes_by_agent"] = by_agent(rev) or merged.pr.get("changes_by_agent") or {}
+                final = rev
+        self.objections_raised = [f"{config.AGENT_LABEL[a]}: {o}" for a, o in objections]
+        self.set_final(final, "made together: independent drafts, merged and cross-checked")
+
     def answer_handoffs(self, members, prefix, rnd, last):
         """When the last speaker asks another agent something BY NAME (and names it as next), that agent answers right
         away, without waiting for Tarek. A few hops at most per message from Tarek; his new message stops it.
@@ -822,6 +933,8 @@ class SessionRunner:
         """Short conversational message: every member answers for itself, in parallel (Codex keeps its service slot)."""
         st = self.settings()
         req = self.brief().get("request") or ""
+        if collab_request(req, route["participants"]):
+            return self.collab_task(req, route["participants"], "group", 1)
         at = router.mentions(req)
         self.group_reply(req, route["participants"], "group", 1, first=(at[0] if at else route.get("coordinator")))
 
@@ -984,12 +1097,13 @@ class SessionRunner:
         if integ.ok:
             self.verify(route.get("verifier") or next(a for a in route["participants"] if a != coord), integ, 4)
 
-    def parallel(self, jobs, st, recipient=None):
-        """jobs: (agent, role, msg_type, task, round, step_key[, context]). Bounded by max_parallel."""
+    def parallel(self, jobs, st, recipient=None, perm=None):
+        """jobs: (agent, role, msg_type, task, round, step_key[, context]). Bounded by max_parallel.
+        perm: run every job with this (narrower) permission, e.g. "read" for drafts and checks."""
         def run(j):
             a, role, mt, task, rnd, key = j[:6]
             ctx = j[6] if len(j) > 6 else None
-            return self.call(a, role, mt, task, rnd, key, context=ctx, recipient=recipient)
+            return self.call(a, role, mt, task, rnd, key, context=ctx, recipient=recipient, perm_override=perm)
         with ThreadPoolExecutor(max_workers=max(1, int(st["max_parallel"]))) as ex:
             futs = [ex.submit(run, j) for j in jobs]
             out = []
@@ -1044,6 +1158,15 @@ class SessionRunner:
                 continue
             listed = ([a for a in it["target"].split(",") if a in config.AGENTS] if "," in it["target"] else
                       mem if it["target"] == "all" else [it["target"]] if it["target"] in config.AGENTS else [])
+            if collab_request(it.get("text") or "", listed):   # one piece of work from several agents
+                self.answering = it
+                try:
+                    self.collab_task(it.get("text") or "", listed, f"follow-{it['event_seq']}", 60)
+                finally:
+                    self.answering = None
+                    with self.lock:
+                        self.inbox = [m for m in self.inbox if m is not it]
+                continue
             if listed and (chat or (DIALOGUE.search(it.get("text") or "") and len(listed) > 1)):
                 self.answering = it      # this message stays queued so each agent receives it, but it does not count
                 try:                     # as "Tarek wrote again" (only a NEW message interrupts these turns)

@@ -82,6 +82,8 @@ class FakeHandle:
               "unresolved": []}
         if getattr(self, "_next", None):
             pr["next"] = self._next
+        if "taken_from" in obj:                    # a merger of anonymous drafts reports what it used from each
+            pr["taken_from"] = {"A": ["point from draft A"], "B": ["point from draft B"], "C": ["point from draft C"]}
         if "verdict" in obj:
             pr["verdict"] = "FAIL" if "[fixture:verify-fail]" in obj else "PASS"
             pr["criteria"] = [{"criterion": "fixture criterion", "met": pr["verdict"] == "PASS", "evidence": "fixture"}]
