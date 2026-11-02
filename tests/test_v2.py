@@ -706,3 +706,19 @@ def test_named_requests_stop_after_two_hops():
 def test_no_handoff_without_a_named_request():
     steps = _group_after("just say hi")
     assert not any(s.startswith("reply") for s in steps), steps
+
+
+def test_answer_to_another_agent_is_read_only_whatever_its_access():
+    sid = create(request="hello")
+    wait_any(sid)
+    r = c.patch(f"/api/sessions/{sid}/settings", json={"modes": {"claude": "full"}, "unenforced_ack": True}, headers=H)
+    assert r.status_code == 200
+    n = len(specs_for(sid))
+    c.post(f"/api/sessions/{sid}/messages", json={"text": "go [fixture:ask-agy-claude]", "target": "all", "kind": "message"},
+           headers=H)
+    time.sleep(0.5)
+    s = wait_idle(sid)
+    seq = max(e["seq"] for e in events(sid) if e["type"] == "user.message")
+    perm = {t["step_key"].split(f"follow-{seq}-")[-1]: t["perm_mode"] for t in s["tasks"] if t["step_key"].startswith(f"follow-{seq}-")}
+    assert perm.get("claude") == "full"            # Claude's own turn for Tarek keeps the access Tarek gave it
+    assert perm.get("reply1-claude") == "read"     # answering agy is conversation only
