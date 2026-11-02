@@ -57,7 +57,7 @@ async def guard(request: Request, call_next):
     resp.headers["X-Content-Type-Options"] = "nosniff"
     resp.headers["Referrer-Policy"] = "no-referrer"
     resp.headers["Content-Security-Policy"] = ("default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
-                                               "connect-src 'self'; frame-ancestors 'none'")
+                                               "media-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'")
     return resp
 
 
