@@ -266,6 +266,8 @@ details.more ul { margin: 6px 0 4px; padding-inline-start: 22px; }
 .opts-b .options > *:not(.mp) { grid-column: 1 / -1; }   /* model + effort sit side by side, everything else full width */
 .opts-b .options select, .opts-b .options input[type=text], .opts-b .options input[type=number] { width: 100%; box-sizing: border-box; min-width: 0; }
 .opts-b .kv { margin-bottom: 16px; }
+.opts-sub { font-size: 13.5px; margin: 4px 0 2px; }
+.opts-b .options .row { display: flex; gap: 8px; align-items: center; }
 .opts-show { white-space: nowrap; }
 .app.with-opts:not(.with-drawer) .opts-show { display: none; }
 .kv { display: grid; grid-template-columns: 120px 1fr; gap: 4px 10px; font-size: 13.5px; margin: 0; }

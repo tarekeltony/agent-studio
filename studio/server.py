@@ -249,10 +249,16 @@ async def voice_speak(request: Request):
         raise HTTPException(400, "unknown agent")
     st = load_settings()
     cid = (st.get("voices") or {}).get(agent) or config.DEFAULT_SETTINGS["voices"][agent]
-    sess = store.session(str(d.get("sid") or "")) if d.get("sid") else None
-    # Egyptian diacritics via Gemini only for a known, non-sensitive conversation (sensitive speech stays on this PC)
-    model = st.get("voice_tashkeel_model") if (st.get("voice_egyptian_tashkeel") and sess and not sess.get("sensitive")) else None
-    wav, note = await asyncio.to_thread(_voice_call, voice.speak, agent, str(d.get("text") or ""), cid, model)
+    text = str(d.get("text") or "")
+    # Egyptian diacritics via Gemini only when the SERVER can tie this text to an agent reply of a non-sensitive
+    # conversation (by its task id; the conversation the page names is never trusted). Otherwise speech stays local.
+    model = None
+    if st.get("voice_egyptian_tashkeel") and d.get("task_id"):
+        tsid, stored = store.task_message(str(d["task_id"]))
+        sess = store.session(tsid) if tsid else None
+        if sess and not sess.get("sensitive") and stored and stored.strip() == text.strip():
+            model = st.get("voice_tashkeel_model")
+    wav, note = await asyncio.to_thread(_voice_call, voice.speak, agent, text, cid, model)
     return Response(wav, media_type="audio/wav", headers={"X-Tashkeel": note})
 
 
@@ -515,6 +521,54 @@ async def post_message(sid: str, request: Request):
         raise HTTPException(400, "empty message")
     e = mgr.runner(sid).post_user(target, kind, text, d.get("reply_to"), spoken=bool(d.get("spoken")))
     return {"seq": e["seq"]}
+
+
+@app.patch("/api/sessions/{sid}/settings")
+async def update_session_settings(sid: str, request: Request):
+    """Tarek changes a conversation while it runs: per-agent access, model/effort, web search. Applies from the next
+    agent call; calls already running keep what they started with. Modes without an enforced write boundary need the
+    same explicit acknowledgement as at start."""
+    d = await request.json()
+    s = store.session(sid)
+    if not s:
+        raise HTTPException(404)
+    st = copy.deepcopy(s.get("settings") or {})
+    changed = []
+    if isinstance(d.get("modes"), dict):
+        modes = {**config.DEFAULT_SETTINGS["modes"], **(st.get("modes") or {})}
+        word = {"read": "read only", "work": "own folder", "full": "full access"}
+        for a, m in d["modes"].items():
+            if a in config.AGENTS and m in ("read", "work", "full") and modes.get(a) != m:
+                modes[a] = m
+                changed.append(f"{config.AGENT_LABEL[a]} may now: {word[m]}")
+        unenforced = [f"{a} {m}" for a, m in modes.items() if m == "full" or (a == "codex" and m == "work")]
+        if unenforced and not d.get("unenforced_ack"):
+            raise HTTPException(400, f"{', '.join(unenforced)} has no enforced write boundary. Tick the acknowledgement, "
+                                     "or keep read mode.")
+        st["modes"] = modes
+        st["unenforced_ack"] = bool(unenforced)
+    if isinstance(d.get("agent_models"), dict):
+        own = copy.deepcopy(st.get("agent_models") or config.DEFAULT_SETTINGS["agent_models"])
+        for a, v in d["agent_models"].items():
+            if a in config.AGENTS and isinstance(v, dict):
+                m, e = str(v.get("model") or "").strip(), str(v.get("effort") or "").strip()
+                try:
+                    models.validate(m, e)
+                except ValueError as ex:
+                    raise HTTPException(400, f"{config.AGENT_LABEL[a]}: {ex}")
+                old = own.get(a) or {}
+                if (old.get("model") or "", old.get("effort") or "") != (m, e):
+                    own[a] = {"model": m, "effort": e}
+                    changed.append(f"{config.AGENT_LABEL[a]}: {m or 'model as in Settings'}, {e or 'effort as in Settings'}")
+        st["agent_models"] = own
+    if "web" in d and bool(d["web"]) != bool(st.get("web")):
+        st["web"] = bool(d["web"])
+        changed.append("web search " + ("allowed" if st["web"] else "off"))
+    if changed:
+        store.update_session(sid, settings=st)
+        store.add_event(sid, "settings.changed", sender="you", meta={"changes": changed,
+                        "note": "applies from the next agent call; calls already running keep their settings"})
+    return {"changed": changed}
 
 
 @app.post("/api/sessions/{sid}/brief")

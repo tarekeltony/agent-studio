@@ -279,6 +279,17 @@ class Store:
                 self.meta.execute(f"UPDATE tasks SET {k}=? WHERE id=?", (v, task_id))
             self.meta.commit()
 
+    def task_message(self, task_id):
+        """(session id, the agent's own message text for this task) or (None, None). Used to decide, on the server,
+        whether a reply may be sent out for pronunciation: never trust the conversation the page names."""
+        r = self.meta.execute("SELECT session_id FROM tasks WHERE id=?", (task_id,)).fetchone()
+        if not r:
+            return None, None
+        for e in self.events(r[0]):
+            if e["type"] == "agent.message" and e.get("task_id") == task_id and (e.get("body") or {}).get("text"):
+                return r[0], e["body"]["text"]
+        return r[0], None
+
     def time_estimate(self, pattern, min_runs=5):
         """How long a first run of this kind of conversation took before (wall clock, first call start to last call end).
         Only finished, kept, non-sensitive, non-fixture conversations; follow-ups excluded. Fewer than min_runs: no figure."""

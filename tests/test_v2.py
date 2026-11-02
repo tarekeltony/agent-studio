@@ -629,17 +629,25 @@ def test_tashkeel_never_changes_words(monkeypatch):
 
 
 def test_sensitive_conversation_speech_never_goes_to_gemini(monkeypatch):
+    """The server decides from the reply's own task (never from a conversation id the page names)."""
     seen = []
     monkeypatch.setattr(_voice, "speak", lambda agent, text, cid, model=None: (seen.append(model) or (b"RIFF", "off")))
-    plain = create(mode="direct", coordinator="claude", request="Write one line.")
-    wait_any(plain)
-    r = c.post("/api/sessions", json={"request": "salary review", "sensitive": True,
-                                      "sensitive_authorization": "test authorization"}, headers=H)
-    secret = r.json()["id"]
-    for sid in (plain, secret, None):
-        assert c.post("/api/voice/speak", json={"agent": "claude", "text": "صباح الخير", "sid": sid}, headers=H).status_code == 200
-    assert seen[0] and seen[1] is None and seen[2] is None   # only the known, non-sensitive conversation uses Gemini
-    c.post(f"/api/sessions/{secret}/control", json={"action": "cancel"}, headers=H)
+    sid = create(mode="direct", coordinator="claude", request="Write one line.")
+    wait_any(sid)
+    m = next(e for e in events(sid) if e["type"] == "agent.message" and (e.get("body") or {}).get("text"))
+    say = lambda **kw: c.post("/api/voice/speak", json={"agent": "claude", **kw}, headers=H).status_code
+    assert say(text=m["body"]["text"], task_id=m["task_id"]) == 200            # a real reply of a normal conversation
+    assert say(text="something else entirely", task_id=m["task_id"]) == 200   # text that is not that reply
+    assert say(text=m["body"]["text"]) == 200                                  # no task id
+    assert say(text=m["body"]["text"], task_id="no-such-task") == 200
+    server.store.meta.execute("UPDATE sessions SET sensitive=1 WHERE id=?", (sid,))
+    server.store.meta.commit()
+    try:
+        assert say(text=m["body"]["text"], task_id=m["task_id"]) == 200        # the same reply once sensitive
+    finally:
+        server.store.meta.execute("UPDATE sessions SET sensitive=0 WHERE id=?", (sid,))
+        server.store.meta.commit()
+    assert seen[0] and seen[1:] == [None, None, None, None]
 
 
 def test_egyptian_pause_on_final_consonant():
@@ -647,3 +655,27 @@ def test_egyptian_pause_on_final_consonant():
     assert _voice._pausal("شَايِف") == "شَايِف" + sukun                      # not "shayfi"
     assert _voice._pausal("طَارِق!") == "طَارِق" + sukun + "!"               # punctuation stays after
     assert _voice._pausal("بُكْرَة") == "بُكْرَة" and _voice._pausal("كودكس") == "كودكس"   # final vowel / unvocalised word
+
+
+# ---------------------------------------------------------------- change a conversation while it runs (02-Nov)
+def test_settings_changed_mid_conversation_apply_to_the_next_call():
+    sid = create(mode="direct", coordinator="claude", request="Write one line.")
+    wait_any(sid)
+    assert specs_for(sid)[-1]["perm"] == "read"
+    url = f"/api/sessions/{sid}/settings"
+    assert c.patch(url, json={"modes": {"claude": "full"}}, headers=H).status_code == 400      # no acknowledgement
+    r = c.patch(url, json={"modes": {"claude": "work"}, "web": True,
+                           "agent_models": {"claude": {"model": "", "effort": "high"}}}, headers=H)
+    assert r.status_code == 200 and len(r.json()["changed"]) == 3
+    assert c.patch(url, json={"modes": {"claude": "work"}}, headers=H).json()["changed"] == []   # no-op
+    assert c.patch(url, json={"agent_models": {"codex": {"model": "", "effort": "ultra"}}}, headers=H).status_code == 400
+    n = len(specs_for(sid))
+    c.post(f"/api/sessions/{sid}/messages", json={"text": "Now save it.", "target": "claude", "kind": "message"}, headers=H)
+    t0 = time.time()
+    while len(specs_for(sid)) == n and time.time() - t0 < 10:
+        time.sleep(0.1)
+    wait_idle(sid)
+    nxt = specs_for(sid)[n]
+    assert nxt["perm"] == "work" and nxt["web"] is True and nxt["effort"] == "high"
+    assert any(e["type"] == "settings.changed" for e in events(sid))
+    assert c.patch("/api/sessions/nope/settings", json={"web": True}, headers=H).status_code == 404

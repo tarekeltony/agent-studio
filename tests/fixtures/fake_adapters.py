@@ -136,5 +136,6 @@ class FakeAdapter:
         self.calls.append((spec.agent, spec.task_id, json.loads(json.dumps(spec.brief))))
         self.specs.append({"agent": spec.agent, "task_id": spec.task_id, "resume": spec.resume_session,
                            "new_id": spec.new_session_id, "title": spec.title, "workspace": spec.workspace,
-                           "no_native": spec.no_native_history, "model": spec.model, "effort": spec.effort})
+                           "no_native": spec.no_native_history, "model": spec.model, "effort": spec.effort,
+                           "perm": spec.perm_mode, "web": spec.web})
         return FakeHandle(spec, on_event)

@@ -281,6 +281,7 @@ class SessionRunner:
                 with self.lock:
                     self.handles.pop(task_id, None)
         finally:
+            ended = time.time()     # when the process ended (before the slot is released and any bookkeeping)
             if slot:
                 slot.release()
             self.native_after(task_id, agent, ns, locals().get("env") or {}, usage)
@@ -288,7 +289,7 @@ class SessionRunner:
         pr = env.get("peer_result") or {}
         status = classify(env, text)
         u = {**usage, **{k: v for k, v in (env.get("usage") or {}).items() if k not in ("token_detail",)}}
-        self.store.update_task(task_id, status=status, ended=time.time(), enforcement=env.get("enforcement"), usage=u,
+        self.store.update_task(task_id, status=status, ended=ended, enforcement=env.get("enforcement"), usage=u,
                                outcome={k: env.get(k) for k in ("transport", "task_status", "tripwire", "error", "duration_s",
                                                                 "workspace", "attempts")})
         self.store.put_task_io(self.sid, task_id, result={"text": text, "peer_result": pr})

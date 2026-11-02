@@ -94,9 +94,10 @@ async function loadSessions() {
 async function loadHealth() { try { S.health = await api('/api/health'); } catch (_) {} renderConn(); }
 async function openSession(sid, push = true) {
   if (S.es) { S.es.close(); S.es = null; }
-  Object.assign(S, { sid, sess: null, events: [], lastSeq: 0, native: null, target: 'all', msgAtts: [], focusAgent: null, draft: '', hold: false, lastNote: '' });
+  Object.assign(S, { sid, sess: null, events: [], lastSeq: 0, native: null, target: 'all', msgAtts: [], focusAgent: null, draft: '', hold: false, lastNote: '', soDraft: null });
   if (push) history.replaceState(null, '', '#' + sid);
   closeRail();
+  if (VM.on) VM.queue = [];   // replies queued for the previous conversation are never spoken here
   try {
     S.sess = await api(`/api/sessions/${sid}`);
     S.events = await api(`/api/sessions/${sid}/events`);
@@ -187,6 +188,7 @@ function noteFor(e) {
     case 'service.stopping': return ['warn', 'The app was closing, so running agent calls were stopped.'];
     case 'artifact.rejected': return ['warn', "A file outside the agent's own folder was not imported."];
     case 'brief.updated': return ['', 'Criteria updated. Calls already running keep their original instructions.'];
+    case 'settings.changed': return ['', `You changed: ${(m.changes || []).join('; ')}. It applies from the next agent call.`];
     default: return null;
   }
 }
@@ -315,7 +317,9 @@ function renderOptsPanel(force) {
     b.innerHTML = `<p class="lead">For the conversation you are about to start.</p>${optionsHtml()}`;
     if (!S.models && !S.modelsAsked) { S.modelsAsked = true; loadModels().then(() => { if (!S.sid && $('optsPanel')) renderOptsPanel(true); }); }
   } else {
+    if (!force && b.dataset.key === key && $('sessOptsForm')) return;   // keep what Tarek is changing
     b.innerHTML = sessionSetupHtml(S.sess);
+    if (!S.models && !S.modelsAsked) { S.modelsAsked = true; loadModels().then(() => { if (S.sid === key) { readSessDraft(); renderOptsPanel(true); } }); }
   }
   b.dataset.key = key;
 }
@@ -333,9 +337,42 @@ function sessionSetupHtml(s) {
       return [LABEL[a], `${ACCESS[(st.modes || {})[a]] || ACCESS.read}; ${m.model || 'model as in Settings'}; ${m.effort ? m.effort + ' effort' : 'effort as in Settings'}`]; }),
     ['Web search', st.web ? 'Allowed' : 'Off'],
     ['Sensitive', s.sensitive ? 'Yes, kept in memory only' : 'No']];
-  return `<p class="lead">How this conversation was set up. It is fixed once a conversation starts; to change it, start a new one.</p>
-    <dl class="kv">${rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>
-    <button class="btn" data-act="newconv" type="button">New conversation</button>`;
+  const fixed = rows.filter(([k]) => ['How they work', 'Final answer by', 'Rounds limit', 'Agents', 'Sensitive'].includes(k));
+  const d = sessDraft(s);
+  const unenforced = Object.entries(d.modes).filter(([a, m]) => m === 'full' || (a === 'codex' && m === 'work'));
+  const sel = (id, val, opts) => `<select id="${id}">${opts.map(([v, l]) => `<option value="${v}"${v === val ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
+  return `<dl class="kv">${fixed.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>
+    <h3 class="opts-sub">Change during the conversation</h3>
+    <p class="lead">Applies from the next agent call; a reply already being written keeps its settings.</p>
+    <div class="options" id="sessOptsForm">
+      ${AGENTS.map((a) => `<label>${LABEL[a]} may${sel('soMode_' + a, d.modes[a] || 'read', [['read', 'read only (enforced)'], ['work', 'create files in its own folder'], ['full', 'full access (not enforced)']])}</label>`).join('')}
+      ${modelPickers('so', d.models, () => 'As in Settings')}
+      <label class="row"><input id="soWeb" type="checkbox"${d.web ? ' checked' : ''}> Allow web search</label>
+      ${unenforced.length ? `<label class="row warnline"><input id="soAck" type="checkbox"${d.ack ? ' checked' : ''}> I understand ${esc(unenforced.map(([a, m]) => LABEL[a] + ' ' + m).join(', '))} has no enforced write boundary.</label>` : ''}
+      <div class="row"><button class="btn primary" data-act="applySessOpts" type="button">Apply</button><button class="btn" data-act="newconv" type="button">New conversation</button></div>
+    </div>`;
+}
+// What Tarek is changing in an open conversation (kept until applied or another conversation is opened)
+function sessDraft(s) {
+  if (!S.soDraft || S.soDraft.sid !== s.id) {
+    const st = s.settings || {};
+    S.soDraft = { sid: s.id, modes: { claude: 'read', codex: 'read', agy: 'read', ...(st.modes || {}) },
+      models: JSON.parse(JSON.stringify(st.agent_models || {})), web: !!st.web, ack: false };
+  }
+  return S.soDraft;
+}
+function readSessDraft() {
+  const d = S.soDraft; if (!d || !$('sessOptsForm')) return;
+  AGENTS.forEach((a) => { if ($('soMode_' + a)) d.modes[a] = $('soMode_' + a).value; });
+  d.models = readPickers('so'); d.web = $('soWeb').checked; d.ack = $('soAck') ? $('soAck').checked : false;
+}
+async function applySessOpts() {
+  readSessDraft(); const d = S.soDraft; if (!d || d.sid !== S.sid) return;
+  try {
+    const r = await api(`/api/sessions/${S.sid}/settings`, { method: 'PATCH', body: JSON.stringify({ modes: d.modes, agent_models: d.models, web: d.web, unenforced_ack: d.ack }) });
+    toast(r.changed.length ? 'Done: applies from the next agent call.' : 'Nothing changed.');
+    S.sess = await api(`/api/sessions/${S.sid}`); S.soDraft = null; renderOptsPanel(true); scheduleRefresh();
+  } catch (e) { toast(e.message, true); }
 }
 
 function setRailHidden(hidden) {
@@ -879,6 +916,7 @@ document.addEventListener('click', async (ev) => {
     case 'opts': return toggleOpts();
     case 'hold': return S.hold ? releaseHold() : (keepDraft(), S.hold = true, renderComposer(), $('box') && $('box').focus());
     case 'newconv': return newConversation();
+    case 'applySessOpts': return applySessOpts();
     case 'stop': return control('cancel');
     case 'finish': return control('synthesize');
     case 'pause': return control('pause');
@@ -917,6 +955,7 @@ document.addEventListener('input', (ev) => {
   if (el.id === 'search') { S.q = el.value; clearTimeout(S._qT); S._qT = setTimeout(loadSessions, 250); }
 });
 document.addEventListener('change', (ev) => {
+  if (ev.target.closest && ev.target.closest('#sessOptsForm')) { readSessDraft(); if (/^soMode_/.test(ev.target.id)) renderOptsPanel(true); return; }
   if (ev.target.closest && ev.target.closest('#optsPanel')) { readOpts(); keepDraft(); if (['optSens', 'optMode_codex', 'optMode_claude', 'optMode_agy'].includes(ev.target.id)) renderOptsPanel(true); previewRoute(); }
 });
 document.addEventListener('keydown', (ev) => {
@@ -1038,7 +1077,7 @@ VM.enqueue = function (agent, text, taskId) {
 };
 VM.prefetch = function () {
   VM.queue.filter((q) => !q.wav).slice(0, 2).forEach((q) => {
-    q.wav = fetch('/api/voice/speak', { method: 'POST', headers: { 'X-Studio-Token': TOKEN, 'Content-Type': 'application/json' }, body: JSON.stringify({ agent: q.agent, text: q.text, sid: S.sid }) })
+    q.wav = fetch('/api/voice/speak', { method: 'POST', headers: { 'X-Studio-Token': TOKEN, 'Content-Type': 'application/json' }, body: JSON.stringify({ agent: q.agent, text: q.text, task_id: q.taskId }) })
       .then((r) => (r.ok ? r.blob() : null)).catch(() => null);
   });
 };

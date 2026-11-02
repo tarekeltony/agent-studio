@@ -316,7 +316,7 @@ def test_codex_calls_are_serialised_service_wide():
         assert wait(sid)["status"] == "completed_unverified"
     waits = sum(1 for sid in sids for e in events(sid) if e["type"] == "dispatch.waiting")
     spans = sorted((t["started"], t["ended"]) for sid in sids for t in c.get(f"/api/sessions/{sid}", headers=H).json()["tasks"])
-    assert all(spans[i][1] <= spans[i + 1][0] + 0.05 for i in range(len(spans) - 1)), "codex runs overlapped"
+    assert all(spans[i][1] <= spans[i + 1][0] + 0.05 for i in range(len(spans) - 1)), f"codex runs overlapped {spans} " + str([[(t["id"][-12:], t["agent"], t["status"]) for t in c.get(f"/api/sessions/{sid}", headers=H).json()["tasks"]] for sid in sids])
 
 
 def test_agent_file_outside_its_workspace_is_not_imported():
