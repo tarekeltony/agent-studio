@@ -180,6 +180,9 @@ details.more ul { margin: 6px 0 4px; padding-inline-start: 22px; }
 .body.clamp { max-height: 20.5em; overflow: hidden; position: relative; }
 .body.clamp::after { content: ""; position: absolute; inset-inline: 0; bottom: 0; height: 3em; background: linear-gradient(transparent, var(--paper)); }
 .showmore { border: 0; background: none; color: var(--teal); font-size: 13px; padding: 2px 0; text-decoration: underline; }
+.replytools { display: flex; align-items: center; gap: 14px; margin-top: 4px; }
+.copyreply { border: 0; background: none; color: var(--ink-3); font-size: 13px; padding: 2px 0; margin-inline-start: auto; cursor: pointer; }
+.copyreply:hover, .copyreply:focus-visible { color: var(--teal); text-decoration: underline; }
 .livebar { font-size: 13px; color: var(--warn); display: flex; gap: 6px; align-items: center; }
 .elapsed { font-variant-numeric: tabular-nums; color: var(--ink-3); }
 .elapsed.slow:not(.short) { color: var(--warn); font-weight: 600; }

@@ -502,9 +502,12 @@ function taskBubble(it) {
     const text = stripContract((msg.body && msg.body.text) || '');
     const long = text.split('\n').length > 14 || text.length > 1400;
     const open = S.expanded.has(it.task);
+    if (text) REPLY_TEXT.set(it.task, text);
+    const tools = (long ? `<button class="showmore" data-expand="${esc(it.task)}" type="button">${open ? 'Show less' : 'Show more'}</button>` : '')
+      + (text ? `<button class="copyreply" data-copyreply="${esc(it.task)}" type="button" title="Copy this reply">Copy</button>` : '');
     return `<div class="msg">${av(it.agent)}<div class="bubble${bad ? ' failed' : ''}">${head}
       <div class="body${long && !open ? ' clamp' : ''}">${text ? rich(text) : '<span class="sub">(no text)</span>'}</div>
-      ${long ? `<button class="showmore" data-expand="${esc(it.task)}" type="button">${open ? 'Show less' : 'Show more'}</button>` : ''}</div></div>`;
+      ${tools ? `<div class="replytools">${tools}</div>` : ''}</div></div>`;
   }
   if (status === 'running' || status === 'queued') {
     const live = it.chunks ? plain(it.chunks.slice(-1200)) : '';
@@ -916,6 +919,20 @@ async function testAgent(a, btn) {
   catch (e) { btn.textContent = 'Failed'; toast(e.message, true); }
 }
 function closeRail() { $('app').classList.remove('rail-open'); }
+// Copy a reply as its original text (Markdown kept), so it pastes cleanly into Word, email or another agent.
+const REPLY_TEXT = new Map();   // task id -> reply text, filled as replies are drawn
+function copyText(text, done) {
+  if (!text) { toast('Nothing to copy', true); return; }
+  const fallback = () => {
+    const ta = document.createElement('textarea');
+    ta.value = text; ta.setAttribute('readonly', ''); ta.style.cssText = 'position:fixed;top:-1000px;opacity:0';
+    document.body.appendChild(ta); ta.select();
+    let ok = false; try { ok = document.execCommand('copy'); } catch (_) {}
+    ta.remove(); ok ? toast(done) : toast('Could not copy', true);
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(() => toast(done), fallback);
+  else fallback();
+}
 function keepDraft() { if ($('box')) S.draft = $('box').value; }
 
 // ---------------------------------------------------------------- events
@@ -962,7 +979,8 @@ document.addEventListener('click', async (ev) => {
   if (d.tab) { S.tab = d.tab; renderDrawer(); if (d.tab === 'history') loadNative(); return; }
   if (d.agent) { S.focusAgent = d.agent; setDrawer(true, 'history'); return; }
   if (d.preview) return previewFile(d.preview);
-  if (d.copy) { navigator.clipboard.writeText(d.copy).then(() => toast('Copied')); return; }
+  if (d.copy) { copyText(d.copy, 'Copied'); return; }
+  if (d.copyreply) { copyText(REPLY_TEXT.get(d.copyreply) || '', 'Reply copied'); return; }
   if (d.check) return testAgent(d.check, t);
   if (d.openfolder) { try { await post(`/api/artifacts/${d.openfolder}/open-folder`); } catch (e) { toast(e.message, true); } return; }
   if (d.openNative) {
@@ -986,7 +1004,7 @@ document.addEventListener('click', async (ev) => {
     case 'resume': return control('resume');
     case 'confirm': return control('confirm');
     case 'details': return setDrawer(!S.drawer);
-    case 'copy-final': { const f = model().final; navigator.clipboard.writeText(stripContract((f && f.body && f.body.text) || '')).then(() => toast('Final answer copied')); return; }
+    case 'copy-final': { const f = model().final; copyText(stripContract((f && f.body && f.body.text) || ''), 'Final answer copied'); return; }
     case 'save-settings': return saveSettings();
     case 'delete':
       modal('Delete this conversation?', "<p>It is removed from Agent Studio. Files already saved stay in the files folder, and each agent's own copy stays in that agent's history.</p>",
