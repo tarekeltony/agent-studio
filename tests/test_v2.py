@@ -1048,3 +1048,23 @@ def test_quota_is_not_inferred_from_an_answer_or_a_normal_run():
                        "stderr_tail": "rate limit"}) is None
     q = quota_info({"transport": "exit_3", "stderr_tail": "RESOURCE_EXHAUSTED code 429. Resets in 9999h0m0s"})
     assert q["until"] - time.time() <= 7 * 86400 + 1                     # capped at a week
+
+
+def test_models_report_each_agents_own_default_model_and_effort(tmp_path, monkeypatch):
+    """The header shows every agent's model and effort; with nothing chosen, the agent's own configured default."""
+    import json as _j
+    from studio import config as _c, models as _m
+    (tmp_path / ".claude").mkdir()
+    (tmp_path / ".claude" / "settings.json").write_text(_j.dumps({"model": "opus", "effortLevel": "xhigh"}), encoding="utf-8")
+    (tmp_path / ".codex").mkdir()
+    (tmp_path / ".codex" / "config.toml").write_text('model = "gpt-x"\nmodel_reasoning_effort = "high"\n', encoding="utf-8")
+    (tmp_path / ".gemini" / "antigravity-cli").mkdir(parents=True)
+    (tmp_path / ".gemini" / "antigravity-cli" / "settings.json").write_text(_j.dumps({"model": "Gemini 4 Argon (High)"}), encoding="utf-8")
+    monkeypatch.setattr(_c, "HOME", tmp_path)
+    monkeypatch.setenv("STUDIO_TEST_FIXTURES", "1")
+    c = _m.catalog()
+    assert (c["claude"]["own_model"], c["claude"]["own_effort"]) == ("opus", "xhigh")
+    assert (c["codex"]["own_model"], c["codex"]["own_effort"]) == ("gpt-x", "high")
+    assert (c["agy"]["own_model"], c["agy"]["own_effort"]) == ("Gemini 4 Argon (High)", "high")
+    (tmp_path / ".claude" / "settings.json").write_text(_j.dumps({"effortLevel": "bogus"}), encoding="utf-8")
+    assert _m.catalog()["claude"]["own_effort"] is None

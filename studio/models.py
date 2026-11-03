@@ -32,14 +32,16 @@ def validate(model, effort):
 
 
 def _claude():
-    cur = None
+    cur = eff = None
     try:
-        cur = json.loads((config.HOME / ".claude" / "settings.json").read_text(encoding="utf-8")).get("model")
+        d = json.loads((config.HOME / ".claude" / "settings.json").read_text(encoding="utf-8"))
+        cur, eff = d.get("model"), d.get("effortLevel")
     except Exception:
         pass
-    return {"models": [{"id": "fable", "label": "Fable (latest)"}, {"id": "opus", "label": "Opus (latest)"},
+    eff = eff if eff in EFFORTS else None
+    return {"own_model": cur, "own_effort": eff, "models": [{"id": "fable", "label": "Fable (latest)"}, {"id": "opus", "label": "Opus (latest)"},
                        {"id": "sonnet", "label": "Sonnet (latest)"}],
-            "efforts": EFFORTS, "default_model": cur or "Claude Code's own default", "default_effort": "Claude Code's own default",
+            "efforts": EFFORTS, "default_model": cur or "Claude Code's own default", "default_effort": eff or "Claude Code's own default",
             "source": "claude --help"}
 
 
@@ -60,7 +62,8 @@ def _codex():
         cur_m, cur_e = t.get("model"), t.get("model_reasoning_effort")
     except Exception:
         pass
-    return {"models": models, "efforts": EFFORTS, "default_model": cur_m or "Codex's own default",
+    return {"own_model": cur_m, "own_effort": cur_e if cur_e in EFFORTS else None,
+            "models": models, "efforts": EFFORTS, "default_model": cur_m or "Codex's own default",
             "default_effort": (cur_e if cur_e in EFFORTS else None) or "Codex's own default",
             "source": "~/.codex/models_cache.json and config.toml; 'ultra' (sub-agent delegation) is never offered"}
 
@@ -95,8 +98,11 @@ def _agy_entry():
         cur = json.loads((config.HOME / ".gemini" / "antigravity-cli" / "settings.json").read_text(encoding="utf-8")).get("model")
     except Exception:
         pass
-    return {"models": models, "loading": loading and not models, "error": err, "efforts": EFFORTS,
-            "default_model": cur or "agy's own default", "default_effort": "agy's own default", "source": "agy models"}
+    m = re.search(r"\((low|medium|high|xhigh|max)\)\s*$", cur or "", re.I)   # agy names carry it: "Gemini 4 Argon (High)"
+    eff = m.group(1).lower() if m else None
+    return {"own_model": cur, "own_effort": eff, "models": models, "loading": loading and not models, "error": err,
+            "efforts": EFFORTS, "default_model": cur or "agy's own default", "default_effort": eff or "agy's own default",
+            "source": "agy models"}
 
 
 def catalog():

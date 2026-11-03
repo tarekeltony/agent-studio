@@ -99,6 +99,9 @@ button { cursor: pointer; }
 .chip:hover { border-color: var(--ink-3); }
 .chip .av { width: 20px; height: 20px; font-size: 11px; }
 .chip .st { color: var(--ink-3); }
+.chip .ctext { display: flex; flex-direction: column; align-items: flex-start; line-height: 1.2; }
+.chip .mline { font-size: 11px; color: var(--ink-3); white-space: nowrap; }
+.chip:has(.mline) { border-radius: 16px; padding-block: 3px; }
 .chip.working { border-color: #e3b04b; background: #fff8e8; }
 .chip.working .st { color: var(--warn); }
 .btn { border: 1px solid var(--line); background: var(--paper); border-radius: 8px; padding: 7px 12px; font-size: 14px; }

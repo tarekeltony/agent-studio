@@ -100,7 +100,8 @@ async function loadSessions() {
   try { S.sessions = await api('/api/sessions' + (S.q ? `?q=${encodeURIComponent(S.q)}` : '')); } catch (e) { return; }
   renderRail();
 }
-async function loadHealth() { try { S.health = await api('/api/health'); } catch (_) {} try { S.appSt = await api('/api/settings'); } catch (_) {} try { S.limits = await api('/api/agents/limits'); } catch (_) {} renderConn(); }
+async function loadHealth() { try { S.health = await api('/api/health'); } catch (_) {} try { S.appSt = await api('/api/settings'); } catch (_) {} try { S.limits = await api('/api/agents/limits'); } catch (_) {} renderConn();
+  if (!S.models) loadModels().then(() => { if (S.sess) { scheduleRender(); } }); }
 // Tarek 02-Nov: full access + web search by default, no acknowledgement (Settings switch; on unless turned off)
 function fullStanding() { return !S.appSt || S.appSt.full_access_standing !== false; }
 async function openSession(sid, push = true) {
@@ -402,6 +403,21 @@ function renderConn() {
 
 // ---------------------------------------------------------------- render: header
 // Members: every agent in the conversation (all three by default), not only the ones the first request used.
+// Model and effort an agent's next call uses: the conversation's own choice, else Settings, else the agent's own default.
+function agentModel(a) {
+  const own = (((S.sess && S.sess.settings) || {}).agent_models || {})[a] || {};
+  const app = ((S.appSt || {}).agent_models || {})[a] || {};
+  const def = (S.models || {})[a] || {};
+  return { model: own.model || app.model || def.own_model || '', effort: own.effort || app.effort || def.own_effort || '' };
+}
+// Header chip line: agy names carry the effort already ("Gemini 4 Argon (High)"), so it is not said twice.
+function chipModel(a) {
+  const m = agentModel(a), effort = m.effort ? m.effort + ' effort' : '';
+  const model = m.model.replace(/\s*\((low|medium|high|xhigh|max)\)\s*$/i, (x, e) => (m.effort && e.toLowerCase() === m.effort ? '' : x));
+  const t = [model, effort].filter(Boolean).join(' · ');
+  return t ? `<span class="mline" title="${esc(LABEL[a])}'s next call: ${esc(mtagText(m.model, m.effort))}">${esc(t)}</span>` : '';
+}
+function mtagText(model, effort) { return [model, effort ? effort + ' effort' : ''].filter(Boolean).join(' · '); }
 function participants() { const r = (S.sess && S.sess.routing) || {}; return r.members || r.participants || []; }
 function isGroup(s) { return ((s && s.routing) || {}).pattern === 'group'; }
 function statusWord(s) {
@@ -429,7 +445,7 @@ function renderHeader() {
     if (ph) extra = ' · ' + ph;
   }
   $('status').innerHTML = `<span class="dot ${cls}"></span>${esc(word + extra)}`;
-  $('chips').innerHTML = participants().map((a) => { const [c, w, t0] = agentState(a); return `<button class="chip ${c}" data-agent="${a}" type="button" title="${LABEL[a]}: ${esc(w)}. Click to see ${LABEL[a]}'s own history.">${av(a)}<span>${LABEL[a]}</span><span class="st">${esc(w)}${t0 ? ' ' + since(t0, 'short') : ''}</span></button>`; }).join('');
+  $('chips').innerHTML = participants().map((a) => { const [c, w, t0] = agentState(a); return `<button class="chip ${c}" data-agent="${a}" type="button" title="${LABEL[a]}: ${esc(w)}. Click to see ${LABEL[a]}'s own history.">${av(a)}<span class="ctext"><span>${LABEL[a]} <span class="st">${esc(w)}${t0 ? ' ' + since(t0, 'short') : ''}</span></span>${chipModel(a)}</span></button>`; }).join('');
   const busy = s.live && s.live.busy;
   const synthStarted = (s.tasks || []).some((t) => (t.step_key || '').startsWith('synthesis') || t.step_key === 'team-integrate');
   let act = '';
@@ -494,7 +510,9 @@ function taskBubble(it) {
   const to = msg && msg.recipient && msg.recipient !== it.agent ? recipientLabel(msg.recipient) : '';   // older records addressed some replies to the sender itself
   const roleTxt = String(it.role || '').replace(/^round \d+: /, '');
   const bad = ['failed', 'blocked', 'timeout'].includes(status);
-  const mtag = it.model || it.effort ? `<span class="mtag" title="Model and reasoning effort used for this call">${esc([it.model, it.effort].filter(Boolean).join(' · '))}</span>` : '';
+  const def = (S.models || {})[it.agent] || {};   // the runtime's own report of the model wins; "" means the agent's default
+  const mtxt = mtagText(t.model || it.model || def.own_model || '', it.effort || def.own_effort || '');
+  const mtag = mtxt ? `<span class="mtag" title="Model and reasoning effort for this call${it.effort ? '' : ' (effort: the agent own default)'}">${esc(mtxt)}</span>` : '';
   const head = `<div class="meta"><b>${esc(LABEL[it.agent] || it.agent)}</b>${to ? `<span>→ ${esc(to)}</span>` : ''}<span>${esc(roleTxt)}</span>${mtag}
     ${!['completed', 'running', 'queued'].includes(status) ? `<span class="badge ${bad ? 'bad' : 'warn'}">${esc(TASK_WORD[status] || status)}</span>` : ''}
     <span class="when">${esc(clock((msg && msg.ts) || it.ts))}${t.started && t.ended ? ' · ' + dur(t.ended - t.started) : ''}</span></div>`;
