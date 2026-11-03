@@ -121,7 +121,12 @@ def short_error(env):
 
 def quota_info(env):
     """None, or {"until": epoch seconds, "note": provider's words} when the call failed on a quota or rate limit."""
-    if (env.get("task_status") or "") == "done":
+    # Only a call that FAILED with no answer at all counts: an answer or a run that ended normally may merely quote
+    # such words (a document about rate limits), and a wrong limit would sideline the agent everywhere.
+    if (env.get("task_status") or "") == "done" or str(env.get("result_text") or "").strip():
+        return None
+    tr = str(env.get("transport") or "")
+    if not (tr.startswith("exit_") or tr in ("startup_error", "no_envelope", "error")):
         return None
     src = " ".join(str(env.get(k) or "") for k in ("error", "stderr_tail"))
     if not QUOTA_RX.search(src):
@@ -137,6 +142,7 @@ def quota_info(env):
             secs = int(m.group(1)) * {"day": 86400, "hour": 3600, "hr": 3600, "minute": 60, "min": 60}[m.group(2).lower()]
     if not secs:
         secs = 600 if re.search(r"rate[ _-]?limit|too many requests", src, re.I) else 3600
+    secs = min(secs, 7 * 86400)      # never trust a longer reset than a week from text output (Try again clears it)
     return {"until": time.time() + secs, "note": short_error(env) or "quota or rate limit reached"}
 
 

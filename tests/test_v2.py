@@ -1037,5 +1037,14 @@ def test_quota_message_parsing():
     assert q and 2 * 3600 + 290 < q["until"] - time.time() <= 2 * 3600 + 300
     assert short_error(env).startswith("RESOURCE_EXHAUSTED")
     assert quota_info({"transport": "exit_1", "stderr_tail": "Traceback: KeyError"}) is None
-    assert 500 < quota_info({"error": "429 Too Many Requests: rate limit"})["until"] - time.time() <= 600
+    assert 500 < quota_info({"transport": "exit_1", "error": "429 Too Many Requests: rate limit"})["until"] - time.time() <= 600
     assert quota_info({"task_status": "done", "stderr_tail": "rate limit"}) is None
+
+
+def test_quota_is_not_inferred_from_an_answer_or_a_normal_run():
+    from studio.orchestrator import quota_info
+    assert quota_info({"transport": "ok", "task_status": "partial", "stderr_tail": "429 rate limit"}) is None
+    assert quota_info({"transport": "exit_1", "result_text": "The API has a rate limit of 10/s",
+                       "stderr_tail": "rate limit"}) is None
+    q = quota_info({"transport": "exit_3", "stderr_tail": "RESOURCE_EXHAUSTED code 429. Resets in 9999h0m0s"})
+    assert q["until"] - time.time() <= 7 * 86400 + 1                     # capped at a week
