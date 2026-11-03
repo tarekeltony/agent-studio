@@ -98,6 +98,57 @@ def classify(env, text):
     return "partial"   # partial, timeout_partial, unreported (answered without the contract), missing artifacts
 
 
+# An agent's plan or provider refused because its quota or rate limit is used up (03-Nov: agy, Google 429
+# "Individual quota reached ... Resets in 120h39m44s"). Read from the CLI's error output only, never from the answer text.
+QUOTA_RX = re.compile(r"RESOURCE_EXHAUSTED|\bcode 429\b|\b429\b.{0,40}(quota|limit|too many)|quota (reached|exceeded)|"
+                      r"insufficient_quota|usage[ _]limit|hit your (usage )?limit|rate[ _-]?limit(ed)?\b|too many requests",
+                      re.I)
+RESET_HMS = re.compile(r"resets? in\s*(?:(\d+)\s*h)?\s*(?:(\d+)\s*m)?\s*(?:(\d+)\s*s)?", re.I)
+RESET_WORDS = re.compile(r"(?:try again|resets?) in\s+(\d+)\s*(day|hour|hr|minute|min)s?", re.I)
+
+
+def short_error(env):
+    """One readable line from a failed call: the CLI's own short error if it gave one, else its last error line."""
+    if env.get("error"):
+        return str(env["error"])[:400]
+    tail = str(env.get("stderr_tail") or "")
+    m = re.search(r'"short_error"\s*:\s*"((?:[^"\\]|\\.)*)"', tail)
+    if m:
+        return m.group(1).replace('\\"', '"')[:400]
+    lines = [ln.strip() for ln in tail.splitlines() if ln.strip()]
+    return lines[-1][:400] if lines else ""
+
+
+def quota_info(env):
+    """None, or {"until": epoch seconds, "note": provider's words} when the call failed on a quota or rate limit."""
+    if (env.get("task_status") or "") == "done":
+        return None
+    src = " ".join(str(env.get(k) or "") for k in ("error", "stderr_tail"))
+    if not QUOTA_RX.search(src):
+        return None
+    secs = None
+    m = RESET_HMS.search(src)
+    if m and any(m.groups()):
+        h, mi, s = (int(x or 0) for x in m.groups())
+        secs = h * 3600 + mi * 60 + s
+    else:
+        m = RESET_WORDS.search(src)
+        if m:
+            secs = int(m.group(1)) * {"day": 86400, "hour": 3600, "hr": 3600, "minute": 60, "min": 60}[m.group(2).lower()]
+    if not secs:
+        secs = 600 if re.search(r"rate[ _-]?limit|too many requests", src, re.I) else 3600
+    return {"until": time.time() + secs, "note": short_error(env) or "quota or rate limit reached"}
+
+
+def until_text(ts):
+    left = max(0, int(ts - time.time()))
+    d, h, m = left // 86400, left % 86400 // 3600, left % 3600 // 60
+    return f"{d} days {h} hours" if d else (f"{h} hours {m} minutes" if h else f"{max(m, 1)} minutes")
+
+
+GROUP_ROLES = ("group conversation", "independent drafter")   # turns that belong to that agent: never handed to another
+
+
 def ctx_tokens(u):
     """Approximate size of the context a call carried (input side), from whatever the runtime reported."""
     u = u or {}
@@ -135,6 +186,7 @@ class SessionRunner:
         self.lock = threading.RLock()
         self.call_count = 0
         self.threads = {}         # native thread key -> {native_id, busy, mode, fp, tokens, kind}
+        self.late = []            # (retry spec, Result): calls Tarek re-ran, waiting to be folded into the final answer
 
     # ------------------------------------------------------------------ small helpers
     @property
@@ -183,7 +235,12 @@ class SessionRunner:
 
     # ------------------------------------------------------------------ the one way an agent is invoked
     def call(self, agent, role, msg_type, task, round, step_key, context=None, expected=None, recipient=None,
-             extra_contract="", allow_consult=False, follow_up=False, thread="main", perm_override=None, voice=False):
+             extra_contract="", allow_consult=False, follow_up=False, thread="main", perm_override=None, voice=False,
+             force=False, avoid=()):
+        """force: Tarek chose this agent himself (a retry), so a recorded quota limit does not stop the call.
+        avoid: agents that must not take this call over (e.g. the author of the answer being verified)."""
+        kw = dict(context=context, expected=expected, recipient=recipient, extra_contract=extra_contract,
+                  allow_consult=allow_consult, follow_up=follow_up, thread=thread, perm_override=perm_override, voice=voice)
         reuse = self.store.find_step(self.sid, step_key)
         if reuse and not follow_up:
             io = self.store.task_io(self.sid, reuse["id"])
@@ -199,6 +256,17 @@ class SessionRunner:
         self.wait_boundary()
         if getattr(self, "halted", None):
             raise Halted()
+        lim = None if force else self.mgr.limited(agent)
+        if lim:   # known to be out of quota: do not spend a call finding that out again
+            sub = self.substitute(agent, role, avoid)
+            self.ev("agent.unavailable", round=round, meta={"agent": agent, "until": lim["until"], "to": sub,
+                    "note": f"{config.AGENT_LABEL[agent]} is out of quota for about {until_text(lim['until'])} "
+                            f"({lim['note']}). " + (f"{config.AGENT_LABEL[sub]} does this part instead." if sub else
+                                                    "Nobody else can take this part, so it is skipped.")})
+            if sub:
+                return self.call(sub, f"{role} (for {config.AGENT_LABEL[agent]})", msg_type, task, round,
+                                 f"{step_key}-{sub}", avoid=tuple(avoid) + (agent,), **kw)
+            return Result(None, agent, "blocked", "", {}, {"error": f"out of quota: {lim['note']}"})
         st = self.settings()
         s = self.s
         b = self.brief()
@@ -330,6 +398,14 @@ class SessionRunner:
         text = env.get("result_text") or ""
         pr = env.get("peer_result") or {}
         status = classify(env, text)
+        quota = quota_info(env) if status not in ("completed", "cancelled") else None
+        if status in ("failed", "blocked", "partial", "timeout") and not env.get("error") and short_error(env):
+            env = {**env, "error": short_error(env)}     # the card shows why, not just "Failed" (03-Nov)
+        if quota:
+            self.mgr.set_limit(agent, quota)
+            env = {**env, "error": f"out of quota for about {until_text(quota['until'])}: {quota['note']}"}
+        elif force and status in ("completed", "partial"):
+            self.mgr.clear_limit(agent)
         u = {**usage, **{k: v for k, v in (env.get("usage") or {}).items() if k not in ("token_detail",)}}
         self.store.update_task(task_id, status=status, ended=ended, enforcement=env.get("enforcement"), usage=u,
                                outcome={k: env.get(k) for k in ("transport", "task_status", "tripwire", "error", "duration_s",
@@ -363,6 +439,15 @@ class SessionRunner:
                 "off in Settings, or start the conversation with an authorization, then send again.")})
             raise Halted()
         res = Result(task_id, agent, status, text, pr, env)
+        if quota and not text.strip() and not force:      # a retry Tarek aimed at this agent stays with it
+            sub = self.substitute(agent, role, avoid)
+            self.ev("agent.unavailable", task_id=task_id, round=round, meta={"agent": agent, "until": quota["until"],
+                    "to": sub, "note": f"{config.AGENT_LABEL[agent]} is out of quota for about {until_text(quota['until'])} "
+                    f"({quota['note']}). " + (f"{config.AGENT_LABEL[sub]} does this part instead, and takes over "
+                    f"{config.AGENT_LABEL[agent]}'s parts until then." if sub else "Nobody else can take this part.")})
+            if sub:
+                return self.call(sub, f"{role} (for {config.AGENT_LABEL[agent]})", msg_type, task, round,
+                                 f"{step_key}-{sub}", avoid=tuple(avoid) + (agent,), **kw)
         if self.blind_round and allow_consult:
             allow_consult = False      # round 1 is independent: no agent may consult another before it closes
         if allow_consult and isinstance(pr.get("consult"), dict) and status in ("completed", "partial"):
@@ -609,6 +694,151 @@ class SessionRunner:
                     "note": "during an independent round this agent ran a tool that touches a place where other agents' "
                             "work or histories are stored; round 1 is reported as not guaranteed independent"})
 
+    # ------------------------------------------------------------------ quota hand-over and retries
+    SUBSTITUTES = {"agy": ["codex", "claude"], "codex": ["claude", "agy"], "claude": ["codex", "agy"]}
+
+    def substitute(self, agent, role, avoid=()):
+        """Who takes over a piece of work from an agent that is out of quota: a participant of this conversation that
+        is not out of quota itself. Group-chat turns and blind drafts are that agent's own, so nobody takes them."""
+        if any(str(role).startswith(g) for g in GROUP_ROLES):
+            return None
+        parts = (self.s.get("routing") or {}).get("participants") or config.AGENTS
+        for a in self.SUBSTITUTES.get(agent, []):
+            if a in parts and a not in avoid and not self.mgr.limited(a):
+                return a
+        return None
+
+    RETRYABLE = ("failed", "blocked", "timeout", "partial", "cancelled", "interrupted")
+
+    def retry(self, task_id, agent=None):
+        """Tarek runs ONE stopped or failed call again, by the same agent or another one, without restarting the
+        conversation. The new answer then updates the final answer (or feeds the integration if that has not run yet)."""
+        t = self.store.task(task_id)
+        if not t or t["session_id"] != self.sid:
+            raise ValueError("unknown call")
+        if t["status"] not in self.RETRYABLE:
+            raise ValueError(f"this call is {t['status']}; only a stopped or failed call can be run again")
+        agent = agent or t["agent"]
+        if agent not in config.AGENTS:
+            raise ValueError("unknown agent")
+        disp = next((e for e in self.store.events(self.sid) if e["type"] == "assignment.dispatched"
+                     and e["task_id"] == task_id), None)
+        body = (disp or {}).get("body") or {}
+        if not body.get("text"):
+            raise ValueError("this call's instructions were not kept, so it cannot be run again exactly")
+        spec = {"orig": task_id, "orig_agent": t["agent"], "agent": agent, "role": t["role"], "round": t["round"] or 1,
+                "step": t["step_key"], "task": body["text"], "context": body.get("context") or None,
+                "recipient": disp.get("sender") if disp.get("sender") not in (None, "router") else None,
+                "status": t["status"], "folder": (t["outcome"] or {}).get("workspace") or ""}
+        self.ev("retry.requested", sender="you", task_id=task_id, meta={"agent": agent, "from": t["agent"],
+                "note": f"You asked {config.AGENT_LABEL[agent]} to run this again"
+                        + ("" if agent == t["agent"] else f" instead of {config.AGENT_LABEL[t['agent']]}")
+                        + ". The rest of the conversation is kept."})
+        with self.lock:
+            idle = not self.busy
+            if idle:
+                self.busy = True
+        if idle:
+            self.cancelled, self.halted = False, None
+            threading.Thread(target=self._run, args=(False, False, spec), daemon=True).start()
+        else:      # the conversation is still running: this call runs now, beside it
+            threading.Thread(target=self._side_retry, args=(spec,), daemon=True).start()
+        return spec
+
+    def run_retry(self, spec):
+        same = spec["agent"] == spec["orig_agent"]
+        word = {"timeout": "stopped at the time limit", "cancelled": "was stopped", "interrupted": "was interrupted",
+                "partial": "ended unfinished"}.get(spec["status"], "failed")
+        task = spec["task"] + (f"\n\nThis is a second attempt: an earlier attempt at this task by "
+                               f"{config.AGENT_LABEL[spec['orig_agent']]} {word}.")
+        folder = Path(spec["folder"]) if spec["folder"] else None
+        if folder and folder.is_dir() and any(folder.iterdir()):
+            task += (" Files it already wrote are in your working folder: check them first and continue from there "
+                     "instead of starting over." if same else
+                     f" Files it already wrote are in {folder}: read them if useful, and continue rather than redo.")
+        res = self.call(spec["agent"], f"{spec['role']} (retry)", "response", task, spec["round"],
+                        f"{spec['step']}-retry-{uuid.uuid4().hex[:4]}", context=spec["context"],
+                        recipient=spec["recipient"], follow_up=True, force=True)
+        with self.lock:
+            self.late.append((spec, res))
+        return res
+
+    def _side_retry(self, spec):
+        try:
+            self.run_retry(spec)
+        except Cancelled:
+            return
+        except Exception as ex:
+            self.ev("session.error", meta={"error": f"retry: {type(ex).__name__}: {ex}"})
+            return
+        with self.lock:
+            idle = not self.busy and bool(self.late)
+            if idle:
+                self.busy = True
+        if idle:       # the main run already ended: fold the redone work into the final answer now
+            self.cancelled, self.halted = False, None
+            threading.Thread(target=self._run, args=(False, False, None, True), daemon=True).start()
+
+    def take_late(self, outs):
+        """Before the integration: a workstream Tarek re-ran successfully replaces its failed first attempt."""
+        with self.lock:
+            for i, r in enumerate(outs):
+                hit = next(((sp, x) for sp, x in self.late if sp["orig"] == r.task_id and x.ok), None)
+                if hit:
+                    outs[i] = hit[1]
+                    self.late.remove(hit)
+        return outs
+
+    def stored_result(self, tid):
+        t = self.store.task(tid) if tid else None
+        io = self.store.task_io(self.sid, tid) if t else None
+        if t and io and io.get("result"):
+            r = io["result"]
+            return Result(tid, t["agent"], t["status"], r.get("text"), r.get("peer_result"), t["outcome"], True)
+        return None
+
+    def current_final(self):
+        """The final answer and its check, reloaded from the store when the app restarted since the run ended, so a
+        retry neither loses the final answer nor the verdict it already had."""
+        if getattr(self, "final", None):
+            return self.final
+        out = self.s.get("outcome") or {}
+        self.final = self.stored_result(out.get("final_task"))
+        if self.final:
+            self.final_label = out.get("final_label") or "final answer"
+            v = out.get("verification") or {}
+            if v.get("task") and not getattr(self, "verification", None):
+                self.verification = self.stored_result(v["task"])
+                self.verified_task = None if out.get("verification_stale") else self.final.task_id
+        return self.final
+
+    def merge_late(self):
+        with self.lock:
+            items, self.late = list(self.late), []
+        good = [(sp, r) for sp, r in items if r.ok and CONTRACT_BLOCK.sub("", r.text).strip()]
+        if not good:
+            return
+        final = self.current_final()
+        lead = ("coordinator", "executor (direct)")
+        rest = []
+        for sp, r in good:
+            if not final or sp["orig"] == final.task_id or str(sp["role"]).startswith(lead):
+                self.set_final(r, "redone after a retry")
+                final = r
+            else:
+                rest.append(r)
+        if not rest:
+            return
+        coord = self.s["coordinator"]
+        upd = self.call(coord, "coordinator (update after a retry)", "decision",
+                        "Work that failed or stopped earlier in this conversation has now been redone (below). Update the "
+                        "final deliverable so it includes it: give the revised deliverable in full, and say briefly what "
+                        "changed.", 95, f"retry-merge-{uuid.uuid4().hex[:4]}",
+                        context=f"### Current final result\n{CONTRACT_BLOCK.sub('', final.text)[:12000]}\n\n"
+                                + self.results_block(rest, "Redone work"), recipient="you", follow_up=True)
+        if upd.ok:
+            self.set_final(upd, "updated after a retry")
+
     # ------------------------------------------------------------------ control
     def pause(self):
         self.paused = True
@@ -651,23 +881,31 @@ class SessionRunner:
             self.start(follow_up=True, synth_only=True)
 
     # ------------------------------------------------------------------ lifecycle
-    def start(self, follow_up=False, synth_only=False):
-        if self.busy:
-            return
-        self.busy = True
+    def start(self, follow_up=False, synth_only=False, merge=False):
+        with self.lock:
+            if self.busy:
+                return
+            self.busy = True
         self.cancelled = False
         self.halted = None
-        threading.Thread(target=self._run, args=(follow_up, synth_only), daemon=True).start()
+        threading.Thread(target=self._run, args=(follow_up, synth_only, None, merge), daemon=True).start()
 
-    def _run(self, follow_up, synth_only):
+    def _run(self, follow_up, synth_only, retry=None, merge=False):
         self.store.update_session(self.sid, status="running")
         try:
-            if synth_only:
+            if retry or merge:
+                self.current_final()
+            if retry:
+                self.run_retry(retry)
+            elif merge:
+                pass
+            elif synth_only:
                 self.synthesize_existing()
             elif follow_up:
                 self.run_followups()
             else:
                 self.run_pattern()
+            self.merge_late()
             self.finalize()
         except Halted:
             self.finalize()
@@ -678,9 +916,13 @@ class SessionRunner:
             self.store.diag("session error", s=self.sid, err=str(ex))
             self.finalize(error=str(ex))
         finally:
-            self.busy = False
+            with self.lock:
+                self.busy = False
+                late = bool(self.late)
             if self.inbox and not self.cancelled:
                 self.start(follow_up=True)
+            elif late and not self.cancelled:     # a retry beside this run finished after it had merged
+                self.start(merge=True)
 
     def run_pattern(self):
         route = self.s["routing"]
@@ -1122,6 +1364,7 @@ class SessionRunner:
         outs = self.parallel([(w["owner"], f"workstream owner ({w['id']})", "response",
                                f"Workstream {w['id']}: {w['objective']}" + (f"\nAcceptance for this workstream: {w['acceptance']}" if w.get("acceptance") else ""),
                                2, f"team-{w['id']}") for w in ws], st, recipient=coord)
+        outs = self.take_late(outs)
         self.ev("round.completed", round=2, meta={"label": "workstreams complete", "statuses": {
             f"{w['id']}:{r.agent}": r.status for w, r in zip(ws, outs)}})
         integ = self.call(coord, "coordinator (integration)", "decision",
@@ -1289,7 +1532,7 @@ class SessionRunner:
                       "can. For each criterion say met true or false; if you cannot check it with what you have, say met "
                       "null and why. Add to your peer-result block: \"verdict\": \"PASS\" or \"FAIL\", and \"criteria\": "
                       "[{\"criterion\": \"...\", \"met\": true, \"evidence\": \"...\"}].", rnd, f"verify-{res.task_id[-4:]}",
-                      context=ctx, recipient="you", thread="verifier")
+                      context=ctx, recipient="you", thread="verifier", avoid=(res.agent,))
         self.verification = v
         self.verified_task = res.task_id      # the verdict covers THIS answer only (a later revision is unchecked)
 
@@ -1307,7 +1550,9 @@ class SessionRunner:
         tripwire_bad = [t["id"] for t in tasks if "VIOLATION" in str((t["outcome"] or {}).get("tripwire") or "")]
         issues = []
         for t in tasks:
-            if t["status"] in ("blocked", "failed", "timeout", "cancelled", "interrupted"):
+            redone = any(o["step_key"].startswith(t["step_key"] + "-") and o["created"] > t["created"]
+                         and o["status"] in ("completed", "partial") for o in tasks)   # retried or handed over: not open
+            if t["status"] in ("blocked", "failed", "timeout", "cancelled", "interrupted") and not redone:
                 issues.append(f"{config.AGENT_LABEL[t['agent']]} {t['role']}: {t['status']}"
                               + (f" ({(t['outcome'] or {}).get('error')})" if (t['outcome'] or {}).get("error") else ""))
         if final:
@@ -1387,6 +1632,36 @@ class Manager:
         self.store, self.adapter = store, adapter
         self.runners = {}
         self.slots = {"codex": threading.Semaphore(1)}   # service-wide: see the Codex sandbox note in SessionRunner.call
+        self.limits_lock = threading.Lock()
+        self.limits_file = config.DATA / "agent_limits.json"
+        try:
+            self.limits = json.loads(self.limits_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            self.limits = {}
+
+    # Agents out of quota (provider refused with a quota or rate limit), shared by every conversation and kept across
+    # restarts until the reset time the provider gave, so no call is wasted finding it out again.
+    def limited(self, agent):
+        with self.limits_lock:
+            lim = self.limits.get(agent)
+            return lim if lim and lim.get("until", 0) > time.time() else None
+
+    def set_limit(self, agent, q):
+        with self.limits_lock:
+            self.limits[agent] = {"until": q["until"], "note": q["note"], "seen": time.time()}
+            self._save_limits()
+
+    def clear_limit(self, agent):
+        with self.limits_lock:
+            if self.limits.pop(agent, None) is not None:
+                self._save_limits()
+
+    def _save_limits(self):
+        try:
+            self.limits_file.parent.mkdir(parents=True, exist_ok=True)
+            self.limits_file.write_text(json.dumps(self.limits, indent=1), encoding="utf-8")
+        except OSError:
+            pass
 
     def runner(self, sid):
         if sid not in self.runners:

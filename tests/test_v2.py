@@ -960,3 +960,82 @@ def test_agy_rejoins_an_older_sensitive_conversation_once_authorized():
     assert router.members(route, True, "") == ["claude", "codex"]
     assert router.members(route, True, "standing") == ["claude", "codex", "agy"]
     assert router.members({"members": ["claude"]}, True, "standing") == ["claude"]   # chosen members stay as chosen
+
+
+# ---------------------------------------------------------------- quota hand-over and retries (03-Nov)
+def test_agent_out_of_quota_hands_its_part_over_and_is_remembered():
+    """agy hit its Google quota (429, resets in 120 h): the card says why, Codex does agy's workstream, and agy is not
+    called again until the reset."""
+    try:
+        sid = create(mode="team", coordinator="claude", request="[fixture:quota-agy] plan the policy review")
+        s = wait_any(sid)
+        agy = [t for t in s["tasks"] if t["agent"] == "agy"]
+        assert len(agy) == 1 and agy[0]["status"] == "failed"
+        assert "out of quota" in agy[0]["outcome"]["error"] and "Individual quota reached" in agy[0]["outcome"]["error"]
+        sub = [t for t in s["tasks"] if t["step_key"] == "team-w2-codex"]
+        assert sub and sub[0]["status"] == "completed" and "(for agy)" in sub[0]["role"]
+        note = [e for e in events(sid) if e["type"] == "agent.unavailable"]
+        assert note and note[0]["meta"]["to"] == "codex"
+        lim = c.get("/api/agents/limits", headers=H).json()
+        assert "agy" in lim and lim["agy"]["until"] - time.time() > 119 * 3600
+        assert not any("agy workstream" in u for u in s["outcome"]["unresolved"])   # handed over: not an open issue
+        n = len(server.adapter.calls)
+        sid2 = create(mode="team", coordinator="claude", request="plan another review")
+        s2 = wait_any(sid2)
+        assert not [t for t in s2["tasks"] if t["agent"] == "agy"]           # no call wasted on agy
+        assert any(e["type"] == "agent.unavailable" for e in events(sid2))
+        assert len(server.adapter.calls) > n
+    finally:
+        c.delete("/api/agents/limits/agy", headers=H)
+    assert c.get("/api/agents/limits", headers=H).json() == {}
+
+
+def test_retry_runs_one_failed_call_again_without_restarting():
+    sid = create(mode="direct", coordinator="codex", request="[fixture:fail-codex] count the units")
+    s = wait_any(sid)
+    assert s["status"] == "failed"
+    first = s["tasks"][0]
+    n = len(s["tasks"])
+    r = c.post(f"/api/sessions/{sid}/tasks/{first['id']}/retry", json={"agent": "claude"}, headers=H)
+    assert r.status_code == 200 and r.json()["agent"] == "claude"
+    time.sleep(0.3)
+    s = wait_idle(sid)
+    s = c.get(f"/api/sessions/{sid}", headers=H).json()
+    new = s["tasks"][n:]
+    assert [t["agent"] for t in new] == ["claude"] and new[0]["status"] == "completed"
+    assert new[0]["step_key"].startswith("direct-retry-")
+    brief = next(b for _, tid, b in calls_for(sid) if tid == new[0]["id"])["objective"]
+    assert "second attempt" in brief and "Complete the session request" in brief
+    assert s["status"] == "completed_unverified" and s["outcome"]["final_task"] == new[0]["id"]
+    assert not any("failed" in u for u in s["outcome"]["unresolved"])
+    assert any(e["type"] == "retry.requested" for e in events(sid))
+    r = c.post(f"/api/sessions/{sid}/tasks/{new[0]['id']}/retry", json={}, headers=H)
+    assert r.status_code == 400                                            # a finished call is not re-run
+
+
+def test_retried_workstream_updates_the_final_answer():
+    sid = create(mode="team", coordinator="claude", request="[fixture:fail-agy] plan the policy review")
+    s = wait_any(sid)
+    failed = next(t for t in s["tasks"] if t["agent"] == "agy" and t["step_key"] == "team-w2")
+    assert failed["status"] == "failed" and failed["outcome"]["error"] == "FIXTURE failure"   # the card says why
+    r = c.post(f"/api/sessions/{sid}/tasks/{failed['id']}/retry", json={"agent": "codex"}, headers=H)
+    assert r.status_code == 200
+    time.sleep(0.3)
+    wait_idle(sid)
+    s = c.get(f"/api/sessions/{sid}", headers=H).json()
+    steps = [t["step_key"] for t in s["tasks"]]
+    assert any(k.startswith("team-w2-retry-") for k in steps) and any(k.startswith("retry-merge-") for k in steps)
+    assert s["outcome"]["final_label"] == "updated after a retry"
+    assert not [t for t in s["tasks"] if t["step_key"].startswith("team-plan-")]   # nothing restarted
+
+
+def test_quota_message_parsing():
+    from studio.orchestrator import quota_info, short_error
+    env = {"transport": "exit_3", "stderr_tail": 'AGY_ERROR: {"short_error":"RESOURCE_EXHAUSTED (code 429): quota. '
+                                                 'Resets in 2h5m0s."}'}
+    q = quota_info(env)
+    assert q and 2 * 3600 + 290 < q["until"] - time.time() <= 2 * 3600 + 300
+    assert short_error(env).startswith("RESOURCE_EXHAUSTED")
+    assert quota_info({"transport": "exit_1", "stderr_tail": "Traceback: KeyError"}) is None
+    assert 500 < quota_info({"error": "429 Too Many Requests: rate limit"})["until"] - time.time() <= 600
+    assert quota_info({"task_status": "done", "stderr_tail": "rate limit"}) is None

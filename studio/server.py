@@ -659,6 +659,38 @@ async def control(sid: str, request: Request):
     return {"ok": True}
 
 
+@app.post("/api/sessions/{sid}/tasks/{task_id}/retry")
+async def retry_task(sid: str, task_id: str, request: Request):
+    """Run ONE stopped or failed agent call again (same agent, or another one Tarek picks) without restarting the
+    conversation; the redone work then updates the final answer."""
+    if not store.session(sid):
+        raise HTTPException(404)
+    d = await request.json()
+    agent = d.get("agent") or None
+    if agent is not None and agent not in config.AGENTS:
+        raise HTTPException(400, "unknown agent")
+    try:
+        spec = mgr.runner(sid).retry(task_id, agent)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True, "agent": spec["agent"]}
+
+
+@app.get("/api/agents/limits")
+def agent_limits():
+    """Agents currently out of quota, with the reset time their provider gave."""
+    return {a: {"until": v["until"], "note": v["note"]} for a in config.AGENTS if (v := mgr.limited(a))}
+
+
+@app.delete("/api/agents/limits/{agent}")
+def clear_agent_limit(agent: str):
+    """Tarek upgraded the plan or the quota came back early: use this agent again right away."""
+    if agent not in config.AGENTS:
+        raise HTTPException(404)
+    mgr.clear_limit(agent)
+    return {"ok": True}
+
+
 @app.get("/api/sessions/{sid}/export")
 def export(sid: str, format: str = "md"):
     s = store.session(sid)

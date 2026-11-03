@@ -183,6 +183,10 @@ details.more ul { margin: 6px 0 4px; padding-inline-start: 22px; }
 .replytools { display: flex; align-items: center; gap: 14px; margin-top: 4px; }
 .copyreply { border: 0; background: none; color: var(--ink-3); font-size: 13px; padding: 2px 0; margin-inline-start: auto; cursor: pointer; }
 .copyreply:hover, .copyreply:focus-visible { color: var(--teal); text-decoration: underline; }
+.retry { border: 1px solid var(--teal); background: none; color: var(--teal); font-size: 13px; padding: 3px 10px; border-radius: 999px; cursor: pointer; }
+.retry.alt { border-color: var(--line, #d9d2c7); color: var(--ink-2, #333); }
+.retry:hover, .retry:focus-visible { background: var(--teal); color: #fff; border-color: var(--teal); }
+.retry:disabled { opacity: .5; cursor: default; }
 .livebar { font-size: 13px; color: var(--warn); display: flex; gap: 6px; align-items: center; }
 .elapsed { font-variant-numeric: tabular-nums; color: var(--ink-3); }
 .elapsed.slow:not(.short) { color: var(--warn); font-weight: 600; }

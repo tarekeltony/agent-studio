@@ -58,6 +58,12 @@ class FakeHandle:
             if not self.cancelled.wait(30):
                 self.result = {"transport": "timeout", "task_status": "timeout_partial", "result_text": "", "duration_s": 30}
             return
+        if f"[fixture:quota-{s.agent}]" in obj:     # the provider refuses: plan quota used up (agy, 03-Nov)
+            self.result = {"transport": "exit_3", "task_status": "unreported", "result_text": "",
+                           "stderr_tail": 'AGY_ERROR: {"short_error":"RESOURCE_EXHAUSTED (code 429): Individual quota '
+                                          'reached. Please upgrade your subscription to increase your limits. Resets in '
+                                          '120h39m44s.","code":429}'}
+            return
         if "[fixture:fail]" in obj or f"[fixture:fail-{s.agent}]" in obj:
             self.result = {"transport": "exit_1", "task_status": "unreported", "result_text": "", "stderr_tail": "FIXTURE failure"}
             return

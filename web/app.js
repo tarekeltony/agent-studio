@@ -100,7 +100,7 @@ async function loadSessions() {
   try { S.sessions = await api('/api/sessions' + (S.q ? `?q=${encodeURIComponent(S.q)}` : '')); } catch (e) { return; }
   renderRail();
 }
-async function loadHealth() { try { S.health = await api('/api/health'); } catch (_) {} try { S.appSt = await api('/api/settings'); } catch (_) {} renderConn(); }
+async function loadHealth() { try { S.health = await api('/api/health'); } catch (_) {} try { S.appSt = await api('/api/settings'); } catch (_) {} try { S.limits = await api('/api/agents/limits'); } catch (_) {} renderConn(); }
 // Tarek 02-Nov: full access + web search by default, no acknowledgement (Settings switch; on unless turned off)
 function fullStanding() { return !S.appSt || S.appSt.full_access_standing !== false; }
 async function openSession(sid, push = true) {
@@ -197,6 +197,7 @@ function noteFor(e) {
     case 'consult.refused': return ['', 'A request to consult another agent was not passed on: ' + (m.reason || '')];
     case 'plan.unusable': return ['warn', m.note];
     case 'run.halted': return ['bad', m.note];
+    case 'agent.unavailable': return ['warn', m.note];
     case 'service.stopping': return ['warn', 'The app was closing, so running agent calls were stopped.'];
     case 'artifact.rejected': return ['warn', "A file outside the agent's own folder was not imported."];
     case 'brief.updated': return ['', 'Criteria updated. Calls already running keep their original instructions.'];
@@ -220,6 +221,8 @@ function model() {
       case 'tool.started': { const it = byTask.get(e.task_id); if (it) it.tool = m.tool; break; }
       case 'tool.completed': { const it = byTask.get(e.task_id); if (it) it.tool = null; break; }
       case 'agent.message': { const it = byTask.get(e.task_id); if (it) it.msg = e; break; }
+      case 'retry.requested': { const it = byTask.get(e.task_id); if (it) it.retried = true; items.push({ kind: 'note', cls: '', text: m.note, seq: e.seq }); break; }
+      case 'agent.unavailable': { const it = byTask.get(e.task_id); if (it && m.to) it.handedTo = m.to; items.push({ kind: 'note', cls: 'warn', text: m.note, seq: e.seq }); break; }
       case 'user.message': { const u = { kind: 'user', seq: e.seq, ts: e.ts, text: e.body && e.body.text, target: e.recipient, delivered: [], note: e.msg_type === 'note', carries: (e.meta || {}).carries_notes || 0 }; users.set(e.seq, u); items.push(u); break; }
       case 'user.applied': { const u = users.get(m.message_seq); if (u && !u.delivered.includes(m.agent)) u.delivered.push(m.agent); break; }
       case 'final.result': final = e; break;
@@ -504,6 +507,7 @@ function taskBubble(it) {
     const open = S.expanded.has(it.task);
     if (text) REPLY_TEXT.set(it.task, text);
     const tools = (long ? `<button class="showmore" data-expand="${esc(it.task)}" type="button">${open ? 'Show less' : 'Show more'}</button>` : '')
+      + (RETRYABLE.includes(status) && status !== 'partial' ? retryTools(it, status) : '')
       + (text ? `<button class="copyreply" data-copyreply="${esc(it.task)}" type="button" title="Copy this reply">Copy</button>` : '');
     return `<div class="msg">${av(it.agent)}<div class="bubble${bad ? ' failed' : ''}">${head}
       <div class="body${long && !open ? ' clamp' : ''}">${text ? rich(text) : '<span class="sub">(no text)</span>'}</div>
@@ -517,9 +521,23 @@ function taskBubble(it) {
   const err = (t.outcome && t.outcome.error) || '';
   if (status === 'timeout') {
     const lim = Math.round(((S.sess && S.sess.settings && S.sess.settings.timeout_s) || 600) / 60);
-    return `<div class="msg">${av(it.agent)}<div class="bubble failed">${head}<div class="sub">Stopped at the time limit (${lim} min per call) before it finished. Raise "Time limit per call" in Settings for new conversations.</div></div></div>`;
+    return `<div class="msg">${av(it.agent)}<div class="bubble failed">${head}<div class="sub">Stopped at the time limit (${lim} min per call) before it finished. Raise "Time limit per call" in Settings for new conversations.</div><div class="replytools">${retryTools(it, status)}</div></div></div>`;
   }
-  return `<div class="msg">${av(it.agent)}<div class="bubble failed">${head}<div class="sub">${esc(cap(TASK_WORD[status] || status))}${err ? ': ' + esc(err) : ''}</div></div></div>`;
+  const rt = RETRYABLE.includes(status) ? retryTools(it, status) : '';
+  return `<div class="msg">${av(it.agent)}<div class="bubble failed">${head}<div class="sub">${esc(cap(TASK_WORD[status] || status))}${err ? ': ' + esc(err) : ''}</div>${rt ? `<div class="replytools">${rt}</div>` : ''}</div></div>`;
+}
+// Tarek 03-Nov: run one stopped or failed call again (same agent or another), instead of the whole conversation.
+const RETRYABLE = ['failed', 'blocked', 'timeout', 'partial', 'cancelled', 'interrupted'];
+function retryTools(it, status) {
+  if (it.retried) return '<span class="sub">Run again below</span>';
+  if (it.handedTo) return `<span class="sub">${esc(LABEL[it.handedTo] || it.handedTo)} took this over below</span>`;
+  if (!it.task) return '';
+  const lim = S.limits || {};
+  const others = (S.sess && S.sess.routing && S.sess.routing.participants) || ['claude', 'codex', 'agy'];
+  const alt = others.filter((a) => a !== it.agent && !lim[a] && LABEL[a]);
+  const same = lim[it.agent] ? `Try ${esc(LABEL[it.agent])} again` : 'Try again';
+  return `<button class="retry" data-retry="${esc(it.task)}" type="button" title="Run this call again; the rest of the conversation is kept">${same}</button>`
+    + alt.map((a) => `<button class="retry alt" data-retry="${esc(it.task)}" data-retry-agent="${esc(a)}" type="button" title="Give this call to ${esc(LABEL[a])}; the rest of the conversation is kept">Give to ${esc(LABEL[a])}</button>`).join('');
 }
 function userBubble(u) {
   const busy = S.sess && S.sess.live && S.sess.live.busy;
@@ -981,6 +999,12 @@ document.addEventListener('click', async (ev) => {
   if (d.preview) return previewFile(d.preview);
   if (d.copy) { copyText(d.copy, 'Copied'); return; }
   if (d.copyreply) { copyText(REPLY_TEXT.get(d.copyreply) || '', 'Reply copied'); return; }
+  if (d.retry) {
+    t.disabled = true;
+    try { const r = await post(`/api/sessions/${S.sid}/tasks/${d.retry}/retry`, { agent: d.retryAgent || null }); toast(`${LABEL[r.agent] || r.agent} is running it again`); }
+    catch (e) { toast(e.message, true); t.disabled = false; }
+    return;
+  }
   if (d.check) return testAgent(d.check, t);
   if (d.openfolder) { try { await post(`/api/artifacts/${d.openfolder}/open-folder`); } catch (e) { toast(e.message, true); } return; }
   if (d.openNative) {
