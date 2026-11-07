@@ -224,7 +224,7 @@ function model() {
       case 'plan.understood': plan = m; break;
       case 'confirmation.required': confirm = m; break;
       case 'confirmation.given': confirm = null; break;
-      case 'assignment.dispatched': { const it = { kind: 'task', task: e.task_id, agent: e.recipient, role: m.role, step: m.step, seq: e.seq, ts: e.ts, chunks: '', tool: null, activity: 'thinking', waiting: null, msg: null, model: m.model || '', effort: m.effort || '' }; byTask.set(e.task_id, it); items.push(it); break; }
+      case 'assignment.dispatched': { const it = { kind: 'task', task: e.task_id, agent: e.recipient, role: m.role, step: m.step, seq: e.seq, ts: e.ts, chunks: '', tool: null, activity: 'thinking', waiting: null, msg: null, model: m.model || '', effort: m.effort || '', retryOf: m.retry_of || null }; byTask.set(e.task_id, it); items.push(it); break; }
       case 'dispatch.waiting': { const it = byTask.get(e.task_id); if (it) it.waiting = m.note; break; }
       case 'agent.started': { const it = byTask.get(e.task_id); if (it) it.activity = 'thinking'; break; }
       case 'output.chunk': { const it = byTask.get(e.task_id); if (it && e.body && e.body.text) { it.chunks += e.body.text; it.activity = 'writing'; } break; }
@@ -560,7 +560,7 @@ function taskBubble(it) {
   const def = (S.models || {})[it.agent] || {};   // the runtime's own report of the model wins; "" means the agent's default
   const mtxt = mtagText(t.model || it.model || def.own_model || '', it.effort || def.own_effort || '');
   const mtag = mtxt ? `<span class="mtag" title="Model and reasoning effort for this call${it.effort ? '' : ' (effort: the agent own default)'}">${esc(mtxt)}</span>` : '';
-  const head = `<div class="meta"><b>${esc(LABEL[it.agent] || it.agent)}</b>${to ? `<span>→ ${esc(to)}</span>` : ''}<span>${esc(roleTxt)}</span>${mtag}
+  const head = `<div class="meta"><b>${esc(LABEL[it.agent] || it.agent)}</b>${to ? `<span>→ ${esc(to)}</span>` : ''}<span>${esc(roleTxt)}</span>${mtag}${it.retryOf ? `<span title="${esc(it.retryOf)}">Retry of earlier reply</span>` : ''}
     ${!['completed', 'running', 'queued'].includes(status) ? `<span class="badge ${bad ? 'bad' : 'warn'}">${esc(TASK_WORD[status] || status)}</span>` : ''}
     <span class="when">${esc(clock((msg && msg.ts) || it.ts))}${t.started && t.ended ? ' · ' + dur(t.ended - t.started) : ''}</span></div>`;
   if (msg && VM.on && VM.hold.has(it.task)) {
@@ -572,7 +572,7 @@ function taskBubble(it) {
     const open = S.expanded.has(it.task) || (S.liveRendered.has(it.task) && !S.expanded.has('closed:' + it.task));
     if (text) REPLY_TEXT.set(it.task, text);
     const tools = (long ? `<button class="showmore" data-expand="${esc(it.task)}" type="button">${open ? 'Show less' : 'Show more'}</button>` : '')
-      + (RETRYABLE.includes(status) && status !== 'partial' ? retryTools(it, status) : '')
+      + (['completed', ...RETRYABLE].includes(status) ? `<button class="retry" data-retry-reply="${esc(it.task)}" type="button">Retry</button>` : '') + (RETRYABLE.includes(status) && status !== 'partial' ? retryTools(it, status) : '')
       + (text ? `<button class="copyreply" data-copyreply="${esc(it.task)}" type="button" title="Copy this reply">Copy</button>` : '');
     return `<div class="msg">${av(it.agent)}<div dir="auto" class="bubble${bad ? ' failed' : ''}">${head}
       <div class="body${long && !open ? ' clamp' : ''}">${text ? rich(text) : '<span class="sub">(no text)</span>'}</div>
@@ -583,14 +583,14 @@ function taskBubble(it) {
     const liveText = it.chunks.replace(/```peer-result[\s\S]*$/g, '').trim();
     const live = liveText ? `<div class="body">${rich(liveText)}</div>` : '';
     const what = status === 'queued' ? (it.waiting ? 'Queued: ' + esc(it.waiting) : 'Queued') : it.activity === 'tool' ? `Using a tool (${esc(it.tool)})` : it.activity === 'writing' ? 'Writing' : 'Thinking';
-    return `<div class="msg">${av(it.agent)}<div dir="auto" class="bubble live">${head}<div class="livebar"><span class="spin"></span>${what}…${status === 'running' ? ' ' + since(t.started) : ''}</div>${live}</div></div>`;
+    return `<div class="msg">${av(it.agent)}<div dir="auto" class="bubble live">${head}<div class="livebar"><span class="spin"></span>${what}…${status === 'running' ? ' ' + since(t.started) : ''}</div>${live}${status === 'running' ? `<div class="replytools"><button class="retry" data-stop-reply="${esc(it.task)}" type="button">Stop</button></div>` : ''}</div></div>`;
   }
   const err = (t.outcome && t.outcome.error) || '';
   if (status === 'timeout') {
     const lim = Math.round(((S.sess && S.sess.settings && S.sess.settings.timeout_s) || 600) / 60);
-    return `<div class="msg">${av(it.agent)}<div dir="auto" class="bubble failed">${head}<div class="sub">Stopped at the time limit (${lim} min per call) before it finished. Raise "Time limit per call" in Settings for new conversations.</div><div class="replytools">${retryTools(it, status)}</div></div></div>`;
+    return `<div class="msg">${av(it.agent)}<div dir="auto" class="bubble failed">${head}<div class="sub">Stopped at the time limit (${lim} min per call) before it finished. Raise "Time limit per call" in Settings for new conversations.</div><div class="replytools"><button class="retry" data-retry-reply="${esc(it.task)}" type="button">Retry</button>${retryTools(it, status)}</div></div></div>`;
   }
-  const rt = RETRYABLE.includes(status) ? retryTools(it, status) : '';
+  const rt = ['completed', ...RETRYABLE].includes(status) ? `<button class="retry" data-retry-reply="${esc(it.task)}" type="button">Retry</button>` + (RETRYABLE.includes(status) ? retryTools(it, status) : '') : '';
   return `<div class="msg">${av(it.agent)}<div dir="auto" class="bubble failed">${head}<div class="sub">${esc(cap(TASK_WORD[status] || status))}${err ? ': ' + esc(err) : ''}</div>${rt ? `<div class="replytools">${rt}</div>` : ''}</div></div>`;
 }
 // Tarek 03-Nov: run one stopped or failed call again (same agent or another), instead of the whole conversation.
@@ -1138,6 +1138,12 @@ document.addEventListener('click', async (ev) => {
   if (d.preview) return previewFile(d.preview);
   if (d.copy) { copyText(d.copy, 'Copied'); return; }
   if (d.copyreply) { copyText(REPLY_TEXT.get(d.copyreply) || '', 'Reply copied'); return; }
+  if (d.stopReply || d.retryReply) {
+    t.disabled = true;
+    try { await post(`/api/sessions/${S.sid}/tasks/${d.stopReply || d.retryReply}/${d.stopReply ? 'stop' : 'retry-reply'}`, {}); }
+    catch (e) { toast(e.message, true); t.disabled = false; }
+    return;
+  }
   if (d.retry) {
     t.disabled = true;
     try { const r = await post(`/api/sessions/${S.sid}/tasks/${d.retry}/retry`, { agent: d.retryAgent || null }); toast(`${LABEL[r.agent] || r.agent} is running it again`); }
