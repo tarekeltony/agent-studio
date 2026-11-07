@@ -354,7 +354,7 @@ class SessionRunner:
     # ------------------------------------------------------------------ the one way an agent is invoked
     def call(self, agent, role, msg_type, task, round, step_key, context=None, expected=None, recipient=None,
              extra_contract="", allow_consult=False, follow_up=False, thread="main", perm_override=None, voice=False,
-             force=False, avoid=(), chat=False):
+             force=False, avoid=(), chat=False, retry_brief=None, retry_of=None):
         """force: Tarek chose this agent himself (a retry), so a recorded quota limit does not stop the call.
         avoid: agents that must not take this call over (e.g. the author of the answer being verified)."""
         kw = dict(context=context, expected=expected, recipient=recipient, extra_contract=extra_contract,
@@ -404,7 +404,7 @@ class SessionRunner:
         task_id = re.sub(r"[^A-Za-z0-9-]", "-", f"{self.sid[-6:]}-{step_key}-{agent}-{uuid.uuid4().hex[:4]}")[:120]
         with self.lock:
             prepared = (agent, self.steer_gen.get(agent, 0))
-            updates = self.take_inbox(agent)
+            updates = [] if retry_brief is not None else self.take_inbox(agent)
         lines = [f"Role in this session: {role}.", "", "## Your task", task]
         if context:
             lines += ["", "## Context provided by the router (only what this task needs)", context]
@@ -426,7 +426,7 @@ class SessionRunner:
                                                             "You do not delegate: only the studio router contacts other agents"] if x),
                       "expected_output": expected or None,
                       "inputs": [a["path"] for a in b.get("attachments") or []]}
-        brief_json = {k: v for k, v in brief_json.items() if v}
+        brief_json = copy.deepcopy(retry_brief) if retry_brief is not None else {k: v for k, v in brief_json.items() if v}
         perm = perm_override or st["modes"].get(agent, "read")   # override: only ever narrower ("read")
         self.store.create_task(self.sid, task_id, agent, role, round, step_key, perm, b.get("version", 1))
         self.store.put_task_io(self.sid, task_id, brief=brief_json)
@@ -435,13 +435,13 @@ class SessionRunner:
                 task_id=task_id, msg_type="assignment", meta={"role": role, "step": step_key, "perm_mode": perm,
                 "model": am["model"], "effort": am["effort"],
                 "brief_version": b.get("version", 1), "applied_updates": [u["event_seq"] for u in updates],
-                "context_chars": len(context or ""), "has_body": True},
+                "context_chars": len(context or ""), "has_body": True, "retry_of": retry_of},
                 body={"text": task, "context": context or "", "brief": brief_json})
         for u in updates:
             self.ev("user.applied", task_id=task_id, meta={"message_seq": u["event_seq"], "agent": agent,
                     "note": f"delivered to {config.AGENT_LABEL[agent]} with this call"})
         ns = self.native_plan(agent, perm, role, thread)
-        if ns.get("fresh_after") and "### The conversation so far" not in (context or ""):
+        if retry_brief is None and ns.get("fresh_after") and "### The conversation so far" not in (context or ""):
             # a NEW linked session must not start blind: give it the recent conversation
             brief_json["objective"] += ("\n\n## The conversation so far (you are continuing it in a new session)\n"
                                         + self.transcript())
@@ -828,6 +828,50 @@ class SessionRunner:
             if a in parts and a not in avoid and not self.mgr.limited(a):
                 return a
         return None
+
+    def stop_reply(self, task_id):
+        with self.lock:
+            task = self.store.task(task_id)
+            if not task or task["session_id"] != self.sid:
+                raise ValueError("unknown call")
+            h = self.handles.get(task_id)
+            if task["status"] != "running" or not h or self.tree_ended(h):
+                raise ValueError("this call is not running")
+            self.held[task_id] = h
+            h.cancel()
+        self.ev("reply.stop_requested", sender="you", task_id=task_id, meta={"agent": task["agent"]})
+
+    def retry_reply(self, task_id):
+        with self.lock:
+            task = self.store.task(task_id)
+            if not task or task["session_id"] != self.sid:
+                raise ValueError("unknown call")
+            if task["status"] not in self.RETRYABLE + ("completed",):
+                raise ValueError("this call has not ended")
+            if self.stopping or (self.busy and self.cancelled):
+                raise ValueError("the conversation is stopping")
+            io = self.store.task_io(self.sid, task_id) or {}
+            brief = io.get("brief")
+            if not brief:
+                dispatched = next((e for e in self.store.events(self.sid) if e["type"] == "assignment.dispatched"
+                                   and e["task_id"] == task_id), None)
+                brief = ((dispatched or {}).get("body") or {}).get("brief")
+            if not brief:
+                raise ValueError("this call's brief was not retained")
+            if not self.busy:
+                self.cancelled = False
+            self.ev("reply.retry_requested", sender="you", task_id=task_id, meta={"agent": task["agent"]})
+            def run():
+                try:
+                    self.call(task["agent"], task["role"], "response", "", task["round"] or 1,
+                              task["step_key"] + "-reply-retry-" + uuid.uuid4().hex[:8],
+                              follow_up=True, force=True, retry_brief=brief, retry_of=task_id)
+                except Cancelled:
+                    pass
+                except Exception as ex:
+                    self.ev("session.error", meta={"error": f"reply retry: {type(ex).__name__}: {ex}"})
+            threading.Thread(target=run, daemon=True).start()
+        return task["agent"]
 
     RETRYABLE = ("failed", "blocked", "timeout", "partial", "cancelled", "interrupted")
 

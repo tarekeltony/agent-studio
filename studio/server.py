@@ -708,6 +708,28 @@ async def retry_task(sid: str, task_id: str, request: Request):
     return {"ok": True, "agent": spec["agent"]}
 
 
+@app.post("/api/sessions/{sid}/tasks/{task_id}/stop")
+async def stop_reply(sid: str, task_id: str):
+    if not store.session(sid):
+        raise HTTPException(404)
+    try:
+        mgr.runner(sid).stop_reply(task_id)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True}
+
+
+@app.post("/api/sessions/{sid}/tasks/{task_id}/retry-reply")
+async def retry_reply(sid: str, task_id: str):
+    if not store.session(sid):
+        raise HTTPException(404)
+    try:
+        agent = mgr.runner(sid).retry_reply(task_id)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True, "agent": agent}
+
+
 @app.get("/api/agents/limits")
 def agent_limits():
     """Agents currently out of quota, with the reset time their provider gave."""
