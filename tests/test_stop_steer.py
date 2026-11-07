@@ -72,7 +72,10 @@ def test_stop_mandate_prevents_the_next_round_until_running_work_ends():
     assert all(t["status"] != "running" for t in work)
     end = ev_of(sid, "mandate.ended")[-1]
     assert end["meta"]["reason"] == "stopped" and end["meta"]["processes_ended"] is True
-    last_task_end = max(e["seq"] for e in events(sid) if e["type"].startswith("task.") and "-work" in (e["task_id"] or ""))
+    # default=0: when Stop mandate lands before any work call started, every work call is refused at launch (no task
+    # event exists to compare with); the check above already proved none ran and no second round started
+    last_task_end = max((e["seq"] for e in events(sid) if e["type"].startswith("task.") and "-work" in (e["task_id"] or "")),
+                        default=0)
     assert end["seq"] > last_task_end, "the mandate was reported ended while a work call was still running"
     assert ev_of(sid, "mandate.stopping")[0]["seq"] < end["seq"]
 

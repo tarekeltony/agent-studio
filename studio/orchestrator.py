@@ -208,6 +208,7 @@ class SessionRunner:
         self.stop_state = None    # server truth for the UI: {state: stopping|stopped|unverified, waiting, ...}
         self.deferred = None      # a start asked for while stopping; it runs once the stop is verified
         self.lingering = set()    # task ids whose call returned but whose process tree has not been seen to end yet
+        self.held = {}            # task id -> handle of a tree that was STOPPED or STEERED: no launch until it is seen ended
         self.steered = set()      # task ids Tarek interrupted with a Steer (they are re-dispatched, not failed)
         self.reopen = set()       # agents a Steer gave new work although they had reported done
 
@@ -259,6 +260,13 @@ class SessionRunner:
             return "mandate stopped"
         return None
 
+    def prune_held(self):
+        """Lift the hold of each stopped or steered tree only once that tree is SEEN to have ended (caller holds
+        self.lock). Never lifted because its call returned, nor by any time limit."""
+        for tid, h in list(self.held.items()):
+            if self.tree_ended(h):
+                self.held.pop(tid, None)
+
     def prune_lingering(self):
         """Forget returned calls whose whole process tree is now seen to have ended (caller holds self.lock)."""
         for tid in list(self.lingering):
@@ -287,7 +295,9 @@ class SessionRunner:
                 why = self.launch_refusal(step_key)
                 if why:
                     raise Cancelled()
-                held = sorted(t for t in self.lingering if getattr(self.handles.get(t), "cancelled", False))
+                self.prune_held()
+                held = sorted(set(self.held) | {t for t in self.lingering
+                                                if getattr(self.handles.get(t), "cancelled", False)})
                 if not held:
                     h = self.mgr.adapter.start(spec, on_event)
                     self.handles[task_id] = h
@@ -297,7 +307,7 @@ class SessionRunner:
                 self.ev("dispatch.held", round=round, task_id=task_id, meta={"still_running": held, "reason":
                         "stopping: an interrupted agent process has not ended yet; this starts once it has"})
             for tid in held:
-                h = self.handles.get(tid)
+                h = self.held.get(tid) or self.handles.get(tid)
                 if h is not None:
                     try:
                         h.cancel()
@@ -316,6 +326,7 @@ class SessionRunner:
             else:
                 self.lingering.add(task_id)
                 if getattr(h, "cancelled", False):
+                    self.held[task_id] = h
                     try:
                         h.cancel()
                     except Exception:
@@ -979,6 +990,7 @@ class SessionRunner:
             self.paused = False
             self.prune_lingering()
             hs = dict(self.handles)
+            self.held.update(hs)
             again = self.stopping
             self.stopping = True
             if not again:
@@ -1243,7 +1255,10 @@ class SessionRunner:
                         "instructions, this wins): " + text}
         targets = md["members"] if target == "all" else [target]
         with self.lock:
+            # the launch hold is registered under the launch lock BEFORE any process is ended: no dispatch can start
+            # until each interrupted tree is seen to have ended (prune_held), whatever happens to its call meanwhile
             hs = self.running_work(target) if interrupt else {}
+            self.held.update(hs)
             self.inbox.append(item)
             md.setdefault("steers", []).append({"text": text[:400], "target": target, "seq": e["seq"], "at": time.time()})
             self.steered |= set(hs)

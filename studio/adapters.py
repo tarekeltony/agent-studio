@@ -22,145 +22,314 @@ NOWIN = 0x08000000
 CREATE_SUSPENDED = 0x00000004
 VALID_MODES = {"read", "work", "full"}
 
+# Job Object completion-port messages (winnt.h)
+JOB_MSG_ACTIVE_PROCESS_ZERO = 4
+JOB_MSG_NEW_PROCESS = 6
+JOB_MSG_EXIT_PROCESS = 7
+JOB_MSG_ABNORMAL_EXIT_PROCESS = 8
+_SETTLE_S = 0.05            # an "all ended" reading must hold this long (two separate readings) before it is believed
+
+
+class ContainmentError(RuntimeError):
+    """The call's process tree could not be put under a Job Object. The call is NOT started (fail-closed)."""
+
 
 class ProcessTree:
-    """The whole process tree of one call, tracked by a Windows Job Object (standard library ctypes only).
+    """The whole process tree of one call, contained and tracked by a Windows Job Object (standard library ctypes).
 
-    The root is started SUSPENDED, put in a new job, then resumed, so every child and grandchild it ever creates is in
-    the job from birth. The job is held by handle, not by PID, so a reused PID can never be mistaken for ours or be
-    terminated by us. ``alive()`` is the number of processes still in the job (0 = the whole tree has ended) and
-    ``terminate()`` ends every process in the job. Off Windows, or if the job cannot be created, ``tracked`` is False
-    and the tree falls back to the root process and taskkill /T (reported, never claimed as verified)."""
+    Fail-closed (Stop fix cycle 2, 07-Nov): if the job, its completion port or the assignment of the root cannot be set
+    up, the call is not started at all (ContainmentError). A failed query never falls back to watching the root: the
+    tree then counts as "not seen to end" and the Stop stays unconfirmed.
+
+    The root starts SUSPENDED, is assigned to the job, then resumed, so every child and grandchild is in the job from
+    birth. The job is associated with an I/O completion port BEFORE the root is assigned. A pump thread receives
+    JOB_OBJECT_MSG_NEW_PROCESS for every member and opens a SYNCHRONIZE handle to it at once (kept only if
+    IsProcessInJob confirms it on that handle, so a reused PID is never taken for ours; while we hold the handle the
+    PID cannot be reused). JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO is recorded. The tree counts as ended only when ALL hold,
+    on two readings at least _SETTLE_S apart: QueryInformationJobObject(JobObjectBasicProcessIdList) is empty, the
+    job's ActiveProcesses is 0, every process handle we hold is signalled, and no member announced by the port is left
+    unaccounted for (could not be opened and has sent no exit message). Windows documents that port messages are not
+    guaranteed, so they add members but never replace the list and handle checks."""
 
     def __init__(self):
         self.tracked = False
         self.job = None
+        self.port = None
         self.error = ""
+        self.zero_seen = False           # JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO received
+        self.announced = 0               # JOB_OBJECT_MSG_NEW_PROCESS messages received
         self._procs = {}                 # pid -> process handle, opened while the process was verified in our job
+        self._unheld = set()             # announced members we could not open and that sent no exit message yet
+        self._clear_since = None
+        self.ended = False               # set once the whole tree was SEEN ended; final (nothing can re-enter an empty job)
+        self._closing = False
         self._mx = threading.Lock()
+        self._pump_t = None
         if os.name != "nt":
-            self.error = "not Windows"
-            return
+            raise ContainmentError("process containment needs Windows Job Objects (not Windows)")
         try:
-            import ctypes
-            from ctypes import wintypes
-            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-            k32.CreateJobObjectW.restype = wintypes.HANDLE
-            k32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
-            k32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
-            k32.AssignProcessToJobObject.restype = wintypes.BOOL
-            k32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
-            k32.TerminateJobObject.restype = wintypes.BOOL
-            k32.QueryInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
-                                                      ctypes.c_void_p]
-            k32.QueryInformationJobObject.restype = wintypes.BOOL
-            k32.CloseHandle.argtypes = [wintypes.HANDLE]
-            k32.CloseHandle.restype = wintypes.BOOL
-            k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-            k32.OpenProcess.restype = wintypes.HANDLE
-            k32.IsProcessInJob.argtypes = [wintypes.HANDLE, wintypes.HANDLE, ctypes.POINTER(wintypes.BOOL)]
-            k32.IsProcessInJob.restype = wintypes.BOOL
-            k32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
-            k32.WaitForSingleObject.restype = wintypes.DWORD
-            self._wt = wintypes
-            ntdll = ctypes.WinDLL("ntdll")
-            ntdll.NtResumeProcess.argtypes = [wintypes.HANDLE]
-            ntdll.NtResumeProcess.restype = ctypes.c_long
-            self._ct, self._k32, self._ntdll = ctypes, k32, ntdll
+            self._bind()
+            self._make_job()
+        except ContainmentError:
+            self.close()
+            raise
+        except Exception as ex:          # pragma: no cover (ctypes missing)
+            self.close()
+            raise ContainmentError(f"{type(ex).__name__}: {ex}")
 
-            class Acct(ctypes.Structure):     # JOBOBJECT_BASIC_ACCOUNTING_INFORMATION
-                _fields_ = [("TotalUserTime", ctypes.c_int64), ("TotalKernelTime", ctypes.c_int64),
-                            ("ThisPeriodTotalUserTime", ctypes.c_int64), ("ThisPeriodTotalKernelTime", ctypes.c_int64),
-                            ("TotalPageFaultCount", wintypes.DWORD), ("TotalProcesses", wintypes.DWORD),
-                            ("ActiveProcesses", wintypes.DWORD), ("TotalTerminatedProcesses", wintypes.DWORD)]
-            self._Acct = Acct
-            job = k32.CreateJobObjectW(None, None)
-            if not job:
-                self.error = f"CreateJobObject failed ({ctypes.get_last_error()})"
-                return
-            self.job = job
-        except Exception as ex:      # pragma: no cover (ctypes missing)
-            self.error = f"{type(ex).__name__}: {ex}"
+    def _bind(self):
+        import ctypes
+        from ctypes import wintypes
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        H, D, B, P = wintypes.HANDLE, wintypes.DWORD, wintypes.BOOL, ctypes.c_void_p
+        sig = {"CreateJobObjectW": (H, [P, wintypes.LPCWSTR]), "AssignProcessToJobObject": (B, [H, H]),
+               "TerminateJobObject": (B, [H, wintypes.UINT]), "QueryInformationJobObject": (B, [H, ctypes.c_int, P, D, P]),
+               "SetInformationJobObject": (B, [H, ctypes.c_int, P, D]), "CloseHandle": (B, [H]),
+               "OpenProcess": (H, [D, B, D]), "IsProcessInJob": (B, [H, H, ctypes.POINTER(B)]),
+               "WaitForSingleObject": (D, [H, D]), "CreateIoCompletionPort": (H, [H, H, ctypes.c_size_t, D]),
+               "GetQueuedCompletionStatus": (B, [H, ctypes.POINTER(D), ctypes.POINTER(ctypes.c_size_t),
+                                                 ctypes.POINTER(ctypes.c_size_t), D]),
+               "PostQueuedCompletionStatus": (B, [H, D, ctypes.c_size_t, ctypes.c_size_t])}
+        for name, (res, args) in sig.items():
+            fn = getattr(k32, name)
+            fn.restype, fn.argtypes = res, args
+        ntdll = ctypes.WinDLL("ntdll")
+        ntdll.NtResumeProcess.argtypes = [H]
+        ntdll.NtResumeProcess.restype = ctypes.c_long
+        self._ct, self._wt, self._k32, self._ntdll = ctypes, wintypes, k32, ntdll
+
+        class Acct(ctypes.Structure):     # JOBOBJECT_BASIC_ACCOUNTING_INFORMATION
+            _fields_ = [("TotalUserTime", ctypes.c_int64), ("TotalKernelTime", ctypes.c_int64),
+                        ("ThisPeriodTotalUserTime", ctypes.c_int64), ("ThisPeriodTotalKernelTime", ctypes.c_int64),
+                        ("TotalPageFaultCount", D), ("TotalProcesses", D), ("ActiveProcesses", D),
+                        ("TotalTerminatedProcesses", D)]
+
+        class PidList(ctypes.Structure):  # JOBOBJECT_BASIC_PROCESS_ID_LIST
+            _fields_ = [("Assigned", D), ("InList", D), ("Ids", ctypes.c_size_t * 2048)]
+
+        class Port(ctypes.Structure):     # JOBOBJECT_ASSOCIATE_COMPLETION_PORT
+            _fields_ = [("CompletionKey", P), ("CompletionPort", H)]
+
+        class Basic(ctypes.Structure):    # JOBOBJECT_BASIC_LIMIT_INFORMATION
+            _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
+                        ("LimitFlags", D), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                        ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", D),
+                        ("Affinity", ctypes.c_size_t), ("PriorityClass", D), ("SchedulingClass", D)]
+
+        class Ext(ctypes.Structure):      # JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+            _fields_ = [("Basic", Basic), ("Io", ctypes.c_ulonglong * 6), ("ProcessMemoryLimit", ctypes.c_size_t),
+                        ("JobMemoryLimit", ctypes.c_size_t), ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                        ("PeakJobMemoryUsed", ctypes.c_size_t)]
+        self._Acct, self._PidList, self._Port, self._Ext = Acct, PidList, Port, Ext
+
+    def _fail(self, what):
+        raise ContainmentError(f"{what} failed (Windows error {self._ct.get_last_error()})")
+
+    def _create_job(self):
+        return self._k32.CreateJobObjectW(None, None)
+
+    def _make_job(self):
+        k, ct = self._k32, self._ct
+        job = self._create_job()
+        if not job:
+            self._fail("CreateJobObject")
+        self.job = job
+        ext = self._Ext()
+        ext.Basic.LimitFlags = 0x2000     # KILL_ON_JOB_CLOSE; no BREAKAWAY_OK, no SILENT_BREAKAWAY_OK: nobody leaves
+        if not k.SetInformationJobObject(job, 9, ct.byref(ext), ct.sizeof(ext)):
+            self._fail("SetInformationJobObject(limits)")
+        port = k.CreateIoCompletionPort(self._wt.HANDLE(-1), None, 0, 1)
+        if not port:
+            self._fail("CreateIoCompletionPort")
+        self.port = port
+        assoc = self._Port(None, port)
+        if not k.SetInformationJobObject(job, 7, ct.byref(assoc), ct.sizeof(assoc)):
+            self._fail("SetInformationJobObject(JOBOBJECT_ASSOCIATE_COMPLETION_PORT)")
+        self._pump_t = threading.Thread(target=self._pump, daemon=True)
+        self._pump_t.start()
 
     @property
     def creationflags(self):
-        return CREATE_SUSPENDED if self.job else 0
+        return CREATE_SUSPENDED
+
+    def _assign(self, hproc):
+        return self._k32.AssignProcessToJobObject(self.job, hproc)
 
     def adopt(self, proc):
-        """Put the (suspended) root in the job, then let it run. If the job cannot take it, it still runs, untracked."""
-        if not self.job:
-            return
+        """Put the (suspended) root in the job, then let it run. If the job cannot take it, the root is killed while
+        still suspended (it has created nothing yet) and the call is not started."""
+        hproc = int(proc._handle)
+        if not self._assign(hproc):
+            self.error = f"AssignProcessToJobObject failed (Windows error {self._ct.get_last_error()})"
+            self._kill_unstarted(proc)
+            raise ContainmentError(self.error)
+        self.tracked = True
+        with self._mx:                    # the root, held from the start (suspended, so surely ours)
+            self._hold(int(proc.pid))
+        st = self._ntdll.NtResumeProcess(hproc)
+        if st < 0:
+            self.error = f"NtResumeProcess failed (NTSTATUS {st & 0xFFFFFFFF:#x})"
+            self.terminate()
+            raise ContainmentError(self.error)
+
+    @staticmethod
+    def _kill_unstarted(proc):
         try:
-            if self._k32.AssignProcessToJobObject(self.job, int(proc._handle)):
-                self.tracked = True
-            else:
-                self.error = f"AssignProcessToJobObject failed ({self._ct.get_last_error()})"
-        finally:
-            self._ntdll.NtResumeProcess(int(proc._handle))     # never leave the call suspended
+            proc.kill()
+            proc.wait(10)
+        except Exception:
+            pass
+
+    # ------------------------------------------------------------- completion port
+    def _pump(self):
+        while not self._closing:
+            self._take(250)
+
+    def _take(self, timeout_ms):
+        """Handle one port message (returns False when none arrived within timeout_ms)."""
+        ct, wt = self._ct, self._wt
+        port = self.port
+        if not port or self._closing:
+            return False
+        msg, key, ov = wt.DWORD(), ct.c_size_t(), ct.c_size_t()
+        ok = self._k32.GetQueuedCompletionStatus(port, ct.byref(msg), ct.byref(key), ct.byref(ov), timeout_ms)
+        if not ok and not ov.value:
+            return False                  # timeout, or the port was closed
+        m, pid = int(msg.value), int(ov.value)
+        with self._mx:
+            if m == JOB_MSG_NEW_PROCESS:
+                self.announced += 1
+                self._hold(pid, announced=True)
+            elif m in (JOB_MSG_EXIT_PROCESS, JOB_MSG_ABNORMAL_EXIT_PROCESS):
+                self._unheld.discard(pid)
+            elif m == JOB_MSG_ACTIVE_PROCESS_ZERO:
+                self.zero_seen = True
+        return True
+
+    def drain(self):
+        """Process every message already queued (used by checks, so a member announced just before is counted)."""
+        while self._take(0):
+            pass
+
+    def _hold(self, pid, announced=False):
+        """Open and keep a handle to a member (caller holds _mx). Kept only if IsProcessInJob confirms it ON THAT
+        HANDLE. Not openable: gone already (ERROR_INVALID_PARAMETER) is fine; any other reason leaves it unaccounted."""
+        if pid in self._procs or not self.job:
+            return
+        k = self._k32
+        h = k.OpenProcess(0x00100000 | 0x1000, False, pid)        # SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            if self._ct.get_last_error() != 87:
+                self._unheld.add(pid)
+            return
+        inside = self._wt.BOOL()
+        if k.IsProcessInJob(h, self.job, self._ct.byref(inside)) and inside:
+            self._procs[pid] = h
+        else:
+            k.CloseHandle(h)              # a reused PID: the member it once named has already ended
+        self._unheld.discard(pid)
+
+    # ------------------------------------------------------------- checks
+    def _members(self):
+        """PIDs now listed in the job, or None if the query failed (fail-closed)."""
+        lst = self._PidList()
+        if not self.job or not self._k32.QueryInformationJobObject(self.job, 3, self._ct.byref(lst),
+                                                                   self._ct.sizeof(lst), None):
+            return None
+        return [int(p) for p in lst.Ids[:lst.InList]]
+
+    def _active(self):
+        info = self._Acct()
+        if not self.job or not self._k32.QueryInformationJobObject(self.job, 1, self._ct.byref(info),
+                                                                   self._ct.sizeof(info), None):
+            return None
+        return int(info.ActiveProcesses)
 
     def snapshot(self):
-        """Open a handle to every process now in the job that we do not hold yet. Each one is checked with
-        IsProcessInJob on the opened handle, so a PID that was reused by a process outside the job is never kept, and
-        while we hold the handle that PID cannot be reused at all."""
+        """Hold a handle to every process now listed in the job (a second source beside the port)."""
         if not self.tracked or not self.job:
             return
-        ct, wt, k = self._ct, self._wt, self._k32
-
-        class PidList(ct.Structure):     # JOBOBJECT_BASIC_PROCESS_ID_LIST
-            _fields_ = [("Assigned", wt.DWORD), ("InList", wt.DWORD), ("Ids", ct.c_size_t * 1024)]
-        lst = PidList()
+        self.drain()
         with self._mx:
-            if not self.job or not k.QueryInformationJobObject(self.job, 3, ct.byref(lst), ct.sizeof(lst), None):
-                return
-            for pid in list(lst.Ids[:lst.InList]):
-                pid = int(pid)
-                if pid in self._procs:
-                    continue
-                h = k.OpenProcess(0x00100000 | 0x1000, False, pid)   # SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION
-                if not h:
-                    continue
-                inside = wt.BOOL()
-                if k.IsProcessInJob(h, self.job, ct.byref(inside)) and inside:
-                    self._procs[pid] = h
-                else:
-                    k.CloseHandle(h)
+            for pid in self._members() or []:
+                self._hold(pid)
 
-    def alive(self):
-        """Processes of this tree still running (0 = every child and grandchild has ended). None if untracked.
-
-        The job's ActiveProcesses count drops to 0 the moment the job is terminated, a few ms BEFORE the processes have
-        really ended (measured 07-Nov: 3 to 7 ms), so the tree also counts every process handle it holds that is not
-        signalled yet. A process counts as ended only when Windows signals its handle."""
+    def count(self):
+        """Processes of this tree not seen to have ended, from ONE reading; None if any query failed."""
         if not self.tracked or not self.job:
             return None
-        self.snapshot()
-        info = self._Acct()
+        self.drain()
         with self._mx:
-            if not self.job or not self._k32.QueryInformationJobObject(self.job, 1, self._ct.byref(info),
-                                                                       self._ct.sizeof(info), None):
+            pids = self._members()
+            if pids is None:
                 return None
-            pending = sum(1 for h in self._procs.values() if self._k32.WaitForSingleObject(h, 0) == 0x102)
-        return max(int(info.ActiveProcesses), pending)
+            for pid in pids:
+                self._hold(pid)
+            active = self._active()
+            if active is None:
+                return None
+        self.drain()                      # members announced while we read the list
+        with self._mx:
+            pending = 0
+            for h in self._procs.values():
+                r = self._k32.WaitForSingleObject(h, 0)
+                if r == 0x102:            # WAIT_TIMEOUT: still running
+                    pending += 1
+                elif r != 0:              # WAIT_FAILED: cannot tell, so it is not ended
+                    return None
+            return max(len(pids), active, pending) + len(self._unheld)
+
+    def alive(self):
+        """0 only when the whole tree is seen ended on two readings at least _SETTLE_S apart; else the number still
+        running (1 while a first "all ended" reading settles); None when the job could not be queried. Once seen ended
+        it stays ended, also after close() (the release of the job handle must not turn a proven end into "unknown")."""
+        if self.ended:
+            return 0
+        n = self.count()
+        if n is None:
+            self._clear_since = None
+            return None
+        if n:
+            self._clear_since = None
+            return n
+        now = time.monotonic()
+        if self._clear_since is None:
+            self._clear_since = now
+            return 1
+        if now - self._clear_since >= _SETTLE_S:
+            self.ended = True
+            return 0
+        return 1
 
     def terminate(self):
-        """End every process in the job (by job handle, never by PID). The members are captured first so the check
-        afterwards waits for each of them to be really gone, not just for the job's counter."""
+        """End every process in the job (by job handle, never by PID). Members are captured before and after, so the
+        check waits for each of them to be really gone, not just for the job's counter."""
         if self.tracked and self.job:
             self.snapshot()
             with self._mx:
-                if self.job:
-                    self._k32.TerminateJobObject(self.job, 1)
+                if self.job and not self._k32.TerminateJobObject(self.job, 1):
+                    self.error = f"TerminateJobObject failed (Windows error {self._ct.get_last_error()})"
             self.snapshot()
 
     def close(self):
+        """Close the job (kill-on-close ends anything still in it), the port and every handle. Idempotent."""
+        self._closing = True
         with self._mx:
             procs, self._procs = self._procs, {}
             job, self.job = self.job, None
-        if job or procs:
-            for h in procs.values():
-                self._k32.CloseHandle(h)
-            if job:
-                self._k32.CloseHandle(job)
+            port, self.port = self.port, None
+        k = getattr(self, "_k32", None)
+        if not k:
+            return
+        if port:
+            k.PostQueuedCompletionStatus(port, 0, 0, 0)    # wake the pump so it sees _closing
+            if self._pump_t and self._pump_t is not threading.current_thread():
+                self._pump_t.join(2)
+            k.CloseHandle(port)
+        for h in procs.values():
+            k.CloseHandle(h)
+        if job:
+            k.CloseHandle(job)
 
 
 @dataclass
@@ -304,20 +473,18 @@ class Handle:
         return bool(self.tree and self.tree.tracked)
 
     def exited(self):
-        """True only once the WHOLE tree has ended: with a Job Object, no process (child, grandchild, ...) is left in
-        the job; untracked, the root has an exit code (the Stop check also waits for the call's pipes to close)."""
-        if self.tree_tracked:
-            n = self.tree.alive()
-            if n is not None:
-                return n == 0
-        return self.proc.poll() is not None
+        """True only once the WHOLE tree is seen to have ended (see ProcessTree.alive). A failed job query is "not
+        seen to end", never a fallback to the root alone. Only a handle built without a tree (tests) watches the root."""
+        if self.tree is None:
+            return self.proc.poll() is not None
+        return self.tree.alive() == 0
 
     def cancel(self):
         """Terminates this call's whole process tree (ask_peer and the agent CLI under it). With a Job Object every
         process in the job is ended by handle, so a reused PID is never touched; untracked, taskkill /T by PID only
         while the root has not exited (after that its PID may already belong to another process)."""
         self.cancelled = True
-        if self.tree_tracked:
+        if self.tree is not None:
             self.tree.terminate()
         elif self.proc.poll() is None:
             subprocess.run(["taskkill", "/T", "/F", "/PID", str(self.proc.pid)], capture_output=True, creationflags=NOWIN)
@@ -373,11 +540,22 @@ class LiveAdapter:
             cmd += ["--effort", spec.effort]
         env = {k: v for k, v in os.environ.items() if k not in ("PEER_DEPTH", "PEER_SELF")}  # the service is not a peer
         env["PYTHONIOENCODING"] = "utf-8"
-        tree = ProcessTree()
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, text=True,
-                                encoding="utf-8", errors="replace", env=env, cwd=str(config.DATA / "tmp"),
-                                creationflags=NOWIN | tree.creationflags)
-        tree.adopt(proc)
+        try:      # fail-closed: no Job Object, no call (the agent is never started outside one)
+            tree = ProcessTree()
+        except ContainmentError as ex:
+            raise ContainmentError(f"the agent was not started: its processes could not be contained ({ex})") from None
+        try:
+            proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
+                                    text=True, encoding="utf-8", errors="replace", env=env, cwd=str(config.DATA / "tmp"),
+                                    creationflags=NOWIN | tree.creationflags)
+        except Exception:
+            tree.close()
+            raise
+        try:
+            tree.adopt(proc)
+        except ContainmentError as ex:
+            tree.close()
+            raise ContainmentError(f"the agent was not started: its processes could not be contained ({ex})") from None
         return Handle(proc, spec, str(ev_path), str(brief_path), on_event, tree)
 
 
