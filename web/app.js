@@ -15,7 +15,7 @@ const SESSION_WORD = {
 };
 const TASK_WORD = { queued: 'queued', running: 'working', completed: 'done', partial: 'partly done', blocked: 'blocked', failed: 'failed', timeout: 'timed out', cancelled: 'stopped', interrupted: 'outcome unknown' };
 const S = { sessions: [], q: '', sid: null, sess: null, events: [], lastSeq: 0, es: null, drawer: false, tab: 'summary', focusAgent: null,
-  expanded: new Set(), target: 'all', newAtts: [], msgAtts: [], health: null, opts: false, nearBottom: true, native: null,
+  expanded: new Set(), liveRendered: new Set(), target: 'all', newAtts: [], msgAtts: [], health: null, opts: false, nearBottom: true, native: null,
   routeText: '', scrolledFinal: new Set(), draft: '', newOpts: null };
 const $ = (id) => document.getElementById(id);
 
@@ -154,7 +154,7 @@ function scheduleRefresh() {
     keepDraft();
     renderAll();
     if (S.drawer && S.tab === 'history') loadNative();
-    if (was && ACTIVE.includes(was) && !ACTIVE.includes(S.sess.status)) { loadSessions(); }
+    if (was && ACTIVE.includes(was) && !ACTIVE.includes(S.sess.status)) { loadSessions(); if (S.nearBottom) scrollToFinal(); }
     else if (was !== S.sess.status) loadSessions();
   }, 250);
 }
@@ -416,7 +416,7 @@ function renderStatusBar() {
   const s = S.sess, h = (S.health && S.health.agents) || {}, parts = s ? participants() : [];
   const agents = AGENTS.map((x) => {
     let c = !S.health ? 'mute' : h[x] && h[x].cli_found ? 'ok' : 'bad', w = !S.health ? 'checking' : h[x] && h[x].cli_found ? 'ready' : 'not found';
-    if (s && parts.includes(x)) { const [k, word] = agentState(x); w = word; if (k === 'working') c = 'run'; }
+    if (s && parts.includes(x) && h[x] && h[x].cli_found) { const [k, word] = agentState(x); w = word; if (k === 'working') c = 'run'; }
     return `<span class="sb-item" data-sb-agent="${x}"><span class="dot ${c}"></span><b>${LABEL[x]}</b><span class="sb-w">${esc(w)}</span></span>`;
   }).join('');
   let sess = '<span class="dot mute"></span>No conversation open';
@@ -569,7 +569,7 @@ function taskBubble(it) {
   if (msg) {
     const text = stripContract((msg.body && msg.body.text) || '');
     const long = text.split('\n').length > 14 || text.length > 1400;
-    const open = S.expanded.has(it.task) || (Boolean(it.chunks) && !S.expanded.has('closed:' + it.task));
+    const open = S.expanded.has(it.task) || (S.liveRendered.has(it.task) && !S.expanded.has('closed:' + it.task));
     if (text) REPLY_TEXT.set(it.task, text);
     const tools = (long ? `<button class="showmore" data-expand="${esc(it.task)}" type="button">${open ? 'Show less' : 'Show more'}</button>` : '')
       + (RETRYABLE.includes(status) && status !== 'partial' ? retryTools(it, status) : '')
@@ -579,6 +579,7 @@ function taskBubble(it) {
       ${tools ? `<div class="replytools">${tools}</div>` : ''}</div></div>`;
   }
   if (status === 'running' || status === 'queued') {
+    S.liveRendered.add(it.task);
     const liveText = it.chunks.replace(/```peer-result[\s\S]*$/g, '').trim();
     const live = liveText ? `<div class="body">${rich(liveText)}</div>` : '';
     const what = status === 'queued' ? (it.waiting ? 'Queued: ' + esc(it.waiting) : 'Queued') : it.activity === 'tool' ? `Using a tool (${esc(it.tool)})` : it.activity === 'writing' ? 'Writing' : 'Thinking';
@@ -1096,7 +1097,7 @@ document.addEventListener('click', async (ev) => {
   if (d.sid) return openSession(d.sid);
   if (d.example) { S.draft = d.example; renderComposer(); previewRoute(); $('box').focus(); return; }
   if (d.target) { keepDraft(); S.target = d.target; renderComposer(); $('box').focus(); return; }
-  if (d.expand) { const it = model().items.find((item) => item.task === d.expand); const open = S.expanded.has(d.expand) || (it && it.chunks && !S.expanded.has('closed:' + d.expand)); if (open) { S.expanded.delete(d.expand); S.expanded.add('closed:' + d.expand); } else { S.expanded.delete('closed:' + d.expand); S.expanded.add(d.expand); } renderConv(); return; }
+  if (d.expand) { const it = model().items.find((item) => item.task === d.expand); const open = S.expanded.has(d.expand) || (it && S.liveRendered.has(it.task) && !S.expanded.has('closed:' + d.expand)); if (open) { S.expanded.delete(d.expand); S.expanded.add('closed:' + d.expand); } else { S.expanded.delete('closed:' + d.expand); S.expanded.add(d.expand); } renderConv(); return; }
   if (d.unatt != null) { keepDraft(); (S.sid ? S.msgAtts : S.newAtts).splice(Number(d.unatt), 1); renderComposer(); return; }
   if (d.tab) { S.tab = d.tab; renderDrawer(); if (d.tab === 'history') loadNative(); return; }
   if (d.agent) { S.focusAgent = d.agent; setDrawer(true, 'history'); return; }

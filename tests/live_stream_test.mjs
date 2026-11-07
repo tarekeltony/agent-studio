@@ -3,7 +3,7 @@ import vm from 'node:vm';
 import assert from 'node:assert/strict';
 const src = readFileSync('web/app.js', 'utf8');
 const section = (a, b) => src.slice(src.indexOf(a), src.indexOf(b, src.indexOf(a)));
-const S = { events: [], sess: { tasks: [{id:'t', agent:'codex', status:'running', started:1}] }, expanded:new Set(), models:{}, limits:{} };
+const S = { events: [], sess: { tasks: [{id:'t', agent:'codex', status:'running', started:1}] }, expanded:new Set(), liveRendered:new Set(), models:{}, limits:{} };
 const ctx = { S, Map, Set, LABEL:{codex:'Codex'}, TASK_WORD:{completed:'done'}, RETRYABLE:[], REPLY_TEXT:new Map(), VM:{on:false,hold:new Set()},
  esc: s=>String(s ?? ''), clock:()=>'', dur:()=>'', since:()=>'', av:()=>'', rich:s=>`<markdown>${s}</markdown>`, stripContract:s=>s.replace(/```peer-result[\s\S]*?```/g,'').trim(), recipientLabel:s=>s, mtagText:()=>'', cap:s=>s };
 vm.createContext(ctx);
@@ -20,4 +20,5 @@ assert.ok(ctx.taskBubble(it).includes(`<markdown>${text}</markdown>`));
 event('agent.message',{sender:'codex',body:{text}}); S.sess.tasks[0].status='completed'; it=ctx.model().items[0];
 const final=ctx.taskBubble(it); assert.ok(final.includes(`<markdown>${text}</markdown>`)); assert.equal(final.split(text).length-1,1); assert.ok(!final.includes(' clamp')); assert.equal(ctx.agentState('codex')[1], 'done');
 S.expanded.add('closed:t'); assert.ok(ctx.taskBubble(it).includes('body clamp'));
+S.expanded.clear(); S.liveRendered.clear(); assert.ok(ctx.taskBubble(it).includes('body clamp'), 'historical replies stay collapsed');
 console.log('LIVE_STREAM_TESTS_OK');
