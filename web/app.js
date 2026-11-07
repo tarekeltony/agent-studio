@@ -895,8 +895,9 @@ function workspacesSection() {
     return `<div class="board-row">${av(x.agent)}<div class="board-txt"><div><b>${esc(LABEL[x.agent] || x.agent)}</b> <span class="mono">${esc(x.branch)}</span> <span class="badge">${x.ahead} commit${x.ahead === 1 ? '' : 's'} ahead of ${esc(x.base)}</span>${x.uncommitted ? ` <span class="badge warn">${x.uncommitted} uncommitted</span>` : ''}</div>
       ${x.stat ? `<pre class="mono board-stat">${esc(x.stat)}</pre>` : '<p class="sub">No committed changes yet.</p>'}
       ${lm ? (lm.merged ? `<p class="sub">Merged into ${esc(lm.base)} (${esc(lm.head || '')}); backup branch <span class="mono">${esc(lm.backup)}</span>.</p>` : `<p class="sub" style="color:var(--bad-ink)">Conflict, nothing changed on ${esc(lm.base)} (backup <span class="mono">${esc(lm.backup)}</span>): ${esc((lm.conflicts || []).join(', ') || 'see the message')}. Resolve it yourself, then merge again.</p>`) : ''}
-      <button class="btn small" data-wsmerge="${esc(x.agent)}" type="button"${x.ahead || x.uncommitted ? '' : ' disabled'}>Merge into ${esc(x.base)}</button></div></div>`; }).join('');
-  return `<h3>Agent workspaces</h3><p class="sub mono" title="${esc(w.repo)}">${esc(w.repo)}</p>${rows || '<p class="sub">No agent has had a work task yet: each gets its own branch on its first one.</p>'}
+      <button class="btn small" data-wsmerge="${esc(x.agent)}" type="button"${(x.ahead || x.uncommitted) && !w.merge_blocked ? '' : ' disabled'}>Merge into ${esc(x.base)}</button></div></div>`; }).join('');
+  const block = w.merge_blocked ? `<p class="sub" role="alert" style="color:var(--bad-ink)"><b>Merging is stopped.</b> ${esc(w.merge_blocked)}. Check the repository yourself, then <button class="btn small" data-wsunblock="1" type="button">Allow merging again</button></p>` : '';
+  return `<h3>Agent workspaces</h3><p class="sub mono" title="${esc(w.repo)}">${esc(w.repo)}</p>${block}${rows || '<p class="sub">No agent has had a work task yet: each gets its own branch on its first one.</p>'}
     <p class="sub">Merging makes a backup branch of ${esc((w.agents[0] || {}).base || 'main')} first, never forces, never pushes and never deletes a branch. A conflict is shown, not resolved.</p>`;
 }
 function summaryTab(s) {
@@ -1175,10 +1176,15 @@ document.addEventListener('click', async (ev) => {
     catch (e) { toast(e.message, true); }
     return;
   }
+  if (d.wsunblock) {
+    if (!confirm('Have you checked the repository and main is in a clean state? Merging will be allowed again.')) return;
+    try { await post(`/api/sessions/${S.sid}/workspaces/unblock`); await loadWorkspaces(true); } catch (e) { toast(e.message, true); }
+    return;
+  }
   if (d.wsmerge) {
     if (!confirm(`Merge ${LABEL[d.wsmerge] || d.wsmerge}'s branch into main? A backup branch of main is made first; nothing is pushed.`)) return;
     t.disabled = true;
-    try { const r = await post(`/api/sessions/${S.sid}/workspaces/${d.wsmerge}/merge`); toast(r.merged ? `Merged (backup ${r.backup})` : `Conflict in ${r.conflicts.length} file(s): nothing changed on ${r.base}`, !r.merged); await loadWorkspaces(true); }
+    try { const r = await post(`/api/sessions/${S.sid}/workspaces/${d.wsmerge}/merge`); toast(r.merged ? `Merged (backup ${r.backup})` : r.blocked ? `Merge abort FAILED: ${r.base} may be half merged. Merging is stopped until you check it.` : `Conflict in ${r.conflicts.length} file(s): nothing changed on ${r.base}`, !r.merged); await loadWorkspaces(true); }
     catch (e) { toast(e.message, true); t.disabled = false; }
     return;
   }

@@ -198,6 +198,10 @@ def git(repo, *args, timeout=60):
                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
+MERGE_BLOCKED = {}    # resolved repo path -> reason: a merge --abort failed, no merge into it until Tarek clears it
+MERGE_BLOCK_LOCK = threading.Lock()
+
+
 def git_toplevel(path):
     """The top folder of the git work tree that contains path, or None."""
     try:
@@ -827,7 +831,22 @@ class SessionRunner:
                 "ahead": int(ahead or 0), "stat": stat, "uncommitted": len(pending)}
 
     def workspaces(self):
-        return {"repo": self.repo(), "agents": [w for w in (self.workspace_status(a) for a in config.AGENTS) if w]}
+        repo = self.repo()
+        out = {"repo": repo, "agents": [w for w in (self.workspace_status(a) for a in config.AGENTS) if w]}
+        with MERGE_BLOCK_LOCK:
+            blocked = MERGE_BLOCKED.get(str(Path(repo).resolve())) if repo else None
+        if blocked:
+            out["merge_blocked"] = blocked
+        return out
+
+    def clear_merge_block(self):
+        """Tarek checked the repository after a failed merge --abort: merging may resume."""
+        repo = self.repo()
+        with MERGE_BLOCK_LOCK:
+            reason = MERGE_BLOCKED.pop(str(Path(repo).resolve()), None) if repo else None
+        if reason:
+            self.ev("workspace.unblocked", sender="you", meta={"repo": repo, "note": "merging resumed by Tarek"})
+        return {"cleared": bool(reason)}
 
     def merge_workspace(self, agent):
         """Tarek's explicit merge of one agent's branch into main: backup branch of main first, then a merge without
@@ -836,6 +855,11 @@ class SessionRunner:
         if not w:
             raise ValueError("this agent has no workspace branch in this conversation")
         repo, base, branch = w["repo"], w["base"], w["branch"]
+        rkey = str(Path(repo).resolve())
+        with MERGE_BLOCK_LOCK:
+            blocked = MERGE_BLOCKED.get(rkey)
+        if blocked:
+            raise ValueError("merging is stopped for this repository until Tarek checks it: " + blocked)
         with self.ws_lock:
             if w["uncommitted"]:      # what the agent left uncommitted is kept on ITS branch before the merge
                 git(w["path"], "add", "-A")
@@ -858,9 +882,18 @@ class SessionRunner:
                        "head": git(target, "rev-parse", "--short", "HEAD").stdout.strip()}
             else:
                 conflicts = [x for x in git(target, "diff", "--name-only", "--diff-filter=U").stdout.splitlines() if x.strip()]
-                git(target, "merge", "--abort")
+                ab = git(target, "merge", "--abort")
                 res = {"merged": False, "backup": backup, "branch": branch, "base": base, "conflicts": conflicts,
                        "error": (m.stdout + m.stderr).strip()[-600:]}
+                if ab.returncode != 0:     # main may be left half merged: say so and stop every later merge
+                    reason = (f"git merge --abort failed in {target}: {(ab.stderr or ab.stdout).strip()[-400:]}; "
+                              f"{base} may be left in a half-merged state (backup: {backup})")
+                    with MERGE_BLOCK_LOCK:
+                        MERGE_BLOCKED[rkey] = reason
+                    res.update(aborted=False, blocked=True, abort_error=reason)
+                    self.ev("workspace.abort_failed", sender="you", meta={**res, "agent": agent, "note":
+                            f"{reason}. Merging into this repository is stopped until Tarek checks {target} and clears it."})
+                    return res
         self.ev("workspace.merged" if res["merged"] else "workspace.conflict", sender="you", meta={**res, "agent": agent,
                 "note": (f"{branch} merged into {base} (backup: {backup})" if res["merged"] else
                          f"conflict merging {branch} into {base}: nothing changed on {base}; resolve it yourself "
@@ -1623,14 +1656,24 @@ class SessionRunner:
         self.ev("group.parallel", round=rnd, meta={"members": order, "note": "Open question: everyone answers at once, "
                 "then they react to each other"})
         task = self.GROUP_NOTE + self.PARALLEL_NOTE
-        with ThreadPoolExecutor(max_workers=max(1, min(len(order), int(self.settings().get("max_parallel", 3))))) as ex:
-            futs = {a: ex.submit(self.group_turn, a, task, rnd, f"{prefix}-{a}") for a in order}
+        # 07-Nov: when Claude and agy are both here, only they answer at once; the others follow and hear both
+        together = [a for a in self.PAIR] if set(self.PAIR) <= set(order) else list(order)
+        after = [a for a in order if a not in together]
+        with ThreadPoolExecutor(max_workers=max(1, min(len(together), int(self.settings().get("max_parallel", 3))))) as ex:
+            futs = {a: ex.submit(self.group_turn, a, task, rnd, f"{prefix}-{a}") for a in together}
             out = {}
             for a, f in futs.items():
                 try:
                     out[a] = f.result()
                 except Cancelled:
                     raise
+        later = (self.GROUP_NOTE + "\nOPEN QUESTION ROUND: Tarek asked the whole group for views. Claude and agy just "
+                 "answered at the same time; you answer after them and hear both: give YOUR own view to Tarek, building on "
+                 "or pushing back on what they said, without repeating it.")
+        for a in after:
+            if self.tarek_wrote():
+                return None
+            out[a] = self.group_turn(a, later, rnd, f"{prefix}-{a}")
         if self.tarek_wrote():
             return None
         ok = [out[a] for a in order if out.get(a) is not None and out[a].ok]

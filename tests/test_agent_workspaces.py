@@ -105,3 +105,52 @@ def test_group_chat_claude_and_agy_together_then_codex_hearing_both():
     for t in (cl, ag):
         assert f"FIXTURE-ANSWER-{t['agent'].upper()}-{t['id'][-4:]}" in briefs[cx["id"]], "Codex hears both replies"
     assert any(e["type"] == "group.pair" for e in events(sid))
+
+
+def test_open_question_claude_and_agy_together_then_codex_hearing_both():
+    sid = create(mode="group", coordinator="claude", request="صباح الخير يا شباب، من رأيكم ايه نطور؟ [fixture:slow-agy]")
+    s = wait_any(sid)
+    assert any(e["type"] == "group.parallel" for e in events(sid)), "this is the open question round"
+    first = {t["agent"]: t for t in s["tasks"] if t["step_key"] in (f"group-{a}" for a in ("claude", "codex", "agy"))}
+    assert set(first) == {"claude", "codex", "agy"}
+    cl, ag, cx = first["claude"], first["agy"], first["codex"]
+    assert ag["started"] < cl["ended"] and cl["started"] < ag["ended"], "Claude and agy answer at the same time"
+    assert cx["started"] >= max(cl["ended"], ag["ended"]), "Codex answers after both"
+    briefs = {tid: json.dumps(b, ensure_ascii=False) for _, tid, b in calls_for(sid)}
+    for t in (cl, ag):
+        assert f"FIXTURE-ANSWER-{t['agent'].upper()}-{t['id'][-4:]}" in briefs[cx["id"]], "Codex hears both replies"
+
+
+def test_failed_merge_abort_is_reported_and_stops_later_merges(monkeypatch):
+    from studio import orchestrator
+    repo = make_repo()
+    sid = work_session(repo, agents=("claude", "agy"))
+    for a, text in (("claude", "claude version\n"), ("agy", "agy version\n")):
+        w = DATA / "native" / sid / a / "repo"
+        (w / "app.txt").write_text(text, encoding="utf-8")
+        g(w, "commit", "-q", "-am", f"{a} change")
+    (repo / "app.txt").write_text("main version\n", encoding="utf-8")
+    g(repo, "commit", "-q", "-am", "main change")
+    real = orchestrator.git
+
+    def broken_abort(r, *args, **kw):
+        if args[:2] == ("merge", "--abort"):
+            return subprocess.CompletedProcess(args, 128, "", "fatal: simulated abort failure")
+        return real(r, *args, **kw)
+    monkeypatch.setattr(orchestrator, "git", broken_abort)
+    r = c.post(f"/api/sessions/{sid}/workspaces/claude/merge", headers=H).json()
+    assert r["merged"] is False and r["blocked"] is True and r["aborted"] is False
+    assert "simulated abort failure" in r["abort_error"]
+    evs = events(sid)
+    assert any(e["type"] == "workspace.abort_failed" for e in evs)
+    assert not any(e["type"] == "workspace.conflict" for e in evs), "never claims main was left unchanged"
+    ws = c.get(f"/api/sessions/{sid}/workspaces", headers=H).json()
+    assert "simulated abort failure" in ws["merge_blocked"]
+    r2 = c.post(f"/api/sessions/{sid}/workspaces/agy/merge", headers=H)
+    assert r2.status_code == 400 and "stopped" in r2.json()["detail"], "no later merge until Tarek clears it"
+    monkeypatch.setattr(orchestrator, "git", real)
+    g(repo, "merge", "--abort")                              # Tarek cleans the repository himself
+    assert c.post(f"/api/sessions/{sid}/workspaces/unblock", headers=H).json() == {"cleared": True}
+    assert "merge_blocked" not in c.get(f"/api/sessions/{sid}/workspaces", headers=H).json()
+    r3 = c.post(f"/api/sessions/{sid}/workspaces/agy/merge", headers=H).json()
+    assert r3["merged"] is False and r3["conflicts"] == ["app.txt"] and "blocked" not in r3

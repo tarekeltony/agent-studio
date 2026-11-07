@@ -672,6 +672,14 @@ def merge_workspace(sid: str, agent: str):
         raise HTTPException(400, str(e))
 
 
+@app.post("/api/sessions/{sid}/workspaces/unblock")
+def unblock_workspace_merges(sid: str):
+    """Tarek checked the repository after a failed merge --abort: merging may resume."""
+    if not store.session(sid):
+        raise HTTPException(404)
+    return mgr.runner(sid).clear_merge_block()
+
+
 @app.post("/api/sessions/{sid}/brief")
 async def update_brief(sid: str, request: Request):
     d = await request.json()
