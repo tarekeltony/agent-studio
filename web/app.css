@@ -386,7 +386,9 @@ table.plain th { color: var(--ink-3); font-weight: var(--fw-semi); }
 }
 @media (max-width: 1023px) {
   .app { --rail-w: 0px; }
-  .app.with-panel { --panel-w: 0px; } .spanel, #btnPanel { display: none; }   /* no room beside the conversation here */
+  .app.with-panel { --panel-w: 0px; }   /* no room beside the conversation here: the board slides over it as a drawer */
+  .spanel { position: fixed; top: 0; bottom: var(--bar-h); inset-inline-end: 0; width: min(var(--panel), 92vw); z-index: 30; box-shadow: var(--shadow-3); }
+  .app.with-panel .scrim { display: block; position: fixed; inset: 0; background: var(--scrim); z-index: 25; }
   .rail { position: fixed; top: 0; bottom: var(--bar-h); inset-inline-start: 0; width: min(290px, 86vw); z-index: 30; transform: translateX(-105%); transition: transform .18s; }
   .app.rail-open .rail { transform: none; }
   .app.rail-open .scrim { display: block; position: fixed; inset: 0; background: var(--scrim); z-index: 25; }
@@ -410,6 +412,8 @@ table.plain th { color: var(--ink-3); font-weight: var(--fw-semi); }
 .board-row { display: flex; gap: var(--sp-3); align-items: flex-start; padding: var(--sp-2) 0; border-bottom: 1px solid var(--line-2); }
 .board-txt { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .board-open, .board-files, .board-dec { margin: 0; padding-inline-start: var(--sp-4); } .board-open li, .board-files li, .board-dec li { margin: var(--sp-1) 0; }
+.board-scroll { max-height: 40vh; overflow-y: auto; }
+.board-task { margin-top: var(--sp-1); }
 .board-clip { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 
 .mandate { display: inline-flex; align-items: center; padding: var(--sp-1) var(--sp-3); border-radius: var(--r-pill); background: var(--accent-l); color: var(--ink); font-size: var(--fs-xs); font-weight: var(--fw-semi); margin-inline-end: var(--sp-2); }

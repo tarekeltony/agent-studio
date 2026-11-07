@@ -42,4 +42,16 @@ ok(p.now.agy.state === 'done', 'agy finished after its reply', p);
 const paths = p.files.map((f) => f.path);
 ok(paths.length === 4 && paths.includes('C:/w/agy/report.docx') && paths.includes('C:/w/agy/plan.md') && paths.includes('web/app.css') && paths.includes('tests/board_model_test.mjs'), 'files from artifacts and messages, deduped', p);
 ok(p.files.find((f) => f.path === 'C:/w/agy/report.docx').by === 'agy', 'file owner', p);
+// who is on what: the current task per agent (from its assignment), and every decision kept (no cap)
+const as = (seq, a, role, text) => ({ type: 'assignment.dispatched', seq, ts: seq, sender: 'router', recipient: a, task_id: 't-' + a, meta: { role, step: 's-' + a }, body: { text } });
+const w = boardModel([
+  as(1, 'claude', 'implementer', 'Build the session panel\nmore lines'), rt(2, 'agent.started', 'claude'), rt(3, 'tool.started', 'claude', { tool: 'Edit' }),
+  as(4, 'codex', 'reviewer', 'Review 981be22'), rt(5, 'agent.started', 'codex'),
+  ...Array.from({ length: 12 }, (_, i) => um(10 + i, 'موافق على البند ' + i)),
+]);
+ok(w.now.claude.what === 'Build the session panel' && w.now.claude.role === 'implementer' && w.now.claude.state === 'tool', 'claude current task + tool', w);
+ok(w.now.codex.what === 'Review 981be22' && w.now.codex.state === 'thinking', 'codex current task', w);
+ok(w.decisions.length === 12, 'all decisions kept', w);
+const fs2 = src.slice(src.indexOf('function boardTab'), src.indexOf('// Session panel'));
+ok(!/decisions\.slice\(-\d+\)/.test(fs2) && fs2.includes('board-scroll') && fs2.includes('Working on'), 'board renders every decision in a scrolling list and the current task', fs2.slice(0, 80));
 console.log('BOARD_TESTS_OK');
