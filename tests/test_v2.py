@@ -284,14 +284,15 @@ def test_workspace_check_is_lexical_and_still_strict():
 
 
 def test_group_turns_are_sequential_and_each_hears_the_previous():
+    # 07-Nov: Claude and agy answer at the same time; Codex follows, hearing both (test_agent_workspaces covers the overlap)
     sid = create(request="صباح الخير يا رجالة")
     s = wait_any(sid)
-    turns = sorted([t for t in s["tasks"] if t["step_key"].startswith("group-")], key=lambda t: t["created"])
-    assert [t["agent"] for t in turns][0] == s["coordinator"] and len(turns) == 3
+    turns = {t["agent"]: t for t in s["tasks"] if t["step_key"].startswith("group-")}
+    assert set(turns) == {"claude", "codex", "agy"}
     briefs = {tid: json.dumps(b, ensure_ascii=False) for _, tid, b in calls_for(sid)}
-    first_tok = f"FIXTURE-ANSWER-{turns[0]['agent'].upper()}-{turns[0]['id'][-4:]}"
-    assert first_tok in briefs[turns[1]["id"]], "the second speaker must hear the first one"
-    assert all(turns[i]["started"] >= turns[i - 1]["ended"] for i in range(1, 3)), "turns must not overlap"
+    for a in ("claude", "agy"):
+        assert f"FIXTURE-ANSWER-{a.upper()}-{turns[a]['id'][-4:]}" in briefs[turns["codex"]["id"]], "Codex hears both"
+        assert turns["codex"]["started"] >= turns[a]["ended"], "Codex speaks after them"
 
 
 def test_discussion_flows_turn_by_turn_and_ends_with_a_wrap_up_for_tarek():
@@ -695,8 +696,8 @@ def _group_after(text):
 
 
 def test_agent_asked_by_name_answers_by_itself():
-    steps = _group_after("go on [fixture:ask-agy-claude]")
-    assert steps[-1] == "reply1-claude", steps          # agy (last) asked Claude: Claude answered without Tarek
+    steps = _group_after("go on [fixture:ask-codex-claude]")
+    assert steps[-1] == "reply1-claude", steps          # Codex (last) asked Claude: Claude answered without Tarek
 
 
 def test_named_requests_stop_after_two_hops():
@@ -715,14 +716,14 @@ def test_answer_to_another_agent_is_read_only_whatever_its_access():
     r = c.patch(f"/api/sessions/{sid}/settings", json={"modes": {"claude": "full"}, "unenforced_ack": True}, headers=H)
     assert r.status_code == 200
     n = len(specs_for(sid))
-    c.post(f"/api/sessions/{sid}/messages", json={"text": "go [fixture:ask-agy-claude]", "target": "all", "kind": "message"},
+    c.post(f"/api/sessions/{sid}/messages", json={"text": "go [fixture:ask-codex-claude]", "target": "all", "kind": "message"},
            headers=H)
     time.sleep(0.5)
     s = wait_idle(sid)
     seq = max(e["seq"] for e in events(sid) if e["type"] == "user.message")
     perm = {t["step_key"].split(f"follow-{seq}-")[-1]: t["perm_mode"] for t in s["tasks"] if t["step_key"].startswith(f"follow-{seq}-")}
     assert perm.get("claude") == "full"            # Claude's own turn for Tarek keeps the access Tarek gave it
-    assert perm.get("reply1-claude") == "read"     # answering agy is conversation only
+    assert perm.get("reply1-claude") == "read"     # answering Codex is conversation only
 
 
 
