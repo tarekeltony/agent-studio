@@ -60,10 +60,12 @@ class ProcessTree:
         self.announced = 0               # JOB_OBJECT_MSG_NEW_PROCESS messages received
         self._procs = {}                 # pid -> process handle, opened while the process was verified in our job
         self._unheld = set()             # announced members we could not open and that sent no exit message yet
+        self._unsure = {}                # pid -> handle whose IsProcessInJob failed: kept, counted, re-checked
         self._clear_since = None
         self.ended = False               # set once the whole tree was SEEN ended; final (nothing can re-enter an empty job)
         self._closing = False
         self._mx = threading.Lock()
+        self._port_lock = threading.Lock()   # held from dequeuing a port message until it is processed
         self._pump_t = None
         if os.name != "nt":
             raise ContainmentError("process containment needs Windows Job Objects (not Windows)")
@@ -183,10 +185,12 @@ class ProcessTree:
     # ------------------------------------------------------------- completion port
     def _pump(self):
         while not self._closing:
-            self._take(250)
+            with self._port_lock:
+                self._take(100)
 
     def _take(self, timeout_ms):
-        """Handle one port message (returns False when none arrived within timeout_ms)."""
+        """Handle one port message (returns False when none arrived within timeout_ms). Caller holds _port_lock, so
+        no check can run while a message is dequeued but not yet processed."""
         ct, wt = self._ct, self._wt
         port = self.port
         if not port or self._closing:
@@ -208,13 +212,14 @@ class ProcessTree:
 
     def drain(self):
         """Process every message already queued (used by checks, so a member announced just before is counted)."""
-        while self._take(0):
-            pass
+        with self._port_lock:
+            while self._take(0):
+                pass
 
     def _hold(self, pid, announced=False):
         """Open and keep a handle to a member (caller holds _mx). Kept only if IsProcessInJob confirms it ON THAT
         HANDLE. Not openable: gone already (ERROR_INVALID_PARAMETER) is fine; any other reason leaves it unaccounted."""
-        if pid in self._procs or not self.job:
+        if pid in self._procs or pid in self._unsure or not self.job:
             return
         k = self._k32
         h = k.OpenProcess(0x00100000 | 0x1000, False, pid)        # SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION
@@ -222,12 +227,27 @@ class ProcessTree:
             if self._ct.get_last_error() != 87:
                 self._unheld.add(pid)
             return
+        self._classify(pid, h)
+        self._unheld.discard(pid)
+
+    def _classify(self, pid, h):
+        """Keep h if IsProcessInJob confirms it, close it if that says no (a reused PID: the member it once named has
+        already ended). If the check itself FAILS, the handle is kept and counted as unaccounted until a re-check
+        answers or the handle is seen signalled (caller holds _mx)."""
+        k = self._k32
         inside = self._wt.BOOL()
-        if k.IsProcessInJob(h, self.job, self._ct.byref(inside)) and inside:
+        if not k.IsProcessInJob(h, self.job, self._ct.byref(inside)):
+            if k.WaitForSingleObject(h, 0) == 0:     # whatever it was, it has ended
+                self._unsure.pop(pid, None)
+                k.CloseHandle(h)
+            else:
+                self._unsure[pid] = h
+            return
+        self._unsure.pop(pid, None)
+        if inside:
             self._procs[pid] = h
         else:
-            k.CloseHandle(h)              # a reused PID: the member it once named has already ended
-        self._unheld.discard(pid)
+            k.CloseHandle(h)
 
     # ------------------------------------------------------------- checks
     def _members(self):
@@ -258,7 +278,12 @@ class ProcessTree:
         """Processes of this tree not seen to have ended, from ONE reading; None if any query failed."""
         if not self.tracked or not self.job:
             return None
-        self.drain()
+        with self._port_lock:             # no message may be dequeued and unprocessed during this reading
+            return self._count()
+
+    def _count(self):
+        while self._take(0):
+            pass
         with self._mx:
             pids = self._members()
             if pids is None:
@@ -268,8 +293,11 @@ class ProcessTree:
             active = self._active()
             if active is None:
                 return None
-        self.drain()                      # members announced while we read the list
+        while self._take(0):              # members announced while we read the list
+            pass
         with self._mx:
+            for pid, h in list(self._unsure.items()):
+                self._classify(pid, h)
             pending = 0
             for h in self._procs.values():
                 r = self._k32.WaitForSingleObject(h, 0)
@@ -277,7 +305,7 @@ class ProcessTree:
                     pending += 1
                 elif r != 0:              # WAIT_FAILED: cannot tell, so it is not ended
                     return None
-            return max(len(pids), active, pending) + len(self._unheld)
+            return max(len(pids), active, pending) + len(self._unheld) + len(self._unsure)
 
     def alive(self):
         """0 only when the whole tree is seen ended on two readings at least _SETTLE_S apart; else the number still
@@ -315,7 +343,8 @@ class ProcessTree:
         """Close the job (kill-on-close ends anything still in it), the port and every handle. Idempotent."""
         self._closing = True
         with self._mx:
-            procs, self._procs = self._procs, {}
+            procs, self._procs = {**self._procs, **self._unsure}, {}
+            self._unsure = {}
             job, self.job = self.job, None
             port, self.port = self.port, None
         k = getattr(self, "_k32", None)

@@ -211,6 +211,7 @@ class SessionRunner:
         self.held = {}            # task id -> handle of a tree that was STOPPED or STEERED: no launch until it is seen ended
         self.steered = set()      # task ids Tarek interrupted with a Steer (they are re-dispatched, not failed)
         self.reopen = set()       # agents a Steer gave new work although they had reported done
+        self.steer_gen = {}       # agent -> number of Steers that targeted it (a call prepared before one is not launched)
 
     # ------------------------------------------------------------------ small helpers
     @property
@@ -283,7 +284,7 @@ class SessionRunner:
         ex = getattr(h, "exited", None)
         return True if ex is None else bool(ex())
 
-    def launch(self, spec, on_event, task_id, step_key, round):
+    def launch(self, spec, on_event, task_id, step_key, round, prepared=None):
         """Start one agent process. The refusal check, the start and the registration in self.handles happen under ONE
         lock, the same lock cancel() takes to set the stop and snapshot the handles: a process is either in that
         snapshot (and is terminated and verified) or it is refused. A process tree that was stopped or steered and has
@@ -294,6 +295,10 @@ class SessionRunner:
                 self.prune_lingering()
                 why = self.launch_refusal(step_key)
                 if why:
+                    raise Cancelled()
+                if (prepared and self.MANDATE_WORK.search(step_key or "")
+                        and self.steer_gen.get(prepared[0], 0) != prepared[1]):
+                    self.steered.add(task_id)    # prepared before a Steer: cancelled here, re-dispatched with the new one
                     raise Cancelled()
                 self.prune_held()
                 held = sorted(set(self.held) | {t for t in self.lingering
@@ -397,7 +402,9 @@ class SessionRunner:
             raise Cancelled()
         self.call_count += 1
         task_id = re.sub(r"[^A-Za-z0-9-]", "-", f"{self.sid[-6:]}-{step_key}-{agent}-{uuid.uuid4().hex[:4]}")[:120]
-        updates = self.take_inbox(agent)
+        with self.lock:
+            prepared = (agent, self.steer_gen.get(agent, 0))
+            updates = self.take_inbox(agent)
         lines = [f"Role in this session: {role}.", "", "## Your task", task]
         if context:
             lines += ["", "## Context provided by the router (only what this task needs)", context]
@@ -494,7 +501,7 @@ class SessionRunner:
             self.store.update_task(task_id, status="running", started=time.time())
         try:
             try:
-                h = self.launch(spec, on_event, task_id, step_key, round)
+                h = self.launch(spec, on_event, task_id, step_key, round, prepared=prepared)
             except Cancelled:
                 self.store.update_task(task_id, status="cancelled", ended=time.time())
                 raise
@@ -1263,6 +1270,8 @@ class SessionRunner:
             md.setdefault("steers", []).append({"text": text[:400], "target": target, "seq": e["seq"], "at": time.time()})
             self.steered |= set(hs)
             self.reopen |= set(targets)
+            for a in targets:
+                self.steer_gen[a] = self.steer_gen.get(a, 0) + 1
         for h in hs.values():
             h.cancel()
         self.ev("mandate.steered", sender="you", meta={"target": target, "interrupted": sorted(hs), "message_seq": e["seq"],

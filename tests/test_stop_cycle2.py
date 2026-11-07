@@ -381,3 +381,78 @@ def test_the_tree_works_nested_inside_the_service_kill_on_close_job(tmp_path):
     assert res["breakaway"] == "denied", res                 # a CLI cannot leave the job
     assert res["ownjob"] == "ok", res                        # a CLI's own job nests inside ours
     assert res["ended"] is True and res["survivors"] == [], res
+
+
+# ---------------------------------------------------------------- fix cycle 3 (Codex review of f773bf8)
+@pytest.mark.skipif(not WIN, reason="Windows Job Object")
+def test_unprocessed_port_message_or_failed_membership_check_never_confirms_the_stop():
+    h, k, kids = start_tree(orphan=False)
+    tree = h.tree
+
+    class NoMembership:                    # IsProcessInJob fails; everything else is the real kernel32
+        def __init__(self, real):
+            self.real = real
+
+        def __getattr__(self, name):
+            return getattr(self.real, name)
+
+        @staticmethod
+        def IsProcessInJob(*a):
+            return 0
+    real = tree._k32
+    try:
+        until(lambda: tree.announced >= 3, timeout=10)
+        # a message dequeued but not processed yet: no reading may complete meanwhile
+        got = {}
+        with tree._port_lock:
+            t = threading.Thread(target=lambda: got.setdefault("n", tree.count()))
+            t.start()
+            time.sleep(0.3)
+            assert "n" not in got, "a check completed while a port message was still being processed"
+        t.join(5)
+        assert got.get("n", 0) >= 3
+        with tree._mx:                     # forget the held handles, so every member is classified again
+            for x in tree._procs.values():
+                real.CloseHandle(x)
+            tree._procs.clear()
+        tree._k32 = NoMembership(real)
+        assert tree.alive() and len(tree._unsure) >= 3, "a member whose membership check failed was dropped"
+        assert not h.exited()
+        held = list(tree._unsure.values())
+        tree._k32 = real
+        tree.terminate()                   # (TerminateJobObject on the real kernel32)
+        tree._k32 = NoMembership(real)     # the check still fails: only signalled handles may end the tree
+        until(lambda: h.exited(), timeout=15)
+        assert not tree._unsure and not any(k.alive(x) for x in kids)
+        assert held
+    finally:
+        tree._k32 = real
+        tree.terminate()
+
+
+def test_a_work_call_prepared_before_a_steer_is_not_launched_with_the_old_direction(monkeypatch):
+    sid = create(mode="direct", coordinator="codex", request="Say hello.")
+    wait(sid)
+    r = server.mgr.runner(sid)
+    slow = SlowAdapter()
+    monkeypatch.setattr(r.mgr, "adapter", slow)
+    monkeypatch.setattr(r, "running_work", lambda target="all": {})
+    r.cancelled = False
+    r.mandate = {"goal": "x", "members": ["claude"], "since": time.time(), "rounds": 1, "stopped": False,
+                 "max_rounds": 6, "minutes": 30}
+    try:
+        with r.lock:
+            prepared = ("claude", r.steer_gen.get("claude", 0))    # what call() records with the brief
+        r.steer("new direction")
+        with pytest.raises(Cancelled):
+            r.launch(None, None, "w-stale", "s-work1-claude", 1, prepared=prepared)
+        assert not slow.made, "a call prepared before the Steer was launched with the old direction"
+        assert "w-stale" in r.steered and "claude" in r.reopen     # re-dispatched with the Steer, not failed
+        assert any(m.get("steer") and "claude" not in m.get("delivered", []) for m in r.inbox)
+        fresh = ("claude", r.steer_gen["claude"])                  # prepared after the Steer: starts
+        assert r.launch(None, None, "w-new", "s-work2-claude", 1, prepared=fresh) in slow.made
+    finally:
+        r.mandate = None
+        with r.lock:
+            r.handles.clear()
+            r.held.clear()
