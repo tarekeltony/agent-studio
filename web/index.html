@@ -6,13 +6,13 @@
 <meta name="studio-token" content="__STUDIO_TOKEN__">
 <meta name="studio-fixture" content="__FIXTURE__">
 <title>Agent Studio</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Crect width=%2232%22 height=%2232%22 rx=%227%22 fill=%22%2300313C%22/%3E%3Ccircle cx=%2210%22 cy=%2216%22 r=%224%22 fill=%22%23B0643A%22/%3E%3Ccircle cx=%2216%22 cy=%2216%22 r=%224%22 fill=%22%23F0E9E0%22/%3E%3Ccircle cx=%2222%22 cy=%2216%22 r=%224%22 fill=%22%237FC6E3%22/%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Crect width=%2232%22 height=%2232%22 rx=%227%22 fill=%22%2300313C%22/%3E%3Ccircle cx=%2210%22 cy=%2216%22 r=%224%22 fill=%22%23BC8A7E%22/%3E%3Ccircle cx=%2216%22 cy=%2216%22 r=%224%22 fill=%22%23F0E9E0%22/%3E%3Ccircle cx=%2222%22 cy=%2216%22 r=%224%22 fill=%22%23F1CEB3%22/%3E%3C/svg%3E">
 <link rel="stylesheet" href="/static/app.css">
 </head>
 <body>
 <div class="app" id="app">
   <aside class="rail" aria-label="Conversations">
-    <div class="brand"><span class="logo" aria-hidden="true"><i style="background:#B0643A"></i><i style="background:#F0E9E0"></i><i style="background:#7FC6E3"></i></span><b>Agent Studio</b>
+    <div class="brand"><span class="logo" aria-hidden="true"><i style="background:#BC8A7E"></i><i style="background:#F0E9E0"></i><i style="background:#F1CEB3"></i></span><b>Agent Studio</b>
       <button class="rail-hide" id="btnRailHide" type="button" title="Hide this panel" aria-label="Hide the conversations panel">&#171;</button></div>
     <button class="new" id="btnNew" type="button"><span aria-hidden="true">+</span> New conversation</button>
     <div class="search"><label class="sr" for="search">Search conversations</label><input id="search" type="search" placeholder="Search conversations" autocomplete="off"></div>
@@ -30,6 +30,7 @@
       <div class="title-wrap"><h1 id="title" dir="auto">New conversation</h1><div class="status" id="status"></div></div>
       <div class="chips" id="chips" aria-label="Agents in this conversation"></div>
       <div id="actions" style="display:flex;gap:8px"></div>
+      <button class="icon-btn theme-btn" id="btnTheme" type="button" aria-pressed="false" title="Switch between light and dark mode" aria-label="Switch to dark mode">Dark</button>
       <button class="btn opts-show" id="btnOpts" type="button" title="Show the options panel" aria-label="Show options">Options</button>
     </header>
     <section class="conv" id="conv" aria-live="polite">
@@ -50,6 +51,7 @@
     <div class="drawer-b" id="drawerBody"></div>
   </aside>
   <div class="scrim" id="scrim"></div>
+  <footer class="statusbar" id="statusBar" role="status" aria-label="Agent and session status"></footer>
 </div>
 <div class="modal-bg" id="modalBg"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle"><div class="mh"><h3 id="modalTitle"></h3><button class="btn small" id="modalClose" type="button">Close</button></div><div class="mb" id="modalBody"></div><div class="mf" id="modalFoot"></div></div></div>
 <div class="toast" id="toast" role="status"></div>

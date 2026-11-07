@@ -407,7 +407,31 @@ function setRailHidden(hidden) {
 function renderConn() {
   const a = (S.health && S.health.agents) || {};
   $('conn').innerHTML = AGENTS.map((x) => `<span title="${esc((a[x] && a[x].version) || '')}"><span class="dot ${a[x] && a[x].cli_found ? 'ok' : 'bad'}"></span>${LABEL[x]}</span>`).join('');
+  renderStatusBar();
 }
+// Fixed bottom bar: every agent's state (this conversation's, else whether its CLI was found) and the session's state. Display only.
+function renderStatusBar() {
+  const el = $('statusBar'); if (!el) return;
+  const s = S.sess, h = (S.health && S.health.agents) || {}, parts = s ? participants() : [];
+  const agents = AGENTS.map((x) => {
+    let c = !S.health ? 'mute' : h[x] && h[x].cli_found ? 'ok' : 'bad', w = !S.health ? 'checking' : h[x] && h[x].cli_found ? 'ready' : 'not found';
+    if (s && parts.includes(x) && h[x] && h[x].cli_found) { const [k, word] = agentState(x); w = word; if (k === 'working') c = 'run'; }
+    return `<span class="sb-item" data-sb-agent="${x}"><span class="dot ${c}"></span><b>${LABEL[x]}</b><span class="sb-w">${esc(w)}</span></span>`;
+  }).join('');
+  let sess = '<span class="dot mute"></span>No conversation open';
+  if (s) { const [w, c] = statusWord(s); const sp = s.live && s.live.stop; sess = `<span class="dot ${c}"></span>${esc(w)}${sp && sp.state !== 'stopped' ? ' · ' + (sp.state === 'stopping' ? 'Stopping' : 'Stop not confirmed yet') : ''}`; }
+  el.innerHTML = `<div class="sb-agents">${agents}</div><span class="sb-sess" data-sb-session>Session: ${sess}</span>`;
+}
+// Light or dark: the viewer's saved choice, else the system's; the toggle saves it.
+function applyTheme(t) {
+  document.documentElement.setAttribute('data-theme', t);
+  const b = $('btnTheme'); if (!b) return;
+  b.textContent = t === 'dark' ? 'Light' : 'Dark';
+  b.setAttribute('aria-pressed', String(t === 'dark'));
+  b.setAttribute('aria-label', t === 'dark' ? 'Switch to light mode' : 'Switch to dark mode');
+}
+applyTheme(pref('theme') || (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'));
+$('btnTheme').onclick = () => { const t = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark'; pref('theme', t); applyTheme(t); };
 
 // ---------------------------------------------------------------- render: header
 // Members: every agent in the conversation (all three by default), not only the ones the first request used.
@@ -442,6 +466,7 @@ function agentState(a) {
 }
 function renderHeader() {
   const s = S.sess;
+  renderStatusBar();
   $('title').textContent = s ? (s.title || 'Conversation') : 'New conversation';
   $('title').setAttribute('dir', dirOf(s ? s.title : ''));
   if (!s) { $('status').innerHTML = '<span class="sub">Claude, Codex and agy in one conversation</span>'; $('chips').innerHTML = ''; $('actions').innerHTML = ''; return; }
@@ -534,7 +559,7 @@ function taskBubble(it) {
     ${!['completed', 'running', 'queued'].includes(status) ? `<span class="badge ${bad ? 'bad' : 'warn'}">${esc(TASK_WORD[status] || status)}</span>` : ''}
     <span class="when">${esc(clock((msg && msg.ts) || it.ts))}${t.started && t.ended ? ' · ' + dur(t.ended - t.started) : ''}</span></div>`;
   if (msg && VM.on && VM.hold.has(it.task)) {
-    return `<div class="msg">${av(it.agent)}<div class="bubble live">${head}<div class="livebar"><span class="spin"></span>${esc(LABEL[it.agent] || it.agent)} is about to speak…</div></div></div>`;
+    return `<div class="msg">${av(it.agent)}<div dir="auto" class="bubble live">${head}<div class="livebar"><span class="spin"></span>${esc(LABEL[it.agent] || it.agent)} is about to speak…</div></div></div>`;
   }
   if (msg) {
     const text = stripContract((msg.body && msg.body.text) || '');
@@ -544,22 +569,22 @@ function taskBubble(it) {
     const tools = (long ? `<button class="showmore" data-expand="${esc(it.task)}" type="button">${open ? 'Show less' : 'Show more'}</button>` : '')
       + (RETRYABLE.includes(status) && status !== 'partial' ? retryTools(it, status) : '')
       + (text ? `<button class="copyreply" data-copyreply="${esc(it.task)}" type="button" title="Copy this reply">Copy</button>` : '');
-    return `<div class="msg">${av(it.agent)}<div class="bubble${bad ? ' failed' : ''}">${head}
+    return `<div class="msg">${av(it.agent)}<div dir="auto" class="bubble${bad ? ' failed' : ''}">${head}
       <div class="body${long && !open ? ' clamp' : ''}">${text ? rich(text) : '<span class="sub">(no text)</span>'}</div>
       ${tools ? `<div class="replytools">${tools}</div>` : ''}</div></div>`;
   }
   if (status === 'running' || status === 'queued') {
     const live = it.chunks ? plain(it.chunks.slice(-1200)) : '';
     const what = status === 'queued' ? (it.waiting ? 'Queued: ' + esc(it.waiting) : 'Queued') : it.tool ? `Using a tool (${esc(it.tool)})` : it.chunks ? 'Writing' : 'Working';
-    return `<div class="msg">${av(it.agent)}<div class="bubble live">${head}<div class="livebar"><span class="spin"></span>${what}…${status === 'running' ? ' ' + since(t.started) : ''}</div>${live}</div></div>`;
+    return `<div class="msg">${av(it.agent)}<div dir="auto" class="bubble live">${head}<div class="livebar"><span class="spin"></span>${what}…${status === 'running' ? ' ' + since(t.started) : ''}</div>${live}</div></div>`;
   }
   const err = (t.outcome && t.outcome.error) || '';
   if (status === 'timeout') {
     const lim = Math.round(((S.sess && S.sess.settings && S.sess.settings.timeout_s) || 600) / 60);
-    return `<div class="msg">${av(it.agent)}<div class="bubble failed">${head}<div class="sub">Stopped at the time limit (${lim} min per call) before it finished. Raise "Time limit per call" in Settings for new conversations.</div><div class="replytools">${retryTools(it, status)}</div></div></div>`;
+    return `<div class="msg">${av(it.agent)}<div dir="auto" class="bubble failed">${head}<div class="sub">Stopped at the time limit (${lim} min per call) before it finished. Raise "Time limit per call" in Settings for new conversations.</div><div class="replytools">${retryTools(it, status)}</div></div></div>`;
   }
   const rt = RETRYABLE.includes(status) ? retryTools(it, status) : '';
-  return `<div class="msg">${av(it.agent)}<div class="bubble failed">${head}<div class="sub">${esc(cap(TASK_WORD[status] || status))}${err ? ': ' + esc(err) : ''}</div>${rt ? `<div class="replytools">${rt}</div>` : ''}</div></div>`;
+  return `<div class="msg">${av(it.agent)}<div dir="auto" class="bubble failed">${head}<div class="sub">${esc(cap(TASK_WORD[status] || status))}${err ? ': ' + esc(err) : ''}</div>${rt ? `<div class="replytools">${rt}</div>` : ''}</div></div>`;
 }
 // Tarek 03-Nov: run one stopped or failed call again (same agent or another), instead of the whole conversation.
 const RETRYABLE = ['failed', 'blocked', 'timeout', 'partial', 'cancelled', 'interrupted'];
@@ -580,9 +605,9 @@ function userBubble(u) {
   const deliv = u.delivered.length
     ? `<div class="deliv done">✓ Delivered to ${u.delivered.map((a) => LABEL[a]).join(', ')}</div>`
     : `<div class="deliv">${busy ? 'Queued: it goes out with the next agent call' : 'Sent'}</div>`;
-  if (u.note) return `<div class="msg you">${av('you')}<div class="bubble note"><div class="meta"><b>You</b><span class="ntag">note</span><span class="when">${esc(clock(u.ts))}</span></div>${plain(u.text)}<div class="deliv">Agents not called: it goes out with your next message</div></div></div>`;
+  if (u.note) return `<div class="msg you">${av('you')}<div dir="auto" class="bubble note"><div class="meta"><b>You</b><span class="ntag">note</span><span class="when">${esc(clock(u.ts))}</span></div>${plain(u.text)}<div class="deliv">Agents not called: it goes out with your next message</div></div></div>`;
   const carried = u.carries ? `<div class="sub">With your ${u.carries} note${u.carries > 1 ? 's' : ''} above</div>` : '';
-  return `<div class="msg you">${av('you')}<div class="bubble"><div class="meta"><b>You</b><span>→ ${esc(to)}</span><span class="when">${esc(clock(u.ts))}</span></div>${plain(u.text)}${carried}${deliv}</div></div>`;
+  return `<div class="msg you">${av('you')}<div dir="auto" class="bubble"><div class="meta"><b>You</b><span>→ ${esc(to)}</span><span class="when">${esc(clock(u.ts))}</span></div>${plain(u.text)}${carried}${deliv}</div></div>`;
 }
 function renderConv() {
   const inner = $('inner');
@@ -597,7 +622,7 @@ function renderConv() {
   const req = S.sess.original_brief && S.sess.original_brief.request;
   if (req) {
     const atts = S.sess.original_brief.attachments || [];
-    h += `<div class="msg you">${av('you')}<div class="bubble"><div class="meta"><b>You</b><span>→ ${participants().map((a) => LABEL[a]).join(', ')}</span><span class="when">${esc(clock(S.sess.created))}</span></div>${plain(req)}${atts.length ? `<div class="sub">Attached: ${atts.map((a) => esc(a.name)).join(', ')}</div>` : ''}</div></div>`;
+    h += `<div class="msg you">${av('you')}<div dir="auto" class="bubble"><div class="meta"><b>You</b><span>→ ${participants().map((a) => LABEL[a]).join(', ')}</span><span class="when">${esc(clock(S.sess.created))}</span></div>${plain(req)}${atts.length ? `<div class="sub">Attached: ${atts.map((a) => esc(a.name)).join(', ')}</div>` : ''}</div></div>`;
   }
   let cur = null;
   for (const it of items) {
