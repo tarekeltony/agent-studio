@@ -144,7 +144,7 @@ function connect() {
   });
 }
 let rT = null, fT = null;
-function scheduleRender() { if (rT) return; rT = requestAnimationFrame(() => { rT = null; renderConv(); renderHeader(); if (S.drawer && S.tab === 'board') renderDrawer(); tickElapsed(); }); }
+function scheduleRender() { if (rT) return; rT = requestAnimationFrame(() => { rT = null; renderConv(); renderHeader(); if (S.drawer && S.tab === 'board') renderDrawer(); renderPanel(); tickElapsed(); }); }
 function scheduleRefresh() {
   clearTimeout(fT);
   fT = setTimeout(async () => {
@@ -814,30 +814,64 @@ function renderDrawer() {
   b.innerHTML = S.tab === 'board' ? boardTab() : S.tab === 'summary' ? summaryTab(s) : S.tab === 'history' ? historyTab() : diagTab(s);
   if (S.tab === 'history' && S.focusAgent) { const el = $('hist-' + S.focusAgent); if (el) el.scrollIntoView({ block: 'start' }); }
 }
-// Session board: decisions, open items, owners and the next speaker, read from each reply's peer-result block.
+// Session board: decisions, open items, owners, who is on what now and the files that changed, read from the events.
+const DECIDE_RE = /\b(approve[ds]?|approval|agreed?|go ahead|do not|don't|must|only|never|instead|wrong|correct(ion)?|not allowed|forbidden)\b|موافق|موافقة|اعتمد|ممنوع|فقط|لا ت|بدل|غلط|خطأ|تصحيح|يجب|لازم|إلغاء|تلغي/i;
+const PATH_RE = /(?:[A-Za-z]:[\\/])?(?:[\w.-]+[\\/])+[\w-]+\.[A-Za-z][A-Za-z0-9]{0,5}\b/g;
 function boardModel(events) {
-  const latest = {}, open = new Map(), arts = new Set(); let next = null;
+  const latest = {}, open = new Map(), arts = new Set(), decisions = [], now = {}, files = new Map(), assigned = {}; let next = null;
+  const addFile = (f, by) => { f = String(f || '').trim(); if (f && !files.has(f.toLowerCase())) files.set(f.toLowerCase(), { path: f, by }); };
   for (const e of events || []) {
-    if (e.type !== 'agent.message' || !e.body || !e.body.peer_result) continue;
-    const pr = e.body.peer_result, a = e.sender;
+    const a = e.sender, body = e.body || {};
+    if (e.type === 'user.message' && body.text && (e.msg_type === 'steer' || DECIDE_RE.test(body.text))) decisions.push({ by: 'you', text: String(body.text), seq: e.seq, ts: e.ts });
+    else if (e.type === 'assignment.dispatched' && e.task_id) { const m = e.meta || {}; assigned[e.task_id] = { role: m.role || '', step: m.step || '', text: String(body.text || '').trim().split(/\n/)[0].slice(0, 240) }; }
+    else if (e.type === 'agent.started') { const t = assigned[e.task_id] || {}; now[a] = { state: 'thinking', tool: '', task: e.task_id, role: t.role || '', step: t.step || '', what: t.text || '', ts: e.ts }; }
+    else if (e.type === 'tool.started' && now[a]) Object.assign(now[a], { state: 'tool', tool: (e.meta || {}).tool || '' });
+    else if (e.type === 'tool.completed' && now[a]) Object.assign(now[a], { state: 'thinking', tool: '' });
+    else if (e.type === 'output.chunk' && now[a]) Object.assign(now[a], { state: 'writing', tool: '' });
+    else if (e.type === 'artifact.created') { const m = e.meta || {}; addFile(m.source_path || m.name, m.owner || a); }
+    if (e.type !== 'agent.message' || !e.body) continue;
+    if (now[a]) now[a] = { ...now[a], state: 'done', tool: '', ts: e.ts };
+    for (const f of String(body.text || '').match(PATH_RE) || []) addFile(f, a);
+    if (!e.body.peer_result) continue;
+    const pr = e.body.peer_result;
     latest[a] = { status: pr.status || '', summary: pr.summary || '', seq: e.seq, ts: e.ts };
+    if (pr.status === 'done' && pr.summary) decisions.push({ by: a, text: String(pr.summary), seq: e.seq, ts: e.ts });
     for (const k of [...open.keys()]) if (open.get(k).agent === a) open.delete(k);   // an agent's newest list replaces its older one
     for (const u of pr.unresolved || []) { const t = String(u).trim(); if (t && !open.has(t.toLowerCase())) open.set(t.toLowerCase(), { text: t, agent: a }); }
-    for (const f of pr.artifacts || []) if (f) arts.add(String(f));
+    for (const f of pr.artifacts || []) if (f) { arts.add(String(f)); addFile(f, a); }
     if (pr.next) next = { who: String(pr.next).toLowerCase(), by: a };
   }
-  return { latest, open: [...open.values()], artifacts: [...arts], next };
+  return { latest, open: [...open.values()], artifacts: [...arts], next, decisions, now, files: [...files.values()] };
 }
 const STATUS_CLS = { done: 'ok', partial: 'warn', blocked: 'bad', failed: 'bad' };
+const NOW_TXT = { thinking: 'thinking', tool: 'using a tool', writing: 'writing', done: 'finished' };
 function boardTab() {
-  const m = boardModel(S.events), who = Object.keys(m.latest);
-  if (!who.length) return '<p class="sub">The board fills in as agents reply: what each one is doing, what is still open, and who speaks next.</p>';
+  const m = boardModel(S.events), who = [...new Set([...Object.keys(m.now), ...Object.keys(m.latest)])];
+  if (!who.length && !m.decisions.length && !m.files.length) return '<p class="sub">The board fills in as the conversation goes: decisions, what is still open, who is on what, and the files that changed.</p>';
   const nextName = m.next ? (m.next.who === 'tarek' ? 'You' : LABEL[m.next.who] || cap(m.next.who)) : '';
+  const dec = m.decisions.slice().reverse();
   return `${m.next ? `<div class="board-next">${m.next.who === 'tarek' ? '' : av(m.next.who)}<div><div class="sub">Next to speak</div><b>${esc(nextName)}</b><span class="sub"> (suggested by ${esc(LABEL[m.next.by] || m.next.by)})</span></div></div>` : ''}
-    <h3>Who is on what</h3>${who.map((a) => `<div class="board-row">${av(a)}<div class="board-txt"><div><b>${esc(LABEL[a] || a)}</b> <span class="badge ${STATUS_CLS[m.latest[a].status] || ''}">${esc(m.latest[a].status || 'no status')}</span> <span class="sub">${esc(clock(m.latest[a].ts))}</span></div><div dir="auto">${esc(m.latest[a].summary || '(no summary)')}</div></div></div>`).join('')}
+    <h3>Decisions (${m.decisions.length})</h3>${dec.length ? `<ul class="board-dec board-scroll">${dec.map((d) => `<li dir="auto"><span class="board-clip">${esc(d.text)}</span> <span class="sub">· ${esc(LABEL[d.by] || d.by)} ${esc(clock(d.ts))}</span></li>`).join('')}</ul>` : '<p class="sub">None yet.</p>'}
     <h3>Still open (${m.open.length})</h3>${m.open.length ? `<ul class="board-open">${m.open.map((o) => `<li dir="auto">${esc(o.text)} <span class="sub">· ${esc(LABEL[o.agent] || o.agent)}</span></li>`).join('')}</ul>` : '<p class="sub">Nothing open.</p>'}
-    <h3>Files the agents reported (${m.artifacts.length})</h3>${m.artifacts.length ? `<ul class="board-files">${m.artifacts.map((f) => `<li class="mono" title="${esc(f)}">${esc(f.split(/[\/]/).pop())}</li>`).join('')}</ul>` : '<p class="sub">None yet.</p>'}
-    <p class="sub">Read from each agent's own report (self-reported, not verified).</p>`;
+    <h3>Who is on what</h3>${who.length ? who.map((a) => { const n = m.now[a], l = m.latest[a]; const st = n ? NOW_TXT[n.state] + (n.state === 'tool' && n.tool ? ` (${n.tool})` : '') : ''; return `<div class="board-row">${av(a)}<div class="board-txt"><div><b>${esc(LABEL[a] || a)}</b> ${st ? `<span class="badge${n.state === 'done' ? ' ok' : ''}">${esc(st)}</span>` : ''} ${l ? `<span class="badge ${STATUS_CLS[l.status] || ''}">${esc(l.status || 'no status')}</span> <span class="sub">${esc(clock(l.ts))}</span>` : ''}</div>${n && n.state !== 'done' ? `<div class="board-task" dir="auto"><span class="sub">Working on${n.role ? ` (${esc(n.role)})` : ''}:</span> <span class="board-clip">${esc(n.what || n.step || n.task || 'a task')}</span></div>` : ''}${l ? `<div dir="auto">${esc(l.summary || '(no summary)')}</div>` : ''}</div></div>`; }).join('') : '<p class="sub">Nobody yet.</p>'}
+    <h3>Files that changed (${m.files.length})</h3>${m.files.length ? `<ul class="board-files">${m.files.map((f) => `<li class="mono" title="${esc(f.path)}">${esc(f.path.split(/[\\/]/).pop())} <span class="sub">· ${esc(LABEL[f.by] || f.by || '')}</span></li>`).join('')}</ul>` : '<p class="sub">None yet.</p>'}
+    <p class="sub">Read from the agents' own reports and messages (self-reported, not verified).</p>`;
+}
+// Session panel: the board beside the conversation, independent of Options and Details; shown or hidden by choice (saved).
+const NARROW = window.matchMedia('(max-width: 1023px)');
+function setPanel(show, remember = true) {
+  S.panelShown = show;
+  $('app').classList.toggle('with-panel', show);
+  $('sessPanel').hidden = !show;
+  $('btnPanel').setAttribute('aria-pressed', String(show));
+  if (remember && !NARROW.matches) pref('panelHidden', show ? '0' : '1');   // the drawer on narrow screens does not overwrite the saved choice
+  if (show && NARROW.matches) closeRail();
+  renderPanel();
+}
+function renderPanel() {
+  const b = $('panelBody'); if (!b || !S.panelShown) return;
+  const html = S.sess ? boardTab() : '<p class="sub">Open a conversation to see its board.</p>';
+  if (b.dataset.html !== html) { b.dataset.html = html; b.innerHTML = html; }   // only redraw when something changed
 }
 function summaryTab(s) {
   const r = s.routing || {}, o = s.outcome || {};
@@ -1177,7 +1211,7 @@ document.addEventListener('keydown', (ev) => {
     if (ev.key === 'Escape') { ev.preventDefault(); MP.open = false; $('mentionPop').hidden = true; return; }
   }
   if (ev.target.id === 'box' && ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) { ev.preventDefault(); S.sid ? sendMessage() : startSession(); }
-  if (ev.key === 'Escape') { if ($('modalBg').classList.contains('open')) closeModal(); else if (S.drawer) setDrawer(false); else if (S.optsShown && !WIDE.matches) setOptsPanel(false, false); else closeRail(); }
+  if (ev.key === 'Escape') { if ($('modalBg').classList.contains('open')) closeModal(); else if (S.drawer) setDrawer(false); else if (S.optsShown && !WIDE.matches) setOptsPanel(false, false); else if (S.panelShown && NARROW.matches) setPanel(false, false); else closeRail(); }
 });
 $('btnNew').onclick = newConversation;
 $('railSort').onchange = (e) => { S.sort = e.target.value; pref('sort', S.sort); renderRail(); };
@@ -1196,8 +1230,12 @@ $('btnHam').onclick = () => {
   if (S.drawer) setDrawer(false); $('app').classList.toggle('rail-open');
 };
 $('drawerClose').onclick = () => setDrawer(false);
-$('scrim').onclick = () => { closeRail(); if (S.drawer && window.matchMedia('(max-width: 1179px)').matches) setDrawer(false); if (S.optsShown && !WIDE.matches) setOptsPanel(false, false); };
+$('scrim').onclick = () => { closeRail(); if (S.drawer && window.matchMedia('(max-width: 1179px)').matches) setDrawer(false); if (S.optsShown && !WIDE.matches) setOptsPanel(false, false); if (S.panelShown && NARROW.matches) setPanel(false, false); };
 $('btnOpts').onclick = toggleOpts;
+$('btnPanel').onclick = () => setPanel(!S.panelShown);
+$('btnPanelHide').onclick = () => setPanel(false);
+setPanel(!NARROW.matches && pref('panelHidden') !== '1', false);
+NARROW.addEventListener('change', () => setPanel(!NARROW.matches && pref('panelHidden') !== '1', false));
 $('btnOptsHide').onclick = () => setOptsPanel(false);
 WIDE.addEventListener('change', () => setOptsPanel(WIDE.matches && pref('optsHidden') !== '1', false));
 setOptsPanel(WIDE.matches && pref('optsHidden') !== '1', false);
@@ -1345,7 +1383,7 @@ function encodeWav16k(chunks, rate) {
   return buf;
 }
 
-function renderAll() { renderRail(); renderHeader(); renderConv(); renderComposer(); renderDrawer(); renderOptsPanel(); tickElapsed(); }
+function renderAll() { renderRail(); renderHeader(); renderConv(); renderComposer(); renderDrawer(); renderOptsPanel(); renderPanel(); tickElapsed(); }
 (async function init() {
   renderAll();
   await Promise.all([loadSessions(), loadHealth()]);
