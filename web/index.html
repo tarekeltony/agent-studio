@@ -31,6 +31,7 @@
       <div class="chips" id="chips" aria-label="Agents in this conversation"></div>
       <div id="actions" style="display:flex;gap:8px"></div>
       <button class="icon-btn theme-btn" id="btnTheme" type="button" aria-pressed="false" title="Switch between light and dark mode" aria-label="Switch to dark mode">Dark</button>
+      <button class="btn" id="btnPanel" type="button" aria-pressed="true" title="Show or hide the session board" aria-label="Show or hide the session board">Board</button>
       <button class="btn opts-show" id="btnOpts" type="button" title="Show the options panel" aria-label="Show options">Options</button>
     </header>
     <section class="conv" id="conv" aria-live="polite">
@@ -39,6 +40,11 @@
     </section>
     <section class="composer" aria-label="Message composer"><div class="composer-inner" id="composer"></div></section>
   </main>
+
+  <aside class="spanel" id="sessPanel" aria-label="Session board" hidden>
+    <div class="opts-h"><h2>Session board</h2><button class="opts-hide" id="btnPanelHide" type="button" title="Hide this panel" aria-label="Hide the session board">&#187;</button></div>
+    <div class="drawer-b" id="panelBody" aria-live="polite"></div>
+  </aside>
 
   <aside class="opts-rail" id="optsRail" aria-label="Options" hidden>
     <div class="opts-h"><h2 id="optsTitle">Options</h2><button class="opts-hide" id="btnOptsHide" type="button" title="Hide this panel" aria-label="Hide the options panel">&#187;</button></div>
