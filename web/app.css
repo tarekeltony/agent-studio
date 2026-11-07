@@ -419,7 +419,6 @@ table.plain th { color: var(--ink-3); font-weight: var(--fw-semi); }
 .board-scroll { max-height: 40vh; overflow-y: auto; }
 .board-task { margin-top: var(--sp-1); }
 .board-clip { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
-.board-stat { margin: var(--sp-1) 0; padding: var(--sp-2); background: var(--surface-2); border-radius: var(--r-md); font-size: var(--fs-xs); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 14em; overflow: auto; }
 
 .mandate { display: inline-flex; align-items: center; padding: var(--sp-1) var(--sp-3); border-radius: var(--r-pill); background: var(--accent-l); color: var(--ink); font-size: var(--fs-xs); font-weight: var(--fw-semi); margin-inline-end: var(--sp-2); }
 .mandate.stopping { background: var(--hl-l); color: var(--hl-ink); }

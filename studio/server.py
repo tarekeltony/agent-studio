@@ -99,8 +99,6 @@ def clean_settings(d, session=False):
         st["voice_fast_replies"] = bool(d["voice_fast_replies"])
     if "chat_fast_replies" in d:
         st["chat_fast_replies"] = bool(d["chat_fast_replies"])
-    if session and "repo" in d:          # the git repository this conversation targets ("" = none)
-        st["repo"] = str(d.get("repo") or "").strip()
     if isinstance(d.get("chat_fast_models"), dict):
         for a, v in d["chat_fast_models"].items():
             if a in config.AGENTS and isinstance(v, dict):
@@ -638,9 +636,6 @@ async def update_session_settings(sid: str, request: Request):
                     own[a] = {"model": m, "effort": e}
                     changed.append(f"{config.AGENT_LABEL[a]}: {m or 'model as in Settings'}, {e or 'effort as in Settings'}")
         st["agent_models"] = own
-    if "repo" in d and str(d.get("repo") or "").strip() != (st.get("repo") or ""):
-        st["repo"] = str(d.get("repo") or "").strip()
-        changed.append(f"repository: {st['repo']}" if st["repo"] else "repository: none")
     if "web" in d and bool(d["web"]) != bool(st.get("web")):
         st["web"] = bool(d["web"])
         changed.append("web search " + ("allowed" if st["web"] else "off"))
@@ -649,35 +644,6 @@ async def update_session_settings(sid: str, request: Request):
         store.add_event(sid, "settings.changed", sender="you", meta={"changes": changed,
                         "note": "applies from the next agent call; calls already running keep their settings"})
     return {"changed": changed}
-
-
-@app.get("/api/sessions/{sid}/workspaces")
-def session_workspaces(sid: str):
-    """Each agent's own git branch in this conversation, with its diff --stat against main."""
-    if not store.session(sid):
-        raise HTTPException(404)
-    return mgr.runner(sid).workspaces()
-
-
-@app.post("/api/sessions/{sid}/workspaces/{agent}/merge")
-def merge_workspace(sid: str, agent: str):
-    """Tarek's explicit merge of one agent's branch into main (backup branch first, no force, no push)."""
-    if not store.session(sid):
-        raise HTTPException(404)
-    if agent not in config.AGENTS:
-        raise HTTPException(400, "unknown agent")
-    try:
-        return mgr.runner(sid).merge_workspace(agent)
-    except ValueError as e:
-        raise HTTPException(400, str(e))
-
-
-@app.post("/api/sessions/{sid}/workspaces/unblock")
-def unblock_workspace_merges(sid: str):
-    """Tarek checked the repository after a failed merge --abort: merging may resume."""
-    if not store.session(sid):
-        raise HTTPException(404)
-    return mgr.runner(sid).clear_merge_block()
 
 
 @app.post("/api/sessions/{sid}/brief")

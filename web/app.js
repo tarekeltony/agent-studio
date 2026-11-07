@@ -154,7 +154,6 @@ function scheduleRefresh() {
     keepDraft();
     renderAll();
     if (S.drawer && S.tab === 'history') loadNative();
-    if ((S.drawer && S.tab === 'board') || S.panelShown) loadWorkspaces();
     if (was && ACTIVE.includes(was) && !ACTIVE.includes(S.sess.status)) { loadSessions(); if (S.nearBottom) scrollToFinal(); }
     else if (was !== S.sess.status) loadSessions();
   }, 250);
@@ -836,7 +835,7 @@ function renderDrawer() {
   $('tabs').innerHTML = TABS.map(([k, l]) => `<button class="tab${S.tab === k ? ' on' : ''}" role="tab" aria-selected="${S.tab === k}" data-tab="${k}" type="button">${l}</button>`).join('');
   const s = S.sess, b = $('drawerBody');
   if (!s) { b.innerHTML = '<p class="sub">Start or open a conversation to see its details.</p>'; return; }
-  b.innerHTML = S.tab === 'board' ? boardTab() + workspacesSection() : S.tab === 'summary' ? summaryTab(s) : S.tab === 'history' ? historyTab() : diagTab(s);
+  b.innerHTML = S.tab === 'board' ? boardTab() : S.tab === 'summary' ? summaryTab(s) : S.tab === 'history' ? historyTab() : diagTab(s);
   if (S.tab === 'history' && S.focusAgent) { const el = $('hist-' + S.focusAgent); if (el) el.scrollIntoView({ block: 'start' }); }
 }
 // Session board: decisions, open items, owners, who is on what now and the files that changed, read from the events.
@@ -896,34 +895,8 @@ function setPanel(show, remember = true) {
 }
 function renderPanel() {
   const b = $('panelBody'); if (!b || !S.panelShown) return;
-  const html = S.sess ? boardTab() + workspacesSection() : '<p class="sub">Open a conversation to see its board.</p>';
-  if (b.contains(document.activeElement) && document.activeElement.tagName === 'INPUT') return;   // never redraw under Tarek's cursor
+  const html = S.sess ? boardTab() : '<p class="sub">Open a conversation to see its board.</p>';
   if (b.dataset.html !== html) { b.dataset.html = html; b.innerHTML = html; }   // only redraw when something changed
-}
-// 07-Nov: each agent's own git branch (when the conversation targets a repository) and Tarek's explicit merge into main.
-let wsAt = 0, wsBusy = false;
-async function loadWorkspaces(force) {
-  if (!S.sid || wsBusy || (!force && Date.now() - wsAt < 3000)) return;
-  wsAt = Date.now(); wsBusy = true;
-  const sid = S.sid;
-  try { const w = await api(`/api/sessions/${sid}/workspaces`); if (sid === S.sid) { S.ws = { ...w, sid }; if (S.drawer && S.tab === 'board') renderDrawer(); renderPanel(); } } catch (_) { /* keep the last view */ }
-  finally { wsBusy = false; }
-}
-function workspacesSection() {
-  const w = S.ws;
-  if (!w || w.sid !== S.sid) { loadWorkspaces(true); return '<h3>Agent workspaces</h3><p class="sub">Loading…</p>'; }
-  const evs = (S.events || []).filter((e) => /^workspace\.(merged|conflict)$/.test(e.type));
-  const lastFor = (a) => evs.filter((e) => (e.meta || {}).agent === a).pop();
-  const repoRow = `<div class="row" style="gap:var(--sp-2);margin:var(--sp-2) 0"><input id="wsRepo" class="mono" style="flex:1;min-width:0" placeholder="C:/path/to/a/git/repository" value="${esc((S.sess && S.sess.settings && S.sess.settings.repo) || '')}" aria-label="Repository folder"><button class="btn small" data-wsrepo="1" type="button">Use this repository</button></div>`;
-  if (!w.repo) return `<h3>Agent workspaces</h3><p class="sub">No git repository for this conversation: the agents work in their own folders. Give a repository and each agent gets its own branch on its next work task.</p>${repoRow}`;
-  const rows = (w.agents || []).map((x) => { const le = lastFor(x.agent), lm = le ? le.meta || {} : null;
-    return `<div class="board-row">${av(x.agent)}<div class="board-txt"><div><b>${esc(LABEL[x.agent] || x.agent)}</b> <span class="mono">${esc(x.branch)}</span> <span class="badge">${x.ahead} commit${x.ahead === 1 ? '' : 's'} ahead of ${esc(x.base)}</span>${x.uncommitted ? ` <span class="badge warn">${x.uncommitted} uncommitted</span>` : ''}</div>
-      ${x.stat ? `<pre class="mono board-stat">${esc(x.stat)}</pre>` : '<p class="sub">No committed changes yet.</p>'}
-      ${lm ? (lm.merged ? `<p class="sub">Merged into ${esc(lm.base)} (${esc(lm.head || '')}); backup branch <span class="mono">${esc(lm.backup)}</span>.</p>` : `<p class="sub" style="color:var(--bad-ink)">Conflict, nothing changed on ${esc(lm.base)} (backup <span class="mono">${esc(lm.backup)}</span>): ${esc((lm.conflicts || []).join(', ') || 'see the message')}. Resolve it yourself, then merge again.</p>`) : ''}
-      <button class="btn small" data-wsmerge="${esc(x.agent)}" type="button"${(x.ahead || x.uncommitted) && !w.merge_blocked ? '' : ' disabled'}>Merge into ${esc(x.base)}</button></div></div>`; }).join('');
-  const block = w.merge_blocked ? `<p class="sub" role="alert" style="color:var(--bad-ink)"><b>Merging is stopped.</b> ${esc(w.merge_blocked)}. Check the repository yourself, then <button class="btn small" data-wsunblock="1" type="button">Allow merging again</button></p>` : '';
-  return `<h3>Agent workspaces</h3><p class="sub mono" title="${esc(w.repo)}">${esc(w.repo)}</p>${block}${rows || '<p class="sub">No agent has had a work task yet: each gets its own branch on its first one.</p>'}
-    <p class="sub">Merging makes a backup branch of ${esc((w.agents[0] || {}).base || 'main')} first, never forces, never pushes and never deletes a branch. A conflict is shown, not resolved.</p>`;
 }
 function summaryTab(s) {
   const r = s.routing || {}, o = s.outcome || {};
@@ -1193,23 +1166,6 @@ document.addEventListener('click', async (ev) => {
   if (d.stopReply || d.retryReply) {
     t.disabled = true;
     try { await post(`/api/sessions/${S.sid}/tasks/${d.stopReply || d.retryReply}/${d.stopReply ? 'stop' : 'retry-reply'}`, {}); }
-    catch (e) { toast(e.message, true); t.disabled = false; }
-    return;
-  }
-  if (d.wsrepo) {
-    try { await api(`/api/sessions/${S.sid}/settings`, { method: 'PATCH', body: JSON.stringify({ repo: (t.parentElement.querySelector('input') || {}).value || '' }) }); S.sess = await api(`/api/sessions/${S.sid}`); await loadWorkspaces(true); toast('Repository set: each agent gets its own branch on its next work task'); }
-    catch (e) { toast(e.message, true); }
-    return;
-  }
-  if (d.wsunblock) {
-    if (!confirm('Have you checked the repository and main is in a clean state? Merging will be allowed again.')) return;
-    try { await post(`/api/sessions/${S.sid}/workspaces/unblock`); await loadWorkspaces(true); } catch (e) { toast(e.message, true); }
-    return;
-  }
-  if (d.wsmerge) {
-    if (!confirm(`Merge ${LABEL[d.wsmerge] || d.wsmerge}'s branch into main? A backup branch of main is made first; nothing is pushed.`)) return;
-    t.disabled = true;
-    try { const r = await post(`/api/sessions/${S.sid}/workspaces/${d.wsmerge}/merge`); toast(r.merged ? `Merged (backup ${r.backup})` : r.blocked ? `Merge abort FAILED: ${r.base} may be half merged. Merging is stopped until you check it.` : `Conflict in ${r.conflicts.length} file(s): nothing changed on ${r.base}`, !r.merged); await loadWorkspaces(true); }
     catch (e) { toast(e.message, true); t.disabled = false; }
     return;
   }

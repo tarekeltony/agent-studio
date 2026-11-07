@@ -186,55 +186,6 @@ def sha256(p):
     return h.hexdigest()
 
 
-# ---------------------------------------------------------------------- per-agent git workspaces (07-Nov)
-# When a conversation targets a git repository, each agent gets its own worktree (branch studio/<session>/<agent>) inside
-# its own Studio folder, on its first WORK call (own folder or full access). Merging into main is a separate, explicit step
-# Tarek takes from the board: a backup branch of main first, a merge without force, conflicts reported (never resolved
-# automatically). Studio never pushes and never deletes a branch.
-def git(repo, *args, timeout=60):
-    import subprocess
-    return subprocess.run([shutil.which("git") or "git", "-C", str(repo), *args], capture_output=True, text=True,
-                          encoding="utf-8", errors="replace", timeout=timeout,
-                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-
-
-MERGE_BLOCKED = {}    # resolved repo path -> reason: a merge --abort failed, no merge into it until Tarek clears it
-MERGE_BLOCK_LOCK = threading.Lock()
-
-
-def git_toplevel(path):
-    """The top folder of the git work tree that contains path, or None."""
-    try:
-        if not path or not Path(path).is_dir():
-            return None
-        r = git(path, "rev-parse", "--show-toplevel")
-    except Exception:
-        return None
-    top = r.stdout.strip() if r.returncode == 0 else ""
-    return str(Path(top)) if top else None
-
-
-def git_main_branch(repo):
-    for b in ("main", "master"):
-        if git(repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{b}").returncode == 0:
-            return b
-    return git(repo, "symbolic-ref", "--short", "HEAD").stdout.strip() or "HEAD"
-
-
-def git_worktree_of(repo, branch):
-    """Folder where branch is checked out, or None."""
-    cur = None
-    for line in git(repo, "worktree", "list", "--porcelain").stdout.splitlines():
-        if line.startswith("worktree "):
-            cur = line[9:].strip()
-        elif line.strip() == f"branch refs/heads/{branch}":
-            return cur
-    return None
-
-
-REPO_PATH = re.compile(r"[A-Za-z]:[\\/][^\s\"'`<>|*?]+")
-
-
 class SessionRunner:
     def __init__(self, mgr, sid):
         self.mgr, self.sid, self.store = mgr, sid, mgr.store
@@ -257,7 +208,6 @@ class SessionRunner:
         self.stop_state = None    # server truth for the UI: {state: stopping|stopped|unverified, waiting, ...}
         self.deferred = None      # a start asked for while stopping; it runs once the stop is verified
         self.lingering = set()    # task ids whose call returned but whose process tree has not been seen to end yet
-        self.ws_lock = threading.Lock()   # one git worktree operation at a time per conversation
         self.held = {}            # task id -> handle of a tree that was STOPPED or STEERED: no launch until it is seen ended
         self.steered = set()      # task ids Tarek interrupted with a Steer (they are re-dispatched, not failed)
         self.reopen = set()       # agents a Steer gave new work although they had reported done
@@ -478,12 +428,6 @@ class SessionRunner:
                       "inputs": [a["path"] for a in b.get("attachments") or []]}
         brief_json = copy.deepcopy(retry_brief) if retry_brief is not None else {k: v for k, v in brief_json.items() if v}
         perm = perm_override or st["modes"].get(agent, "read")   # override: only ever narrower ("read")
-        ws = self.ensure_worktree(agent) if perm in ("work", "full") else None
-        if ws:
-            brief_json["objective"] += (f"\n\n## Your git workspace\nThis conversation targets the repository {ws['repo']}. "
-                f"Make ALL your code changes in your own worktree {ws['path']} (branch {ws['branch']}), and commit "
-                "them there. Do not edit the main checkout, do not merge into main, never push and never delete a "
-                "branch: Tarek merges your branch himself from the session board.")
         self.store.create_task(self.sid, task_id, agent, role, round, step_key, perm, b.get("version", 1))
         self.store.put_task_io(self.sid, task_id, brief=brief_json)
         am = self.agent_model(agent, voice=voice, chat=chat)
@@ -774,132 +718,6 @@ class SessionRunner:
         return v
 
     # ------------------------------------------------------------------ native agent history
-    # ------------------------------------------------------------------ per-agent git workspaces
-    def repo(self):
-        """The git repository this conversation targets: the "repo" setting, else the first existing folder named in
-        the request that lies inside a git work tree. None: no repository, the agents keep their plain folders."""
-        st = self.settings()
-        if st.get("repo"):
-            return git_toplevel(st["repo"])
-        for m in REPO_PATH.findall(self.brief().get("request") or ""):
-            p = m.rstrip(".,;:)]}")
-            top = git_toplevel(p if Path(p).is_dir() else str(Path(p).parent))
-            if top:
-                return top
-        return None
-
-    def agent_branch(self, agent):
-        return f"studio/{re.sub(r'[^A-Za-z0-9._-]', '-', self.sid)}/{agent}"
-
-    def agent_worktree_path(self, agent):
-        return config.DATA / "native" / self.sid / agent / "repo"
-
-    def ensure_worktree(self, agent):
-        """The agent's own worktree (created on first use), or None when there is no repository or git failed."""
-        repo = self.repo()
-        if not repo:
-            return None
-        path, branch = self.agent_worktree_path(agent), self.agent_branch(agent)
-        with self.ws_lock:
-            top = git_toplevel(path) if path.is_dir() else None
-            if top and Path(top).resolve() == path.resolve():
-                return {"repo": repo, "path": str(path), "branch": branch}
-            base = git_main_branch(repo)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            exists = git(repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}").returncode == 0
-            r = (git(repo, "worktree", "add", str(path), branch) if exists
-                 else git(repo, "worktree", "add", "-b", branch, str(path), base))
-            if r.returncode != 0:
-                self.ev("workspace.failed", meta={"agent": agent, "repo": repo, "branch": branch,
-                        "error": (r.stderr or r.stdout).strip()[-400:],
-                        "note": "the agent works in its plain folder this time"})
-                return None
-        self.ev("workspace.created", meta={"agent": agent, "repo": repo, "branch": branch, "path": str(path), "base": base,
-                "note": f"{config.AGENT_LABEL[agent]} works in its own git worktree; merging into {base} is your explicit step"})
-        return {"repo": repo, "path": str(path), "branch": branch}
-
-    def workspace_status(self, agent):
-        repo = self.repo()
-        path, branch = self.agent_worktree_path(agent), self.agent_branch(agent)
-        if not repo or git(repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}").returncode != 0:
-            return None
-        base = git_main_branch(repo)
-        ahead = git(repo, "rev-list", "--count", f"{base}..{branch}").stdout.strip()
-        stat = git(repo, "diff", "--stat", f"{base}...{branch}").stdout.strip()
-        pending = git(path, "status", "--porcelain").stdout.strip().splitlines() if path.is_dir() else []
-        return {"agent": agent, "branch": branch, "path": str(path), "repo": repo, "base": base,
-                "ahead": int(ahead or 0), "stat": stat, "uncommitted": len(pending)}
-
-    def workspaces(self):
-        repo = self.repo()
-        out = {"repo": repo, "agents": [w for w in (self.workspace_status(a) for a in config.AGENTS) if w]}
-        with MERGE_BLOCK_LOCK:
-            blocked = MERGE_BLOCKED.get(str(Path(repo).resolve())) if repo else None
-        if blocked:
-            out["merge_blocked"] = blocked
-        return out
-
-    def clear_merge_block(self):
-        """Tarek checked the repository after a failed merge --abort: merging may resume."""
-        repo = self.repo()
-        with MERGE_BLOCK_LOCK:
-            reason = MERGE_BLOCKED.pop(str(Path(repo).resolve()), None) if repo else None
-        if reason:
-            self.ev("workspace.unblocked", sender="you", meta={"repo": repo, "note": "merging resumed by Tarek"})
-        return {"cleared": bool(reason)}
-
-    def merge_workspace(self, agent):
-        """Tarek's explicit merge of one agent's branch into main: backup branch of main first, then a merge without
-        force. A conflict is reported and the merge is aborted, so main stays exactly as it was. No push, no deletion."""
-        w = self.workspace_status(agent)
-        if not w:
-            raise ValueError("this agent has no workspace branch in this conversation")
-        repo, base, branch = w["repo"], w["base"], w["branch"]
-        rkey = str(Path(repo).resolve())
-        with MERGE_BLOCK_LOCK:
-            blocked = MERGE_BLOCKED.get(rkey)
-        if blocked:
-            raise ValueError("merging is stopped for this repository until Tarek checks it: " + blocked)
-        with self.ws_lock:
-            if w["uncommitted"]:      # what the agent left uncommitted is kept on ITS branch before the merge
-                git(w["path"], "add", "-A")
-                c = git(w["path"], "commit", "-m", f"Studio: {config.AGENT_LABEL[agent]}'s uncommitted changes, kept at merge time")
-                if c.returncode != 0:
-                    raise ValueError("could not commit the agent's pending changes: " + (c.stderr or c.stdout).strip()[-300:])
-            target = git_worktree_of(repo, base)
-            if not target:
-                raise ValueError(f"{base} is not checked out in any folder; check it out, then merge again")
-            dirty = [x for x in git(target, "status", "--porcelain", "--untracked-files=no").stdout.splitlines() if x.strip()]
-            if dirty:
-                raise ValueError(f"{base} has uncommitted changes in {target}; commit or stash them first")
-            backup = f"studio-backup/{base}-{time.strftime('%Y%m%d-%H%M%S')}-{agent}"
-            b = git(repo, "branch", backup, base)
-            if b.returncode != 0:
-                raise ValueError("could not create the backup branch: " + (b.stderr or b.stdout).strip()[-300:])
-            m = git(target, "merge", "--no-ff", "--no-edit", branch, timeout=180)
-            if m.returncode == 0:
-                res = {"merged": True, "backup": backup, "branch": branch, "base": base, "conflicts": [],
-                       "head": git(target, "rev-parse", "--short", "HEAD").stdout.strip()}
-            else:
-                conflicts = [x for x in git(target, "diff", "--name-only", "--diff-filter=U").stdout.splitlines() if x.strip()]
-                ab = git(target, "merge", "--abort")
-                res = {"merged": False, "backup": backup, "branch": branch, "base": base, "conflicts": conflicts,
-                       "error": (m.stdout + m.stderr).strip()[-600:]}
-                if ab.returncode != 0:     # main may be left half merged: say so and stop every later merge
-                    reason = (f"git merge --abort failed in {target}: {(ab.stderr or ab.stdout).strip()[-400:]}; "
-                              f"{base} may be left in a half-merged state (backup: {backup})")
-                    with MERGE_BLOCK_LOCK:
-                        MERGE_BLOCKED[rkey] = reason
-                    res.update(aborted=False, blocked=True, abort_error=reason)
-                    self.ev("workspace.abort_failed", sender="you", meta={**res, "agent": agent, "note":
-                            f"{reason}. Merging into this repository is stopped until Tarek checks {target} and clears it."})
-                    return res
-        self.ev("workspace.merged" if res["merged"] else "workspace.conflict", sender="you", meta={**res, "agent": agent,
-                "note": (f"{branch} merged into {base} (backup: {backup})" if res["merged"] else
-                         f"conflict merging {branch} into {base}: nothing changed on {base}; resolve it yourself "
-                         f"(backup: {backup})")})
-        return res
-
     def native_plan(self, agent, perm, role, thread):
         """Decide, before launch, which native session this call uses. One thread per agent per Studio session,
         continued while that is safe; a separate session for the independent verifier, for a second parallel call of
@@ -1656,24 +1474,14 @@ class SessionRunner:
         self.ev("group.parallel", round=rnd, meta={"members": order, "note": "Open question: everyone answers at once, "
                 "then they react to each other"})
         task = self.GROUP_NOTE + self.PARALLEL_NOTE
-        # 07-Nov: when Claude and agy are both here, only they answer at once; the others follow and hear both
-        together = [a for a in self.PAIR] if set(self.PAIR) <= set(order) else list(order)
-        after = [a for a in order if a not in together]
-        with ThreadPoolExecutor(max_workers=max(1, min(len(together), int(self.settings().get("max_parallel", 3))))) as ex:
-            futs = {a: ex.submit(self.group_turn, a, task, rnd, f"{prefix}-{a}") for a in together}
+        with ThreadPoolExecutor(max_workers=max(1, min(len(order), int(self.settings().get("max_parallel", 3))))) as ex:
+            futs = {a: ex.submit(self.group_turn, a, task, rnd, f"{prefix}-{a}") for a in order}
             out = {}
             for a, f in futs.items():
                 try:
                     out[a] = f.result()
                 except Cancelled:
                     raise
-        later = (self.GROUP_NOTE + "\nOPEN QUESTION ROUND: Tarek asked the whole group for views. Claude and agy just "
-                 "answered at the same time; you answer after them and hear both: give YOUR own view to Tarek, building on "
-                 "or pushing back on what they said, without repeating it.")
-        for a in after:
-            if self.tarek_wrote():
-                return None
-            out[a] = self.group_turn(a, later, rnd, f"{prefix}-{a}")
         if self.tarek_wrote():
             return None
         ok = [out[a] for a in order if out.get(a) is not None and out[a].ok]
@@ -1689,8 +1497,6 @@ class SessionRunner:
                 return None
             last = self.group_turn(a, react, rnd + 1, f"{prefix}-react-{a}")
         return last
-
-    PAIR = ("claude", "agy")
 
     def group_reply(self, text, members, prefix, rnd=1, first=None):
         """One message to the group: members answer ONE AFTER ANOTHER, each hearing the previous answers. If Tarek asked
@@ -1708,17 +1514,8 @@ class SessionRunner:
             if last is None:
                 return
         else:
-            at = router.mentions(text or "")
-            pair = [a for a in self.PAIR] if set(self.PAIR) <= set(order) and not (at and at[0] not in self.PAIR) else []
-            if pair:      # 07-Nov: Claude and agy answer at the same time; the others follow, hearing both
-                self.ev("group.pair", round=rnd, meta={"members": pair, "note": "Claude and agy answer at the same time; "
-                        "the others answer after them and hear both"})
-                with ThreadPoolExecutor(max_workers=2) as ex:
-                    futs = [(a, ex.submit(self.group_turn, a, task, rnd, f"{prefix}-{a}")) for a in pair]
-                    got = {a: f.result() for a, f in futs}
-                last = got[pair[-1]]
-            for i, a in enumerate([a for a in order if a not in pair]):
-                if (i or pair) and self.tarek_wrote():
+            for i, a in enumerate(order):
+                if i and self.tarek_wrote():
                     return
                 last = self.group_turn(a, task, rnd, f"{prefix}-{a}")
         if DIALOGUE.search(text or "") and len(members) > 1:

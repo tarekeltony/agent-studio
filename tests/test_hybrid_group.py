@@ -27,11 +27,8 @@ def test_open_question_runs_in_parallel_then_reacts():
     assert any(e["type"] == "group.parallel" for e in events(sid))
     briefs = {tid: json.dumps(b, ensure_ascii=False) for _, tid, b in calls_for(sid)}
     toks = {t["agent"]: f"FIXTURE-ANSWER-{t['agent'].upper()}-{t['id'][-4:]}" for t in first}
-    for a, b in (("claude", "agy"), ("agy", "claude")):   # 07-Nov: Claude and agy answer at once, blind to each other
-        t = next(t for t in first if t["agent"] == a)
-        assert toks[b] not in briefs[t["id"]]
-    cx = next(t for t in first if t["agent"] == "codex")      # Codex follows them and hears both
-    assert toks["claude"] in briefs[cx["id"]] and toks["agy"] in briefs[cx["id"]]
+    for t in first:          # round 1 is blind to the others
+        assert not any(tok in briefs[t["id"]] for a, tok in toks.items() if a != t["agent"])
     assert 1 <= len(react) <= 2
     assert all(tok in briefs[react[0]["id"]] for tok in toks.values()), "the reaction round hears everyone"
     assert all(r["started"] >= max(t["ended"] for t in first) for r in react)
