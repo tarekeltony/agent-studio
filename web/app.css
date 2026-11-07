@@ -76,6 +76,10 @@ button { cursor: pointer; }
 .app.with-drawer { --drawer-w: var(--drawer); }
 .app.with-opts.with-drawer { --opts-w: 0px; }            /* Details takes the right side while it is open */
 .app.with-drawer .opts-rail { display: none; }
+.app.opts-over { --opts-w: 0px; }   /* opened by hand with no room for a column: slides over the conversation */
+.app.opts-over .opts-rail { position: fixed; top: 0; bottom: var(--bar-h); inset-inline-end: 0; width: min(var(--opts), 92vw); z-index: 30; box-shadow: var(--shadow-3); }
+.app.opts-over .scrim { display: block; position: fixed; inset: 0; background: var(--scrim); z-index: 25; }
+.conv, #panelBody { overflow-x: hidden; }   /* wide content scrolls inside its own box (tables, code), never the column */
 .rail { background: var(--frame); color: var(--frame-ink); display: flex; flex-direction: column; min-height: 0; }
 .main { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--bg); }
 .drawer { background: var(--surface); border-inline-start: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }

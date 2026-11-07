@@ -319,13 +319,35 @@ function syncOptsButtons() {
   const l = document.querySelector('[data-act=opts]');
   if (l) { l.textContent = optsVisible() ? 'Hide options' : 'Options'; l.setAttribute('aria-expanded', String(optsVisible())); }
 }
+// The conversation never gets narrower than CONV_MIN: when it, the board and Options do not fit side by side, Options folds
+// away by itself (the board stays) and comes back once there is room; opened by hand without room, it slides over instead.
+const CONV_MIN = 560;
+function optsRoom() {   // width the conversation would have with Options as a column beside it
+  const r = $('optsRail'), col = !r.hidden && getComputedStyle(r).position !== 'fixed';
+  const optsW = parseFloat(getComputedStyle($('app')).getPropertyValue('--opts')) || 0;
+  return document.querySelector('.main').getBoundingClientRect().width + (col ? r.getBoundingClientRect().width : 0) - optsW;
+}
+function optsFloating() { return !WIDE.matches || $('app').classList.contains('opts-over'); }
+function fitOpts() {
+  if (!WIDE.matches || S.drawer) return;
+  const fits = optsRoom() >= CONV_MIN, over = $('app').classList.contains('opts-over');
+  if (S.optsShown && !over && !fits) { setOptsPanel(false, false); S.optsAuto = true; }
+  else if (S.optsShown && over && fits) $('app').classList.remove('opts-over');
+  else if (!S.optsShown && S.optsAuto && fits) setOptsPanel(true, false);
+}
 function setOptsPanel(show, remember = true) {
   if ($('optsPanel')) readOpts();   // keep what was chosen before the form leaves the page
+  let over = false;
+  if (show && WIDE.matches && !S.drawer && optsRoom() < CONV_MIN) {
+    if (remember) over = true; else { S.optsAuto = true; show = false; }   // automatic opening without room waits for room
+  }
+  if (show || remember) S.optsAuto = false;
   S.optsShown = show;
+  $('app').classList.toggle('opts-over', over);
   $('app').classList.toggle('with-opts', show);
   $('optsRail').hidden = !show;
   if (remember && WIDE.matches) pref('optsHidden', show ? '0' : '1');
-  if (show && !WIDE.matches) { closeRail(); if (S.drawer) setDrawer(false); }
+  if (show && optsFloating()) { closeRail(); if (S.drawer) setDrawer(false); }
   if (show) renderOptsPanel(true);
   syncOptsButtons();
 }
@@ -404,6 +426,7 @@ async function applySessOpts() {
 function setRailHidden(hidden) {
   $('app').classList.toggle('rail-hidden', hidden);
   pref('railHidden', hidden ? '1' : '0');
+  fitOpts();
 }
 function renderConn() {
   const a = (S.health && S.health.agents) || {};
@@ -797,7 +820,8 @@ function setDrawer(open, tab) {
   S.drawer = open; if (tab) S.tab = tab;
   $('drawer').hidden = !open;
   $('app').classList.toggle('with-drawer', open);
-  if (open) { closeRail(); if (!WIDE.matches && S.optsShown) setOptsPanel(false, false); renderDrawer(); if (S.tab === 'history') loadNative(); }
+  if (open) { closeRail(); if (S.optsShown && optsFloating()) setOptsPanel(false, false); renderDrawer(); if (S.tab === 'history') loadNative(); }
+  else fitOpts();
   syncOptsButtons();
   renderHeader();
 }
@@ -867,6 +891,7 @@ function setPanel(show, remember = true) {
   if (remember && !NARROW.matches) pref('panelHidden', show ? '0' : '1');   // the drawer on narrow screens does not overwrite the saved choice
   if (show && NARROW.matches) closeRail();
   renderPanel();
+  fitOpts();
 }
 function renderPanel() {
   const b = $('panelBody'); if (!b || !S.panelShown) return;
@@ -1217,7 +1242,7 @@ document.addEventListener('keydown', (ev) => {
     if (ev.key === 'Escape') { ev.preventDefault(); MP.open = false; $('mentionPop').hidden = true; return; }
   }
   if (ev.target.id === 'box' && ev.key === 'Enter' && !ev.shiftKey && !ev.isComposing) { ev.preventDefault(); S.sid ? sendMessage() : startSession(); }
-  if (ev.key === 'Escape') { if ($('modalBg').classList.contains('open')) closeModal(); else if (S.drawer) setDrawer(false); else if (S.optsShown && !WIDE.matches) setOptsPanel(false, false); else if (S.panelShown && NARROW.matches) setPanel(false, false); else closeRail(); }
+  if (ev.key === 'Escape') { if ($('modalBg').classList.contains('open')) closeModal(); else if (S.drawer) setDrawer(false); else if (S.optsShown && optsFloating()) setOptsPanel(false, false); else if (S.panelShown && NARROW.matches) setPanel(false, false); else closeRail(); }
 });
 $('btnNew').onclick = newConversation;
 $('railSort').onchange = (e) => { S.sort = e.target.value; pref('sort', S.sort); renderRail(); };
@@ -1236,7 +1261,7 @@ $('btnHam').onclick = () => {
   if (S.drawer) setDrawer(false); $('app').classList.toggle('rail-open');
 };
 $('drawerClose').onclick = () => setDrawer(false);
-$('scrim').onclick = () => { closeRail(); if (S.drawer && window.matchMedia('(max-width: 1179px)').matches) setDrawer(false); if (S.optsShown && !WIDE.matches) setOptsPanel(false, false); if (S.panelShown && NARROW.matches) setPanel(false, false); };
+$('scrim').onclick = () => { closeRail(); if (S.drawer && window.matchMedia('(max-width: 1179px)').matches) setDrawer(false); if (S.optsShown && optsFloating()) setOptsPanel(false, false); if (S.panelShown && NARROW.matches) setPanel(false, false); };
 $('btnOpts').onclick = toggleOpts;
 $('btnPanel').onclick = () => setPanel(!S.panelShown);
 $('btnPanelHide').onclick = () => setPanel(false);
@@ -1245,6 +1270,8 @@ NARROW.addEventListener('change', () => setPanel(!NARROW.matches && pref('panelH
 $('btnOptsHide').onclick = () => setOptsPanel(false);
 WIDE.addEventListener('change', () => setOptsPanel(WIDE.matches && pref('optsHidden') !== '1', false));
 setOptsPanel(WIDE.matches && pref('optsHidden') !== '1', false);
+let fitQueued = false;
+window.addEventListener('resize', () => { if (!fitQueued) { fitQueued = true; requestAnimationFrame(() => { fitQueued = false; fitOpts(); }); } });
 $('modalClose').onclick = closeModal;
 $('modalBg').onclick = (e) => { if (e.target === $('modalBg')) closeModal(); };
 $('jump').onclick = () => { S.nearBottom = true; scrollBottom(); };
