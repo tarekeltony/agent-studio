@@ -32,6 +32,15 @@ DIALOGUE = re.compile(r"(اتكلموا|تكلموا|اتناقشوا|ناقشو
                       r"discuss (it )?(among|between) yourselves|get to know each other|keep talking|"
                       r"have a conversation)", re.I)
 CONTRACT_BLOCK = re.compile(r"```peer-result[\s\S]*?```")
+# Tarek gives the group a STANDING mandate: keep working until the task is finished (07-Nov: he had to write "كملوا"
+# again after every round because each group turn ended in waiting for him). Only ever read from HIS messages.
+MANDATE = re.compile(r"(لا تتوقف|ماتتوقفوش|متتوقفوش|ما تتوقفوش|متوقفوش|كملوا|كمّلوا|استمروا|استمرو|نفذوا|نفّذوا|"
+                     r"اشتغلوا|كل الصلاحيات|keep going|don'?t stop|carry on|keep working|full (access|permissions?))", re.I)
+# Tarek asks the whole group for views or ideas: everyone can answer at once without hearing the others first
+# (07-Nov group chat: a broad question waited 3 sequential turns, ~2 to 3 minutes before the last view arrived).
+OPEN_QUESTION = re.compile(r"(رأيكم|رايكم|ايه رأي|إيه رأي|من رأيكم|اقتراحاتكم|أفكاركم|افكاركم|مين عنده|عندكم أفكار|"
+                           r"عندكم افكار|ميزات|تحسينات|what do you (all )?think|your (views|ideas|thoughts)|"
+                           r"any ideas|suggestions\?)", re.I)
 # an agent addressed by name in another agent's reply (Latin or Arabic spelling)
 AGENT_NAME = {"claude": re.compile(r"\bclaude\b|كلود", re.I), "codex": re.compile(r"\bcodex\b|كودكس|كوديكس", re.I),
               "agy": re.compile(r"\bagy\b", re.I)}
@@ -193,6 +202,13 @@ class SessionRunner:
         self.call_count = 0
         self.threads = {}         # native thread key -> {native_id, busy, mode, fp, tokens, kind}
         self.late = []            # (retry spec, Result): calls Tarek re-ran, waiting to be folded into the final answer
+        self.last_by_agent = {}   # latest group/work Result per agent (status for the standing mandate)
+        self.mandate = None       # Tarek's standing mandate while it runs: {goal, members, since, rounds, stopped}
+        self.stopping = False     # Stop pressed, the stopped processes have not been seen to end yet: nothing new starts
+        self.stop_state = None    # server truth for the UI: {state: stopping|stopped|unverified, waiting, ...}
+        self.deferred = None      # a start asked for while stopping; it runs once the stop is verified
+        self.steered = set()      # task ids Tarek interrupted with a Steer (they are re-dispatched, not failed)
+        self.reopen = set()       # agents a Steer gave new work although they had reported done
 
     # ------------------------------------------------------------------ small helpers
     @property
@@ -205,16 +221,21 @@ class SessionRunner:
     def settings(self):
         return copy.deepcopy({**config.DEFAULT_SETTINGS, **(self.s["settings"] or {})})
 
-    def agent_model(self, agent, voice=False):
+    def agent_model(self, agent, voice=False, chat=False):
         """Model and effort for this agent's next call: the conversation's own choice, else (for a SPOKEN turn, when
-        "faster replies when talking" is on) the voice profile, else the app-wide Settings (all read live, so a change
-        applies to the next call everywhere), else the agent's own default ("")."""
+        "faster replies when talking" is on) the voice profile, else (for a GROUP-CHAT turn, when "faster replies in
+        group chat" is on) the chat profile, else the app-wide Settings (all read live, so a change applies to the
+        next call everywhere), else the agent's own default ("")."""
         own = ((self.s.get("settings") or {}).get("agent_models") or {}).get(agent) or {}
         appst = config.app_settings()
         if voice and not (own.get("model") or own.get("effort")) and appst.get("voice_fast_replies", True):
             vf = ((appst.get("voice_fast_models") or config.DEFAULT_SETTINGS["voice_fast_models"]).get(agent)) or {}
             if vf.get("model") or vf.get("effort"):
                 return {"model": vf.get("model") or "", "effort": vf.get("effort") or ""}
+        if chat and not (own.get("model") or own.get("effort")) and appst.get("chat_fast_replies", True):
+            cf = ((appst.get("chat_fast_models") or config.DEFAULT_SETTINGS["chat_fast_models"]).get(agent)) or {}
+            if cf.get("model") or cf.get("effort"):
+                return {"model": cf.get("model") or "", "effort": cf.get("effort") or ""}
         app = ((appst.get("agent_models") or {}).get(agent)) or {}
         return {"model": own.get("model") or app.get("model") or "", "effort": own.get("effort") or app.get("effort") or ""}
 
@@ -242,11 +263,12 @@ class SessionRunner:
     # ------------------------------------------------------------------ the one way an agent is invoked
     def call(self, agent, role, msg_type, task, round, step_key, context=None, expected=None, recipient=None,
              extra_contract="", allow_consult=False, follow_up=False, thread="main", perm_override=None, voice=False,
-             force=False, avoid=()):
+             force=False, avoid=(), chat=False):
         """force: Tarek chose this agent himself (a retry), so a recorded quota limit does not stop the call.
         avoid: agents that must not take this call over (e.g. the author of the answer being verified)."""
         kw = dict(context=context, expected=expected, recipient=recipient, extra_contract=extra_contract,
-                  allow_consult=allow_consult, follow_up=follow_up, thread=thread, perm_override=perm_override, voice=voice)
+                  allow_consult=allow_consult, follow_up=follow_up, thread=thread, perm_override=perm_override, voice=voice,
+                  chat=chat)
         reuse = self.store.find_step(self.sid, step_key)
         if reuse and not follow_up:
             io = self.store.task_io(self.sid, reuse["id"])
@@ -315,7 +337,7 @@ class SessionRunner:
         perm = perm_override or st["modes"].get(agent, "read")   # override: only ever narrower ("read")
         self.store.create_task(self.sid, task_id, agent, role, round, step_key, perm, b.get("version", 1))
         self.store.put_task_io(self.sid, task_id, brief=brief_json)
-        am = self.agent_model(agent, voice=voice)
+        am = self.agent_model(agent, voice=voice, chat=chat)
         self.ev("assignment.dispatched", kind="system", sender=recipient or "router", recipient=agent, round=round,
                 task_id=task_id, msg_type="assignment", meta={"role": role, "step": step_key, "perm_mode": perm,
                 "model": am["model"], "effort": am["effort"],
@@ -724,6 +746,8 @@ class SessionRunner:
             raise ValueError("unknown call")
         if t["status"] not in self.RETRYABLE:
             raise ValueError(f"this call is {t['status']}; only a stopped or failed call can be run again")
+        if self.stopping:
+            raise ValueError("the conversation is stopping; run it again once the stop is confirmed")
         agent = agent or t["agent"]
         if agent not in config.AGENTS:
             raise ValueError("unknown agent")
@@ -870,15 +894,84 @@ class SessionRunner:
 
     def cancel(self):
         self.cancelled = True
+        if self.mandate:
+            self.mandate["stopped"] = True
         self.paused = False
         with self.lock:
             hs = dict(self.handles)
+            again = self.stopping
         for tid, h in hs.items():
             h.cancel()
-        self.ev("control.cancelled", sender="you", meta={"terminated": list(hs),
-                "note": "owned processes terminated (process tree); completed work is kept and reported as partial"})
+        self.ev("control.cancelled", sender="you", meta={"stop_requested": list(hs), "terminated": list(hs),
+                "note": "stop requested: no new agent call or round starts; whether the running processes really "
+                        "ended is checked next (completed work is kept)"})
+        if not again:
+            self.begin_stop_watch(hs)
         if not self.busy:
             self.finalize(cancelled=True)
+
+    def begin_stop_watch(self, hs):
+        with self.lock:
+            self.stopping = True
+            self.stop_state = {"state": "stopping", "since": time.time(), "waiting": sorted(hs)}
+        threading.Thread(target=self._watch_stop, args=(hs,), daemon=True).start()
+
+    def still_running(self, hs):
+        """Stopped calls whose process has not been SEEN to end: the call has not returned (its output pipes are still
+        open, i.e. some process of its tree still holds them) or the root process has no exit code yet."""
+        with self.lock:
+            live = set(self.handles)
+        out = []
+        for tid, h in hs.items():
+            ex = getattr(h, "exited", None)
+            if tid in live or (ex is not None and not ex()):
+                out.append(tid)
+        return sorted(out)
+
+    def _watch_stop(self, hs):
+        st = self.settings()
+        warn_s, give_up = float(st.get("stop_verify_s", 20)), float(st.get("stop_give_up_s", 600))
+        t0 = time.time()
+        warned = retried = False
+        verified = True
+        while True:
+            left = self.still_running(hs)
+            if not left and not self.busy:
+                break
+            el = time.time() - t0
+            if left and not retried and el > warn_s / 4:      # one more termination of the whole tree
+                retried = True
+                for tid in left:
+                    try:
+                        hs[tid].cancel()
+                    except Exception:
+                        pass
+            if el > warn_s and not warned:
+                warned = True
+                with self.lock:
+                    self.stop_state = {**self.stop_state, "state": "unverified", "waiting": left}
+                self.ev("control.stop_unverified", meta={"still_running": left, "seconds": int(el), "note":
+                        "these agent processes have not ended yet; nothing new starts until they do"})
+            if el > give_up:
+                verified = False
+                break
+            time.sleep(0.2)
+        with self.lock:
+            self.stopping = False
+            self.stop_state = {"state": "stopped" if verified else "unverified", "since": t0, "verified": verified,
+                               "at": time.time(), "ended": sorted(hs) if verified else [],
+                               "waiting": [] if verified else self.still_running(hs)}
+            deferred, self.deferred = self.deferred, None
+        if verified:
+            self.ev("control.stopped", meta={"verified": True, "ended": sorted(hs), "seconds": round(time.time() - t0, 1),
+                    "note": "every stopped agent process has ended (checked, not assumed)"})
+        else:
+            self.ev("control.stop_unverified", meta={"still_running": self.stop_state["waiting"], "final": True,
+                    "note": "these processes were still running after the time limit; new work is allowed again, "
+                            "check them in Task Manager"})
+        if deferred or self.inbox:
+            fu, so, mg = deferred or (True, False, False)
+            self.start(follow_up=fu, synth_only=so, merge=mg)
 
     def request_synthesis(self):
         self.synth_now = True
@@ -891,7 +984,15 @@ class SessionRunner:
         with self.lock:
             if self.busy:
                 return
-            self.busy = True
+            if self.stopping:      # Stop pressed: no new round until the stopped processes have really ended
+                self.deferred = (follow_up, synth_only, merge)
+                held = True
+            else:
+                held = False
+                self.busy = True
+        if held:
+            self.ev("dispatch.held", meta={"reason": "stopping: this starts once the stopped agent processes have ended"})
+            return
         self.cancelled = False
         self.halted = None
         threading.Thread(target=self._run, args=(follow_up, synth_only, None, merge), daemon=True).start()
@@ -986,8 +1087,155 @@ class SessionRunner:
         if spoken:
             task = task + self.SPOKEN_NOTE
         ctx = "### The conversation so far (latest last)\n" + self.transcript()
-        return self.call(agent, "group conversation", "response", task, rnd, key, context=ctx, recipient="all",
-                         follow_up=True, perm_override=perm, voice=bool(spoken))
+        r = self.call(agent, "group conversation", "response", task, rnd, key, context=ctx, recipient="all",
+                      follow_up=True, perm_override=perm, voice=bool(spoken), chat=True)
+        self.last_by_agent[agent] = r
+        return r
+
+    MANDATE_NOTE = ("\nSTANDING MANDATE FROM TAREK: he told the team to keep working until the task is finished, with the "
+                    "permissions he gave. This is a WORK turn, not chat: continue YOUR OWN open part of the task now, in "
+                    "your own working folder, with your own access. Make real progress (edit, build, test), then tell the "
+                    "group in 2 to 4 sentences what you actually did and what you verified. In your peer-result block set "
+                    "status done only when your part is finished and verified, blocked when you cannot go on without "
+                    "Tarek (say exactly what you need), partial when more work remains. Never start external actions.")
+
+    def work_status(self, r):
+        if r is None:
+            return "pending"
+        if r.status == "cancelled" and r.task_id in self.steered:
+            return "pending"       # Tarek steered it: it is re-dispatched with his new direction, not counted as failed
+        if not r.ok:
+            return "failed" if r.status == "failed" else "blocked"
+        return str(r.pr.get("status") or r.status or "partial").lower()
+
+    def grant_mandate(self, text, members):
+        """Tarek's own message grants a standing mandate. A peer's words never do (they are not passed here)."""
+        if not MANDATE.search(text or "") or not members:
+            return False
+        st = self.settings()
+        self.mandate = {"goal": (text or "")[:400], "members": list(members), "since": time.time(), "rounds": 0,
+                        "stopped": False, "max_rounds": int(st.get("mandate_max_rounds", 6)),
+                        "minutes": int(st.get("mandate_minutes", 30))}
+        self.ev("mandate.granted", meta={"granted_by": "tarek", "members": list(members), "goal": self.mandate["goal"],
+                "max_rounds": self.mandate["max_rounds"], "minutes": self.mandate["minutes"],
+                "note": "standing mandate: the agents keep working in their own folders until each one is done or "
+                        "blocked, you write, you press Stop, or a limit is reached"})
+        return True
+
+    def stop_mandate(self, by="you"):
+        md = self.mandate
+        if md and not md.get("stopped"):
+            md["stopped"] = True
+            running = [t["id"] for t in self.store.tasks(self.sid) if t["status"] in ("running", "queued")]
+            self.ev("mandate.stopping", sender=by, meta={"running": running, "note":
+                    "no new work round starts; the mandate ends once the calls already running have really ended"})
+        return bool(md)
+
+    def running_work(self, target="all"):
+        """Live handles of mandate WORK calls (optionally of one agent), from the server's own task records."""
+        work = {t["id"]: t["agent"] for t in self.store.tasks(self.sid)
+                if t["status"] in ("running", "queued") and "-work" in (t["step_key"] or "")}
+        with self.lock:
+            return {tid: h for tid, h in self.handles.items()
+                    if tid in work and (target == "all" or work[tid] == target)}
+
+    def steer(self, text, target="all", interrupt=True):
+        """Tarek changes the direction of the running mandate WITHOUT ending it: his words reach every targeted agent
+        in its next work turn, and (interrupt) the work turns running now are ended so they restart with the new
+        direction. Only Tarek can steer (this is called from his own request), and only while his mandate runs."""
+        text = (text or "").strip()
+        if not text:
+            raise ValueError("empty steer")
+        if self.stopping:
+            raise ValueError("the conversation is stopping; wait until the stop is confirmed")
+        md = self.mandate
+        if not md or md.get("stopped"):
+            raise ValueError("no standing mandate is running; send a normal message instead")
+        if target != "all" and target not in md["members"]:
+            raise ValueError("that agent is not part of the running mandate")
+        e = self.ev("user.message", kind="user", sender="you", recipient=target, msg_type="steer",
+                    meta={"kind": "steer", "steer": True, "has_body": True}, body={"text": text})
+        item = {"target": target, "kind": "steer", "steer": True, "event_seq": e["seq"], "reply_to": None, "spoken": False,
+                "text": "STEER from Tarek (new direction for the work in progress; where it conflicts with earlier "
+                        "instructions, this wins): " + text}
+        hs = self.running_work(target) if interrupt else {}
+        targets = md["members"] if target == "all" else [target]
+        with self.lock:
+            self.inbox.append(item)
+            md.setdefault("steers", []).append({"text": text[:400], "target": target, "seq": e["seq"], "at": time.time()})
+            self.steered |= set(hs)
+            self.reopen |= set(targets)
+        for h in hs.values():
+            h.cancel()
+        self.ev("mandate.steered", sender="you", meta={"target": target, "interrupted": sorted(hs), "message_seq": e["seq"],
+                "note": "the mandate keeps running with your new direction"
+                        + ("; the work turns running now were ended and restart with it" if hs else
+                           "; it reaches the agents in their next work turn")})
+        return e
+
+    def run_mandate(self, prefix, rnd):
+        """After the conversation round: every member whose part is not done/blocked takes a real WORK turn with its
+        own permission, in parallel, until all finish, Tarek writes, Stop, or a limit (rounds, minutes, calls)."""
+        md = self.mandate
+        if not md:
+            return
+        st = self.settings()
+        hard = int(st.get("max_calls_hard", 40))
+        deadline = md["since"] + md["minutes"] * 60
+        reason = "max_rounds"
+        for n in range(1, md["max_rounds"] + 2):
+            with self.lock:
+                reopened, self.reopen = set(self.reopen), set()
+            pending = [a for a in md["members"] if a in reopened or self.work_status(self.last_by_agent.get(a)) not in
+                       ("done", "blocked", "failed")]
+            if md.get("stopped") or self.cancelled:
+                reason = "stopped"
+            elif self.tarek_wrote():
+                reason = "tarek_wrote"
+            elif not pending:
+                reason = "all_finished"
+            elif n > md["max_rounds"]:
+                reason = "max_rounds"
+            elif time.time() > deadline:
+                reason = "time"
+            elif self.call_count + len(pending) > hard:
+                reason = "call_limit"
+            else:
+                reason = None
+            if reason:
+                break
+            md["rounds"] = n
+            self.ev("mandate.round", round=rnd + n, meta={"round": n, "of": md["max_rounds"], "agents": pending,
+                    "seconds_left": int(deadline - time.time()), "calls_left": hard - self.call_count})
+            ctx = "### The conversation so far (latest last)\n" + self.transcript()
+
+            def work(a, n=n, ctx=ctx):
+                try:
+                    return self.call(a, "mandate work", "response", self.GROUP_NOTE + self.MANDATE_NOTE, rnd + n,
+                                     f"{prefix}-work{n}-{a}", context=ctx, recipient="all", follow_up=True)
+                except Cancelled:
+                    return None
+            with ThreadPoolExecutor(max_workers=max(1, int(st.get("max_parallel", 3)))) as ex:
+                for a, r in zip(pending, list(ex.map(work, pending))):
+                    if r is not None:
+                        self.last_by_agent[a] = r
+        status = {a: self.work_status(self.last_by_agent.get(a)) for a in md["members"]}
+        with self.lock:
+            # a Steer nobody received yet stays as Tarek's normal message; the delivered ones were for this mandate
+            self.inbox = [({k: v for k, v in m.items() if k != "steer"} | {"kind": "message"})
+                          if m.get("steer") and not m.get("delivered") else m
+                          for m in self.inbox if not (m.get("steer") and m.get("delivered"))]
+            self.reopen = set()
+        left = self.running_work()
+        self.ev("mandate.ended", meta={"reason": reason, "rounds": md["rounds"], "status": status,
+                "processes_ended": not left, "still_running": sorted(left),
+                "task_status": {a: next((t["status"] for t in reversed(self.store.tasks(self.sid))
+                                         if t["agent"] == a and "-work" in (t["step_key"] or "")), "none")
+                                for a in md["members"]},
+                "note": {"all_finished": "every agent reported done or blocked", "tarek_wrote": "you wrote: they answer you",
+                         "stopped": "stopped by you", "time": "time limit reached", "call_limit": "call limit reached",
+                         "max_rounds": "round limit reached"}[reason]})
+        self.mandate = None
 
     @staticmethod
     def minutes_in(text):
@@ -1002,9 +1250,27 @@ class SessionRunner:
         return max(1, min(int(n), 15)) if n else None
 
     def tarek_wrote(self):
+        """A new message from Tarek is waiting (a Steer is not: it redirects the running mandate instead of ending it)."""
         cur = getattr(self, "answering", None)
         with self.lock:
-            return any(m is not cur for m in self.inbox)
+            return any(m is not cur and not m.get("steer") for m in self.inbox)
+
+    def mandate_view(self):
+        """The running mandate for the UI, with each member's state taken from the server's task records (what is
+        actually running), next to what the agent itself reported."""
+        md = self.mandate
+        if not md:
+            return None
+        v = {k: md.get(k) for k in ("goal", "members", "since", "rounds", "max_rounds", "minutes", "stopped")}
+        v["steers"] = len(md.get("steers") or [])
+        tasks = self.store.tasks(self.sid)
+        v["agents"] = {}
+        for a in md["members"]:
+            t = next((t for t in reversed(tasks) if t["agent"] == a and "-work" in (t["step_key"] or "")
+                      and (t.get("created") or 0) >= md["since"] - 1), None)
+            v["agents"][a] = {"task_status": t["status"] if t else "waiting",
+                              "reported": self.work_status(self.last_by_agent.get(a))}
+        return v
 
     @property
     def active(self):
@@ -1033,13 +1299,53 @@ class SessionRunner:
         def go():
             try:
                 self.call(agent, "group conversation (written)", "response", task, rnd, f"{prefix}-{agent}-w",
-                          context=ctx, recipient="all", follow_up=True)
+                          context=ctx, recipient="all", follow_up=True, chat=True)
             except Cancelled:
                 pass
             except Exception as ex:   # never take the spoken conversation down with it
                 self.ev("session.error", meta={"error": f"{config.AGENT_LABEL[agent]} written reply: {type(ex).__name__}: {ex}"})
         self.writer = threading.Thread(target=go, daemon=True)
         self.writer.start()
+
+    PARALLEL_NOTE = ("\nOPEN QUESTION ROUND: Tarek asked the whole group for views. Everyone answers AT THE SAME TIME, so "
+                     "you will not see the others' answers in this round: give YOUR own view to Tarek directly, the one "
+                     "point you think matters most. A reaction round follows where you hear each other.")
+
+    def open_round(self, text, order):
+        """A broad question to several agents, in writing, with the setting on: answer it in parallel first."""
+        return (len(order) > 1 and not self.is_spoken() and bool(self.settings().get("chat_parallel_open", True))
+                and bool(OPEN_QUESTION.search(text or "")))
+
+    def parallel_group_round(self, order, rnd, prefix):
+        """Round 1 for an open question: every member answers at once (wall time = the slowest, not the sum). Codex
+        still queues behind its service-wide slot inside call(). Returns the reply of the LAST member in speaking
+        order, so the hand-off logic stays the same, or None when Tarek wrote meanwhile or nobody answered."""
+        self.ev("group.parallel", round=rnd, meta={"members": order, "note": "Open question: everyone answers at once, "
+                "then they react to each other"})
+        task = self.GROUP_NOTE + self.PARALLEL_NOTE
+        with ThreadPoolExecutor(max_workers=max(1, min(len(order), int(self.settings().get("max_parallel", 3))))) as ex:
+            futs = {a: ex.submit(self.group_turn, a, task, rnd, f"{prefix}-{a}") for a in order}
+            out = {}
+            for a, f in futs.items():
+                try:
+                    out[a] = f.result()
+                except Cancelled:
+                    raise
+        if self.tarek_wrote():
+            return None
+        ok = [out[a] for a in order if out.get(a) is not None and out[a].ok]
+        if not ok:
+            return None
+        # one short reaction round, in order, now that everyone can hear everyone
+        react = (self.GROUP_NOTE + "\nEveryone just answered Tarek's open question at the same time. It is your turn to "
+                 "REACT: pick the strongest or weakest point another agent made, agree or push back, and move it forward. "
+                 "Do not restate your own first answer.")
+        last = ok[-1]
+        for i, a in enumerate(order[:int(self.settings().get("chat_reaction_turns", 2))]):
+            if self.tarek_wrote():
+                return None
+            last = self.group_turn(a, react, rnd + 1, f"{prefix}-react-{a}")
+        return last
 
     def group_reply(self, text, members, prefix, rnd=1, first=None):
         """One message to the group: members answer ONE AFTER ANOTHER, each hearing the previous answers. If Tarek asked
@@ -1052,10 +1358,15 @@ class SessionRunner:
         task = self.GROUP_NOTE + "\nIt is your turn: answer Tarek's latest message, taking into account whatever the " \
                                  "others already said just before you."
         last = None
-        for i, a in enumerate(order):
-            if i and self.tarek_wrote():
+        if self.open_round(text, order):
+            last = self.parallel_group_round(order, rnd, prefix)
+            if last is None:
                 return
-            last = self.group_turn(a, task, rnd, f"{prefix}-{a}")
+        else:
+            for i, a in enumerate(order):
+                if i and self.tarek_wrote():
+                    return
+                last = self.group_turn(a, task, rnd, f"{prefix}-{a}")
         if DIALOGUE.search(text or "") and len(members) > 1:
             self.group_discussion(text, members, prefix, rnd + 1, last)
         else:
@@ -1219,7 +1530,10 @@ class SessionRunner:
         if collab_request(req, route["participants"]):
             return self.collab_task(req, route["participants"], "group", 1)
         at = router.mentions(req)
+        granted = self.grant_mandate(req, route["participants"])
         self.group_reply(req, route["participants"], "group", 1, first=(at[0] if at else route.get("coordinator")))
+        if granted:
+            self.run_mandate("group", 10)
 
     def run_handoff(self, route):
         coord = route["coordinator"]
@@ -1454,8 +1768,11 @@ class SessionRunner:
                 self.answering = it      # this message stays queued so each agent receives it, but it does not count
                 try:                     # as "Tarek wrote again" (only a NEW message interrupts these turns)
                     at = router.mentions(it.get("text") or "")
+                    granted = self.grant_mandate(it.get("text") or "", listed)
                     self.group_reply(it.get("text") or "", listed, f"follow-{it['event_seq']}", 50,
                                      first=(at[0] if at else (coord if coord in listed else listed[0])))
+                    if granted:
+                        self.run_mandate(f"follow-{it['event_seq']}", 60)
                 finally:
                     self.answering = None
                     with self.lock:

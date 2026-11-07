@@ -152,6 +152,10 @@ class Handle:
                    "error": "ask_peer returned no JSON envelope", "stderr_tail": (stderr or "")[-600:]}
         return env
 
+    def exited(self):
+        """True once the root process has an exit code (the Stop check also waits for the call's pipes to close)."""
+        return self.proc.poll() is not None
+
     def cancel(self):
         """Terminates this call's whole process tree (ask_peer and the agent CLI under it)."""
         self.cancelled = True

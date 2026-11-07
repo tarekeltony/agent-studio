@@ -1068,3 +1068,73 @@ def test_models_report_each_agents_own_default_model_and_effort(tmp_path, monkey
     assert (c["agy"]["own_model"], c["agy"]["own_effort"]) == ("Gemini 4 Argon (High)", "high")
     (tmp_path / ".claude" / "settings.json").write_text(_j.dumps({"effortLevel": "bogus"}), encoding="utf-8")
     assert _m.catalog()["claude"]["own_effort"] is None
+
+
+# ---------------------------------------------------------------- lighter effort in group chat (05-Nov)
+def test_group_chat_turns_use_the_chat_profile_but_work_calls_do_not():
+    """05-Nov: agy took 120-161 s per group-chat reply at High effort; chat turns go to low, work keeps its own."""
+    try:
+        sid = create(request="صباح الخير يا رجالة")
+        wait_any(sid)
+        turns = {sp["agent"]: sp for sp in specs_for(sid) if sp["task_id"] in
+                 {t["id"] for t in c.get(f"/api/sessions/{sid}", headers=H).json()["tasks"] if t["step_key"].startswith("group-")}}
+        assert turns["agy"]["effort"] == "low" and turns["agy"]["model"] == ""
+        assert turns["claude"]["effort"] == "" and turns["codex"]["effort"] == ""
+        ev = [e for e in events(sid) if e["type"] == "assignment.dispatched" and e["recipient"] == "agy"][-1]
+        assert ev["meta"]["effort"] == "low"
+        # a work call to agy keeps its own effort
+        sid2 = create(mode="direct", coordinator="agy", request="Count to three.")
+        wait_any(sid2)
+        assert specs_for(sid2)[-1]["effort"] == ""
+        # the conversation's own choice wins over the chat profile
+        sid3 = create(request="صباح الخير يا رجالة", settings={"agent_models": {"agy": {"model": "", "effort": "high"}}})
+        wait_any(sid3)
+        assert [sp for sp in specs_for(sid3) if sp["agent"] == "agy"][-1]["effort"] == "high"
+        # the toggle turns it off
+        assert c.put("/api/settings", json={"chat_fast_replies": False}, headers=H).status_code == 200
+        sid4 = create(request="صباح الخير يا رجالة")
+        wait_any(sid4)
+        assert [sp for sp in specs_for(sid4) if sp["agent"] == "agy"][-1]["effort"] == ""
+        assert c.put("/api/settings", json={"chat_fast_models": {"agy": {"model": "", "effort": "ultra"}}}, headers=H).status_code == 400
+    finally:
+        c.put("/api/settings", json={"chat_fast_replies": True}, headers=H)
+
+
+# ---------------------------------------------------------------- standing mandate (07-Nov: "ليه توقفتوا عن العمل")
+def test_standing_mandate_turns_into_work_turns_until_everyone_is_done():
+    sid = create(request="كملوا الشغل ومعاكم كل الصلاحيات [fixture:partial]",
+                 settings={"confirm_calls": 99, "modes": {"claude": "work", "codex": "work", "agy": "work"}},
+                 unenforced_ack=True)
+    s = wait_any(sid)
+    s = wait_idle(sid)
+    work = [t for t in s["tasks"] if "-work" in t["step_key"]]
+    assert {t["agent"] for t in work} == {"claude", "codex", "agy"} and len(work) == 3
+    assert all(t["perm_mode"] == "work" for t in work), "work turns run with each agent's own permission"
+    ev = [e for e in events(sid) if e["type"].startswith("mandate.")]
+    assert ev[0]["type"] == "mandate.granted" and ev[-1]["type"] == "mandate.ended"
+    assert ev[-1]["meta"]["reason"] == "all_finished" and ev[-1]["meta"]["rounds"] == 1
+    briefs = {tid: b["objective"] for _, tid, b in calls_for(sid)}
+    assert all("STANDING MANDATE" in briefs[t["id"]] for t in work)
+    assert s["live"]["mandate"] is None
+
+
+def test_standing_mandate_stops_at_the_round_limit():
+    sid = create(request="لا تتوقفوا [fixture:partial] [fixture:keep-codex]",
+                 settings={"confirm_calls": 99, "mandate_max_rounds": 2})
+    wait_any(sid)
+    s = wait_idle(sid)
+    work = sorted([t for t in s["tasks"] if "-work" in t["step_key"]], key=lambda t: t["created"])
+    assert len(work) == 4 and [t["agent"] for t in work[3:]] == ["codex"]
+    end = [e for e in events(sid) if e["type"] == "mandate.ended"][-1]
+    assert end["meta"]["reason"] == "max_rounds" and end["meta"]["status"]["codex"] == "partial"
+
+
+def test_no_mandate_without_tarek_saying_so():
+    sid = create(request="صباح الخير [fixture:partial]")
+    wait_any(sid)
+    s = wait_idle(sid)
+    assert not [t for t in s["tasks"] if "-work" in t["step_key"]]
+    assert not [e for e in events(sid) if e["type"].startswith("mandate.")]
+    from studio.orchestrator import MANDATE
+    assert MANDATE.search("طيب يلا نفذوا") and MANDATE.search("keep going, don't stop")
+    assert not MANDATE.search("صباح الخير يا شباب")

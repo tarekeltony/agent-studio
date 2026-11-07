@@ -63,7 +63,17 @@ DEFAULT_SETTINGS = {
     "voice_fast_replies": True,
     "voice_fast_models": {"claude": {"model": "sonnet", "effort": "low"}, "codex": {"model": "gpt-6-luna", "effort": "low"},
                           "agy": {"model": "", "effort": ""}},
+    # group-chat turns (role "group conversation") use a lighter effort unless the conversation chose its own.
+    # Measured 05-Nov in a live chat: agy (Gemini 3.8 Flash, High) 120-161 s per reply, of which 90-112 s was one
+    # internal step before the first character with no tool in play; Codex 13-16 s, Claude ~18 s. Work tasks keep
+    # the agent's own effort.
+    "chat_fast_replies": True,
+    "chat_fast_models": {"claude": {"model": "", "effort": ""}, "codex": {"model": "", "effort": ""},
+                         "agy": {"model": "", "effort": "low"}},
     "voice_tashkeel_model": "gemini-3.1-flash-lite",   # 1.8 s, words kept (probe 02-Nov); 3.8-flash took 15 s
+    # 07-Nov group chat: a broad question ("ايه رأيكم") is answered by everyone at once, then a short reaction round
+    "chat_parallel_open": True,
+    "chat_reaction_turns": 2,
     "auto_join": True,
     # Tarek, 02-Nov-2026: "remove the sensitive-data protection". Off: Agent Studio gives ask_peer his standing
     # authorization (SENSITIVE_STANDING_AUTH), so attached files and data are not blocked by the sensitive-data check.
@@ -71,6 +81,8 @@ DEFAULT_SETTINGS = {
     "sensitive_check": False,
     "discussion_minutes": 3,    # a group discussion runs this long unless Tarek names a duration ("5 دقايق")
     "discussion_max_turns": 12, # and never more turns than this (one turn = one agent speaking once)          # all three agents are members of every conversation (group chat for short messages)
+    "mandate_max_rounds": 6,    # standing mandate ("كملوا"): at most this many work rounds after the conversation
+    "mandate_minutes": 30,      # and never longer than this from the moment Tarek granted it
     "resume_sessions": True,    # per-agent continuity where safe (claude, agy); codex is always stateless
 }
 

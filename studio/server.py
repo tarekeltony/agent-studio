@@ -79,7 +79,8 @@ def clean_settings(d, session=False):
     st["max_parallel"] = max(1, min(st["max_parallel"], 3))
     st["timeout_s"] = max(60, min(st["timeout_s"], 3600))
     st["max_calls_hard"] = max(1, min(st.get("max_calls_hard", 40), 80))
-    for k, lo, hi in (("discussion_minutes", 1, 15), ("discussion_max_turns", 2, 30)):
+    for k, lo, hi in (("discussion_minutes", 1, 15), ("discussion_max_turns", 2, 30), ("mandate_max_rounds", 1, 12),
+                      ("mandate_minutes", 5, 120)):
         if d.get(k) is not None:
             st[k] = max(lo, min(int(d[k]), hi))
     if "claude_budget_usd" in d:
@@ -96,6 +97,17 @@ def clean_settings(d, session=False):
         st["sensitive_check"] = bool(d["sensitive_check"])
     if "voice_fast_replies" in d:
         st["voice_fast_replies"] = bool(d["voice_fast_replies"])
+    if "chat_fast_replies" in d:
+        st["chat_fast_replies"] = bool(d["chat_fast_replies"])
+    if isinstance(d.get("chat_fast_models"), dict):
+        for a, v in d["chat_fast_models"].items():
+            if a in config.AGENTS and isinstance(v, dict):
+                m, e = str(v.get("model") or "").strip(), str(v.get("effort") or "").strip()
+                try:
+                    models.validate(m, e)
+                except ValueError as ex:
+                    raise HTTPException(400, f"{config.AGENT_LABEL[a]}: {ex}")
+                st.setdefault("chat_fast_models", copy.deepcopy(config.DEFAULT_SETTINGS["chat_fast_models"]))[a] = {"model": m, "effort": e}
     if d.get("voice_engine") in ("gemini", "local"):
         st["voice_engine"] = d["voice_engine"]
     if isinstance(d.get("voice_gemini_names"), dict):
@@ -438,6 +450,8 @@ def get_session(sid: str):
     # outcome read next is the final one (reading the outcome first could pair an old outcome with "not busy")
     r = mgr.runners.get(sid)
     live = {"busy": bool(r and r.active), "paused": bool(r and r.paused),
+            "mandate": r.mandate_view() if r else None,
+            "stop": (dict(r.stop_state) if r and r.stop_state else None),
             "queued_messages": [{"target": m["target"], "kind": m["kind"], "seq": m["event_seq"]} for m in (r.inbox if r else [])]}
     s = store.session(sid)
     if not s:
@@ -652,11 +666,29 @@ async def control(sid: str, request: Request):
         r.cancel()
     elif act == "synthesize":
         r.request_synthesis()
+    elif act == "stop_mandate":
+        r.stop_mandate()
     elif act == "confirm":
         mgr.confirm(sid)
     else:
         raise HTTPException(400, "unknown action")
     return {"ok": True}
+
+
+@app.post("/api/sessions/{sid}/steer")
+async def steer(sid: str, request: Request):
+    """Tarek redirects the running standing mandate without ending it (only while it runs)."""
+    d = await request.json()
+    if not store.session(sid):
+        raise HTTPException(404)
+    target = d.get("target") or "all"
+    if target not in ("all", *config.AGENTS):
+        raise HTTPException(400, "invalid target")
+    try:
+        e = mgr.runner(sid).steer(d.get("text") or "", target, interrupt=bool(d.get("interrupt", True)))
+    except ValueError as ex:
+        raise HTTPException(409, str(ex))
+    return {"seq": e["seq"]}
 
 
 @app.post("/api/sessions/{sid}/tasks/{task_id}/retry")

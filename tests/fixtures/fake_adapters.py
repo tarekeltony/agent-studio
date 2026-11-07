@@ -57,7 +57,12 @@ class FakeHandle:
         if "[fixture:timeout]" in obj:
             if not self.cancelled.wait(30):
                 self.result = {"transport": "timeout", "task_status": "timeout_partial", "result_text": "", "duration_s": 30}
+            elif "[fixture:slowstop]" in obj:      # a process that takes a while to die after it was told to stop
+                time.sleep(1.5)
             return
+        if f"[fixture:hold-{s.agent}]" in obj and "WORK turn" in obj and "STEER from Tarek" not in obj:
+            if self.cancelled.wait(30):           # a long work turn: only a Steer (or Stop) ends it early
+                return
         if f"[fixture:quota-{s.agent}]" in obj:     # the provider refuses: plan quota used up (agy, 03-Nov)
             self.result = {"transport": "exit_3", "task_status": "unreported", "result_text": "",
                            "stderr_tail": 'AGY_ERROR: {"short_error":"RESOURCE_EXHAUSTED (code 429): Individual quota '
@@ -92,6 +97,9 @@ class FakeHandle:
               "unresolved": []}
         if getattr(self, "_next", None):
             pr["next"] = self._next
+        if "[fixture:partial]" in obj:             # standing mandate: chat turns leave the work open, a WORK turn
+            work = "WORK turn" in obj              # finishes it unless [fixture:keep-<agent>] keeps that agent going
+            pr["status"] = "partial" if (not work or f"[fixture:keep-{s.agent}]" in obj) else "done"
         if "taken_from" in obj:                    # a merger of anonymous drafts reports what it used from each
             pr["taken_from"] = {"A": ["point from draft A"], "B": ["point from draft B"], "C": ["point from draft C"]}
         if "verdict" in obj:
@@ -142,6 +150,9 @@ class FakeHandle:
 
     def cancel(self):
         self.cancelled.set()
+
+    def exited(self):
+        return not self.t.is_alive()
 
 
 class FakeAdapter:

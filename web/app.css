@@ -200,7 +200,7 @@ details.more ul { margin: 6px 0 4px; padding-inline-start: 22px; }
 .spin { width: 10px; height: 10px; border-radius: 50%; border: 2px solid #e3b04b; border-top-color: transparent; animation: spin 1s linear infinite; display: inline-block; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .note { font-size: 13px; color: var(--ink-3); margin: 8px 0 8px 42px; display: flex; gap: 8px; align-items: baseline; }
-.note.warn { color: var(--warn); } .note.bad { color: var(--bad); }
+.note.warn { color: var(--warn); } .note.bad { color: var(--bad); } .note.ok { color: var(--ok); }
 .note::before { content: "•"; }
 .jump { position: sticky; bottom: 12px; margin: 0 auto; display: block; border: 1px solid var(--line); background: var(--paper); box-shadow: var(--shadow); border-radius: 999px; padding: 6px 14px; font-size: 13px; }
 
@@ -336,3 +336,12 @@ table.plain th { color: var(--ink-3); font-weight: 600; }
   .final-h h2 { flex: 1 1 100%; }
   .rich th, .rich td { min-width: 8.5em; }
 }
+
+/* session board */
+.board-next { display: flex; gap: 10px; align-items: center; padding: 10px 12px; border-radius: 10px; background: var(--bg-2, rgba(127,198,227,.12)); margin-bottom: 6px; }
+.board-row { display: flex; gap: 10px; align-items: flex-start; padding: 8px 0; border-bottom: 1px solid var(--line, rgba(0,0,0,.08)); }
+.board-txt { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.board-open, .board-files { margin: 0; padding-inline-start: 18px; } .board-open li, .board-files li { margin: 4px 0; }
+
+.mandate { display: inline-flex; align-items: center; padding: 4px 10px; border-radius: 999px; background: var(--teal-l); color: var(--teal-d); font-size: 12px; font-weight: 600; margin-right: 6px; }
+.mandate.stopping { background: var(--copper-l); color: var(--copper); }

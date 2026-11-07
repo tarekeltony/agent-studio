@@ -144,7 +144,7 @@ function connect() {
   });
 }
 let rT = null, fT = null;
-function scheduleRender() { if (rT) return; rT = requestAnimationFrame(() => { rT = null; renderConv(); renderHeader(); tickElapsed(); }); }
+function scheduleRender() { if (rT) return; rT = requestAnimationFrame(() => { rT = null; renderConv(); renderHeader(); if (S.drawer && S.tab === 'board') renderDrawer(); tickElapsed(); }); }
 function scheduleRefresh() {
   clearTimeout(fT);
   fT = setTimeout(async () => {
@@ -183,7 +183,15 @@ function noteFor(e) {
     case 'round.completed': return ['', cap(m.label || 'round complete') + (m.independence === 'at risk' ? ' (independence at risk, see below)' : '')];
     case 'round.skipped': return ['', m.note];
     case 'discussion.converged': return ['', 'Every participant answered and agreed.'];
-    case 'control.cancelled': return ['bad', 'You stopped the work. Running agent calls were ended; finished work is kept.'];
+    case 'control.cancelled': return ['bad', 'Stop requested: nothing new starts. Checking that the running agent processes really ended; finished work is kept.'];
+    case 'control.stopped': return ['ok', `Stopped: ${(m.ended || []).length ? `all ${(m.ended || []).length} running agent process${(m.ended || []).length > 1 ? 'es have' : ' has'} ended` : 'no agent process was running'} (checked by the studio).`];
+    case 'control.stop_unverified': return ['bad', m.final ? `Still running after the time limit: ${(m.still_running || []).length} agent process(es). New work is allowed again; check them in Task Manager.` : `Waiting for ${(m.still_running || []).length} agent process(es) to end; nothing new starts until they do.`];
+    case 'dispatch.held': return (m.reason || '').startsWith('stopping') ? ['warn', 'Held: ' + m.reason + '.'] : null;
+    case 'mandate.granted': return ['ok', `Standing mandate: the team keeps working until each one is done or blocked (up to ${m.max_rounds} work rounds or ${m.minutes} min).`];
+    case 'mandate.round': return ['', `Work round ${m.round} of ${m.of}: ${(m.agents || []).map((a) => LABEL[a] || a).join(', ')}.`];
+    case 'mandate.stopping': return ['warn', 'Stopping the mandate: no new work round starts; it ends once the calls already running have really ended.'];
+    case 'mandate.steered': return ['', `You steered ${m.target === 'all' ? 'everyone' : LABEL[m.target] || m.target}: the mandate keeps going with your new direction${(m.interrupted || []).length ? `; ${(m.interrupted || []).length} running work turn(s) restart with it` : ''}.`];
+    case 'mandate.ended': return [m.processes_ended === false ? 'bad' : '', `Mandate ended: ${m.note}${m.processes_ended === false ? ' (some work calls were still running)' : ''}.`];
     case 'control.synthesis_requested': return ['', 'You asked to finish now: remaining rounds are skipped and the final answer is written next.'];
     case 'control.paused': return ['warn', 'Paused: no new agent calls until you resume.'];
     case 'control.resumed': return ['', 'Resumed.'];
@@ -449,6 +457,15 @@ function renderHeader() {
   const busy = s.live && s.live.busy;
   const synthStarted = (s.tasks || []).some((t) => (t.step_key || '').startsWith('synthesis') || t.step_key === 'team-integrate');
   let act = '';
+  const md = s.live && s.live.mandate;   // Tarek's standing mandate ("كملوا"): server state, not the agents' own claims
+  if (md) {
+    const left = Math.max(0, Math.round((md.since + md.minutes * 60 - Date.now() / 1000) / 60));
+    const per = Object.entries(md.agents || {}).map(([a, v]) => `${LABEL[a] || a}: ${TASK_WORD[v.task_status] || v.task_status} (says ${v.reported})`).join('; ');
+    act += `<span class="mandate${md.stopped ? ' stopping' : ''}" title="You told the team to keep working: they take work turns until each one reports done or blocked, you write, you stop it, or a limit is reached.${per ? ' Now: ' + esc(per) + '.' : ''}">${md.stopped ? 'Stopping the mandate' : 'Working on your mandate'} · round ${md.rounds}/${md.max_rounds} · ${left} min left${md.steers ? ` · steered ${md.steers}×` : ''}</span>`;
+    if (!md.stopped) act += `<button class="btn" data-act="stopmandate" type="button" title="No new work round starts; the mandate ends once the calls already running have really ended">Stop mandate</button>`;
+  }
+  const sp = s.live && s.live.stop;   // the studio's own check that stopped processes ended (not assumed)
+  if (sp && sp.state !== 'stopped') act += `<span class="mandate stopping" title="Nothing new starts until every stopped agent process has ended">${sp.state === 'stopping' ? 'Stopping' : 'Not ended yet'} · waiting for ${(sp.waiting || []).length} process${(sp.waiting || []).length === 1 ? '' : 'es'}</span>`;
   if (busy && ['discussion', 'review'].includes(s.mode) && !synthStarted) act += `<button class="btn" data-act="finish" type="button" title="Skip the remaining rounds; the final answer is written after the current replies">Finish now</button>`;
   if (busy || s.status === 'awaiting_confirmation') act += `<button class="btn stop" data-act="stop" type="button" title="End the running agent calls now; finished work is kept">Stop</button>`;
   if (s.status === 'paused') act += `<button class="btn" data-act="resume" type="button">Resume</button>`;
@@ -629,11 +646,13 @@ function renderComposer() {
   const hint = composerHint();
   c.innerHTML = `<div class="targets"><span class="lbl">To</span>${chips}</div>
     <div class="box"><div class="mention-pop" id="mentionPop" role="listbox" hidden></div><label class="sr" for="box">Message</label><textarea id="box" rows="1" dir="${dirOf(S.draft) === 'rtl' ? 'rtl' : 'auto'}" placeholder="${busy ? 'Add a correction or an instruction…' : 'Ask a follow-up or correct something…'}">${esc(S.draft)}</textarea>
-    <button class="btn talk${VM.on ? ' on' : ''}" data-act="voice" type="button" title="Talk to the agents by voice">${VM.on ? 'Stop talking' : 'Talk'}</button><button class="btn" data-act="attach" type="button">Attach</button><button class="btn hold${S.hold ? ' on' : ''}" data-act="hold" type="button" aria-pressed="${!!S.hold}" title="${S.hold ? 'Send everything you noted to the agents now' : 'Hold the agents: write or talk as much as you like; nobody answers until you press Answer now'}">${S.hold ? 'Answer now' : 'Hold'}</button><button class="btn primary" data-act="send" type="button">${S.hold ? 'Add note' : 'Send'}</button></div>${attHtml}${voiceBar()}
+    <button class="btn talk${VM.on ? ' on' : ''}" data-act="voice" type="button" title="Talk to the agents by voice">${VM.on ? 'Stop talking' : 'Talk'}</button><button class="btn" data-act="attach" type="button">Attach</button><button class="btn hold${S.hold ? ' on' : ''}" data-act="hold" type="button" aria-pressed="${!!S.hold}" title="${S.hold ? 'Send everything you noted to the agents now' : 'Hold the agents: write or talk as much as you like; nobody answers until you press Answer now'}">${S.hold ? 'Answer now' : 'Hold'}</button>${canSteer(s) ? `<button class="btn" data-act="steer" type="button" title="Change the direction of the running mandate without ending it: the agents get this in their next work turn, and the work turns running now restart with it">Steer</button>` : ''}<button class="btn primary" data-act="send" type="button">${S.hold ? 'Add note' : 'Send'}</button></div>${attHtml}${voiceBar()}
     <div class="hint" id="msgHint">${esc(hint)}</div>`;
 }
+function canSteer(s) { const md = s && s.live && s.live.mandate; const sp = s && s.live && s.live.stop; return !!(md && !md.stopped && !S.hold && !(sp && sp.state !== 'stopped')); }
 function composerHint() {
   const s = S.sess; if (!s) return '';
+  if (canSteer(s)) return 'Your mandate is running. Steer changes its direction and keeps it going; Send asks the team a question, and they answer once the current work round ends.';
   if (S.hold) return 'Holding: what you write or say is saved as a note and nobody is called. Press Answer now when you are done; your notes go out together.';
   const parts = participants();
   const at = mentionsIn(($('box') && $('box').value) || S.draft);
@@ -739,7 +758,7 @@ function previewRoute() {
 }
 
 // ---------------------------------------------------------------- render: drawer
-const TABS = [['summary', 'Summary & files'], ['history', 'Agent history'], ['diag', 'Usage & diagnostics']];
+const TABS = [['board', 'Session board'], ['summary', 'Summary & files'], ['history', 'Agent history'], ['diag', 'Usage & diagnostics']];
 function setDrawer(open, tab) {
   S.drawer = open; if (tab) S.tab = tab;
   $('drawer').hidden = !open;
@@ -758,8 +777,33 @@ function renderDrawer() {
   $('tabs').innerHTML = TABS.map(([k, l]) => `<button class="tab${S.tab === k ? ' on' : ''}" role="tab" aria-selected="${S.tab === k}" data-tab="${k}" type="button">${l}</button>`).join('');
   const s = S.sess, b = $('drawerBody');
   if (!s) { b.innerHTML = '<p class="sub">Start or open a conversation to see its details.</p>'; return; }
-  b.innerHTML = S.tab === 'summary' ? summaryTab(s) : S.tab === 'history' ? historyTab() : diagTab(s);
+  b.innerHTML = S.tab === 'board' ? boardTab() : S.tab === 'summary' ? summaryTab(s) : S.tab === 'history' ? historyTab() : diagTab(s);
   if (S.tab === 'history' && S.focusAgent) { const el = $('hist-' + S.focusAgent); if (el) el.scrollIntoView({ block: 'start' }); }
+}
+// Session board: decisions, open items, owners and the next speaker, read from each reply's peer-result block.
+function boardModel(events) {
+  const latest = {}, open = new Map(), arts = new Set(); let next = null;
+  for (const e of events || []) {
+    if (e.type !== 'agent.message' || !e.body || !e.body.peer_result) continue;
+    const pr = e.body.peer_result, a = e.sender;
+    latest[a] = { status: pr.status || '', summary: pr.summary || '', seq: e.seq, ts: e.ts };
+    for (const k of [...open.keys()]) if (open.get(k).agent === a) open.delete(k);   // an agent's newest list replaces its older one
+    for (const u of pr.unresolved || []) { const t = String(u).trim(); if (t && !open.has(t.toLowerCase())) open.set(t.toLowerCase(), { text: t, agent: a }); }
+    for (const f of pr.artifacts || []) if (f) arts.add(String(f));
+    if (pr.next) next = { who: String(pr.next).toLowerCase(), by: a };
+  }
+  return { latest, open: [...open.values()], artifacts: [...arts], next };
+}
+const STATUS_CLS = { done: 'ok', partial: 'warn', blocked: 'bad', failed: 'bad' };
+function boardTab() {
+  const m = boardModel(S.events), who = Object.keys(m.latest);
+  if (!who.length) return '<p class="sub">The board fills in as agents reply: what each one is doing, what is still open, and who speaks next.</p>';
+  const nextName = m.next ? (m.next.who === 'tarek' ? 'You' : LABEL[m.next.who] || cap(m.next.who)) : '';
+  return `${m.next ? `<div class="board-next">${m.next.who === 'tarek' ? '' : av(m.next.who)}<div><div class="sub">Next to speak</div><b>${esc(nextName)}</b><span class="sub"> (suggested by ${esc(LABEL[m.next.by] || m.next.by)})</span></div></div>` : ''}
+    <h3>Who is on what</h3>${who.map((a) => `<div class="board-row">${av(a)}<div class="board-txt"><div><b>${esc(LABEL[a] || a)}</b> <span class="badge ${STATUS_CLS[m.latest[a].status] || ''}">${esc(m.latest[a].status || 'no status')}</span> <span class="sub">${esc(clock(m.latest[a].ts))}</span></div><div dir="auto">${esc(m.latest[a].summary || '(no summary)')}</div></div></div>`).join('')}
+    <h3>Still open (${m.open.length})</h3>${m.open.length ? `<ul class="board-open">${m.open.map((o) => `<li dir="auto">${esc(o.text)} <span class="sub">· ${esc(LABEL[o.agent] || o.agent)}</span></li>`).join('')}</ul>` : '<p class="sub">Nothing open.</p>'}
+    <h3>Files the agents reported (${m.artifacts.length})</h3>${m.artifacts.length ? `<ul class="board-files">${m.artifacts.map((f) => `<li class="mono" title="${esc(f)}">${esc(f.split(/[\/]/).pop())}</li>`).join('')}</ul>` : '<p class="sub">None yet.</p>'}
+    <p class="sub">Read from each agent's own report (self-reported, not verified).</p>`;
 }
 function summaryTab(s) {
   const r = s.routing || {}, o = s.outcome || {};
@@ -882,6 +926,14 @@ function pickFiles() {
   };
   inp.click();
 }
+async function sendSteer() {   // Tarek redirects the running mandate; the server checks it is still running
+  const text = $('box').value.trim();
+  if (!text) { toast('Write the new direction first, then press Steer.', true); return; }
+  try {
+    await post(`/api/sessions/${S.sid}/steer`, { text, target: S.target === 'coordinator' ? 'all' : S.target });
+    S.draft = ''; S.nearBottom = true; renderComposer(); scheduleRefresh(); setTimeout(scrollBottom, 60);
+  } catch (e) { toast(e.message, true); }
+}
 async function control(action) { try { await post(`/api/sessions/${S.sid}/control`, { action }); scheduleRefresh(); } catch (e) { toast(e.message, true); } }
 function modal(title, body, foot = '') { $('modalTitle').textContent = title; $('modalBody').innerHTML = body; $('modalFoot').innerHTML = foot; $('modalBg').classList.add('open'); }
 function closeModal() { $('modalBg').classList.remove('open'); }
@@ -916,6 +968,7 @@ async function openSettings() {
       <button class="btn small" data-gvoice-play="${a}" type="button" aria-label="Play ${LABEL[a]}'s Gemini voice">▶</button></label></div>`).join('')}</div>
     <p class="sub" style="margin-top:4px">Each Gemini line is checked on this computer against what the agent wrote; if the words changed, that line is spoken by the VoiceStudio voice below. Sensitive conversations always use VoiceStudio. agy writes only in voice conversations.</p>
     <label class="row" style="margin:6px 0 4px"><input id="setFastVoice" type="checkbox"${st.voice_fast_replies !== false ? ' checked' : ''}> Faster replies when talking: Claude on Sonnet and Codex on gpt-6-luna, low effort</label>
+    <label class="row" style="margin:6px 0 4px"><input id="setFastChat" type="checkbox"${st.chat_fast_replies !== false ? ' checked' : ''}> Faster replies in group chat: agy on low effort (measured 05-Nov: 120-161 s per reply at High); work tasks keep their own effort</label>
     <p class="sub" style="margin-top:0">Only for spoken turns; a conversation's own model choice still wins. Typed messages keep your normal models.</p>
     <div class="voices">${AGENTS.map((a) => `<div class="vrow"><b>${LABEL[a]}</b>${(vs.candidates[a] || []).map((c) => `<label class="vopt"><input type="radio" name="voice_${a}" value="${c.id}"${vs.chosen[a] === c.id ? ' checked' : ''}> ${esc(c.label)}
       <button class="btn small" data-voice-play="${a}|${c.id}" type="button" aria-label="Play ${esc(c.label)}">▶</button><button class="btn small" data-voice-redo="${a}|${c.id}" type="button">New take</button></label>`).join('')}</div>`).join('')}</div>` : '';
@@ -944,7 +997,7 @@ async function saveSettings() {
     await api('/api/settings', { method: 'PUT', body: JSON.stringify({ ...(($('setFullStanding') && $('setFullStanding').checked !== (S.appSt ? S.appSt.full_access_standing !== false : true))
         ? ($('setFullStanding').checked ? { modes: { claude: 'full', codex: 'full', agy: 'full' }, web: true } : { modes: { claude: 'read', codex: 'read', agy: 'read' }, web: false })
         : {}),
-      full_access_standing: $('setFullStanding') ? $('setFullStanding').checked : undefined, sensitive_check: $('setSensCheck') ? $('setSensCheck').checked : undefined, voice_fast_replies: $('setFastVoice') ? $('setFastVoice').checked : undefined, voice_engine: $('setEngine') ? $('setEngine').value : undefined, voice_gemini_names: $('setGv_claude') ? Object.fromEntries(AGENTS.map((a) => [a, $('setGv_' + a).value])) : undefined, voice_egyptian_tashkeel: $('setTashkeel') ? $('setTashkeel').checked : undefined, agent_models: readPickers('set'), voices: Object.fromEntries(AGENTS.map((a) => [a, (document.querySelector(`input[name=voice_${a}]:checked`) || {}).value]).filter(([, v]) => v)), max_rounds: Number($('setRounds').value), timeout_s: Number($('setTimeout').value), confirm_calls: Number($('setConfirm').value), approved_roots: $('setRoots').value.split('\n').map((x) => x.trim()).filter(Boolean) }) });
+      full_access_standing: $('setFullStanding') ? $('setFullStanding').checked : undefined, sensitive_check: $('setSensCheck') ? $('setSensCheck').checked : undefined, voice_fast_replies: $('setFastVoice') ? $('setFastVoice').checked : undefined, chat_fast_replies: $('setFastChat') ? $('setFastChat').checked : undefined, voice_engine: $('setEngine') ? $('setEngine').value : undefined, voice_gemini_names: $('setGv_claude') ? Object.fromEntries(AGENTS.map((a) => [a, $('setGv_' + a).value])) : undefined, voice_egyptian_tashkeel: $('setTashkeel') ? $('setTashkeel').checked : undefined, agent_models: readPickers('set'), voices: Object.fromEntries(AGENTS.map((a) => [a, (document.querySelector(`input[name=voice_${a}]:checked`) || {}).value]).filter(([, v]) => v)), max_rounds: Number($('setRounds').value), timeout_s: Number($('setTimeout').value), confirm_calls: Number($('setConfirm').value), approved_roots: $('setRoots').value.split('\n').map((x) => x.trim()).filter(Boolean) }) });
     try { S.appSt = await api('/api/settings'); S.newOpts = null; } catch (_) {}
     closeModal(); toast('Settings saved');
   } catch (e) { toast(e.message, true); }
@@ -1041,6 +1094,8 @@ document.addEventListener('click', async (ev) => {
     case 'newconv': return newConversation();
     case 'applySessOpts': return applySessOpts();
     case 'stop': return control('cancel');
+    case 'stopmandate': return control('stop_mandate');
+    case 'steer': return sendSteer();
     case 'finish': return control('synthesize');
     case 'pause': return control('pause');
     case 'resume': return control('resume');
