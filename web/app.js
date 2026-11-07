@@ -154,7 +154,7 @@ function scheduleRefresh() {
     keepDraft();
     renderAll();
     if (S.drawer && S.tab === 'history') loadNative();
-    if (was && ACTIVE.includes(was) && !ACTIVE.includes(S.sess.status)) { loadSessions(); scrollToFinal(); }
+    if (was && ACTIVE.includes(was) && !ACTIVE.includes(S.sess.status)) { loadSessions(); }
     else if (was !== S.sess.status) loadSessions();
   }, 250);
 }
@@ -224,11 +224,12 @@ function model() {
       case 'plan.understood': plan = m; break;
       case 'confirmation.required': confirm = m; break;
       case 'confirmation.given': confirm = null; break;
-      case 'assignment.dispatched': { const it = { kind: 'task', task: e.task_id, agent: e.recipient, role: m.role, step: m.step, seq: e.seq, ts: e.ts, chunks: '', tool: null, waiting: null, msg: null, model: m.model || '', effort: m.effort || '' }; byTask.set(e.task_id, it); items.push(it); break; }
+      case 'assignment.dispatched': { const it = { kind: 'task', task: e.task_id, agent: e.recipient, role: m.role, step: m.step, seq: e.seq, ts: e.ts, chunks: '', tool: null, activity: 'thinking', waiting: null, msg: null, model: m.model || '', effort: m.effort || '' }; byTask.set(e.task_id, it); items.push(it); break; }
       case 'dispatch.waiting': { const it = byTask.get(e.task_id); if (it) it.waiting = m.note; break; }
-      case 'output.chunk': { const it = byTask.get(e.task_id); if (it && e.body && e.body.text) it.chunks += e.body.text; break; }
-      case 'tool.started': { const it = byTask.get(e.task_id); if (it) it.tool = m.tool; break; }
-      case 'tool.completed': { const it = byTask.get(e.task_id); if (it) it.tool = null; break; }
+      case 'agent.started': { const it = byTask.get(e.task_id); if (it) it.activity = 'thinking'; break; }
+      case 'output.chunk': { const it = byTask.get(e.task_id); if (it && e.body && e.body.text) { it.chunks += e.body.text; it.activity = 'writing'; } break; }
+      case 'tool.started': { const it = byTask.get(e.task_id); if (it) { it.tool = m.tool || 'tool'; it.activity = 'tool'; } break; }
+      case 'tool.completed': { const it = byTask.get(e.task_id); if (it) { it.tool = null; it.activity = 'thinking'; } break; }
       case 'agent.message': { const it = byTask.get(e.task_id); if (it) it.msg = e; break; }
       case 'retry.requested': { const it = byTask.get(e.task_id); if (it) it.retried = true; items.push({ kind: 'note', cls: '', text: m.note, seq: e.seq }); break; }
       case 'agent.unavailable': { const it = byTask.get(e.task_id); if (it && m.to) it.handedTo = m.to; items.push({ kind: 'note', cls: 'warn', text: m.note, seq: e.seq }); break; }
@@ -415,7 +416,7 @@ function renderStatusBar() {
   const s = S.sess, h = (S.health && S.health.agents) || {}, parts = s ? participants() : [];
   const agents = AGENTS.map((x) => {
     let c = !S.health ? 'mute' : h[x] && h[x].cli_found ? 'ok' : 'bad', w = !S.health ? 'checking' : h[x] && h[x].cli_found ? 'ready' : 'not found';
-    if (s && parts.includes(x) && h[x] && h[x].cli_found) { const [k, word] = agentState(x); w = word; if (k === 'working') c = 'run'; }
+    if (s && parts.includes(x)) { const [k, word] = agentState(x); w = word; if (k === 'working') c = 'run'; }
     return `<span class="sb-item" data-sb-agent="${x}"><span class="dot ${c}"></span><b>${LABEL[x]}</b><span class="sb-w">${esc(w)}</span></span>`;
   }).join('');
   let sess = '<span class="dot mute"></span>No conversation open';
@@ -459,7 +460,11 @@ function statusWord(s) {
 function agentState(a) {
   const ts = ((S.sess && S.sess.tasks) || []).filter((t) => t.agent === a);
   const run = ts.filter((t) => t.status === 'running');
-  if (run.length) return ['working', 'working', run[run.length - 1].started];
+  if (run.length) {
+    const task = run[run.length - 1], it = model().items.find((item) => item.kind === 'task' && item.task === task.id);
+    const word = it && it.activity === 'tool' ? `using a tool (${it.tool})` : it && it.activity === 'writing' ? 'writing' : 'thinking';
+    return ['working', word, task.started];
+  }
   if (ts.some((t) => t.status === 'queued')) return ['working', 'waiting'];
   const last = ts[ts.length - 1];
   return last ? ['', TASK_WORD[last.status] || last.status] : ['', 'ready'];
@@ -564,7 +569,7 @@ function taskBubble(it) {
   if (msg) {
     const text = stripContract((msg.body && msg.body.text) || '');
     const long = text.split('\n').length > 14 || text.length > 1400;
-    const open = S.expanded.has(it.task);
+    const open = S.expanded.has(it.task) || (Boolean(it.chunks) && !S.expanded.has('closed:' + it.task));
     if (text) REPLY_TEXT.set(it.task, text);
     const tools = (long ? `<button class="showmore" data-expand="${esc(it.task)}" type="button">${open ? 'Show less' : 'Show more'}</button>` : '')
       + (RETRYABLE.includes(status) && status !== 'partial' ? retryTools(it, status) : '')
@@ -574,8 +579,9 @@ function taskBubble(it) {
       ${tools ? `<div class="replytools">${tools}</div>` : ''}</div></div>`;
   }
   if (status === 'running' || status === 'queued') {
-    const live = it.chunks ? plain(it.chunks.slice(-1200)) : '';
-    const what = status === 'queued' ? (it.waiting ? 'Queued: ' + esc(it.waiting) : 'Queued') : it.tool ? `Using a tool (${esc(it.tool)})` : it.chunks ? 'Writing' : 'Working';
+    const liveText = it.chunks.replace(/```peer-result[\s\S]*$/g, '').trim();
+    const live = liveText ? `<div class="body">${rich(liveText)}</div>` : '';
+    const what = status === 'queued' ? (it.waiting ? 'Queued: ' + esc(it.waiting) : 'Queued') : it.activity === 'tool' ? `Using a tool (${esc(it.tool)})` : it.activity === 'writing' ? 'Writing' : 'Thinking';
     return `<div class="msg">${av(it.agent)}<div dir="auto" class="bubble live">${head}<div class="livebar"><span class="spin"></span>${what}…${status === 'running' ? ' ' + since(t.started) : ''}</div>${live}</div></div>`;
   }
   const err = (t.outcome && t.outcome.error) || '';
@@ -635,8 +641,10 @@ function renderConv() {
   }
   const conv = $('conv');
   const wasNear = conv.scrollHeight - conv.scrollTop - conv.clientHeight < 80;
+  const previousTop = conv.scrollTop;
   inner.innerHTML = h;
   if (S.nearBottom && wasNear) scrollBottom();
+  else conv.scrollTop = previousTop;
 }
 function welcome() {
   const ex = [
@@ -1088,7 +1096,7 @@ document.addEventListener('click', async (ev) => {
   if (d.sid) return openSession(d.sid);
   if (d.example) { S.draft = d.example; renderComposer(); previewRoute(); $('box').focus(); return; }
   if (d.target) { keepDraft(); S.target = d.target; renderComposer(); $('box').focus(); return; }
-  if (d.expand) { S.expanded.has(d.expand) ? S.expanded.delete(d.expand) : S.expanded.add(d.expand); renderConv(); return; }
+  if (d.expand) { const it = model().items.find((item) => item.task === d.expand); const open = S.expanded.has(d.expand) || (it && it.chunks && !S.expanded.has('closed:' + d.expand)); if (open) { S.expanded.delete(d.expand); S.expanded.add('closed:' + d.expand); } else { S.expanded.delete('closed:' + d.expand); S.expanded.add(d.expand); } renderConv(); return; }
   if (d.unatt != null) { keepDraft(); (S.sid ? S.msgAtts : S.newAtts).splice(Number(d.unatt), 1); renderComposer(); return; }
   if (d.tab) { S.tab = d.tab; renderDrawer(); if (d.tab === 'history') loadNative(); return; }
   if (d.agent) { S.focusAgent = d.agent; setDrawer(true, 'history'); return; }
