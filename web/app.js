@@ -185,7 +185,7 @@ function noteFor(e) {
     case 'discussion.converged': return ['', 'Every participant answered and agreed.'];
     case 'control.cancelled': return ['bad', 'Stop requested: nothing new starts. Checking that the running agent processes really ended; finished work is kept.'];
     case 'control.stopped': return ['ok', `Stopped: ${(m.ended || []).length ? `all ${(m.ended || []).length} running agent process${(m.ended || []).length > 1 ? 'es have' : ' has'} ended` : 'no agent process was running'} (checked by the studio).`];
-    case 'control.stop_unverified': return ['bad', m.final ? `Still running after the time limit: ${(m.still_running || []).length} agent process(es). New work is allowed again; check them in Task Manager.` : `Waiting for ${(m.still_running || []).length} agent process(es) to end; nothing new starts until they do.`];
+    case 'control.stop_unverified': return ['bad', `Stop not confirmed yet: ${(m.still_running || []).length} agent process(es) have not ended. Nothing new starts until they do; they are being ended again.`];
     case 'dispatch.held': return (m.reason || '').startsWith('stopping') ? ['warn', 'Held: ' + m.reason + '.'] : null;
     case 'mandate.granted': return ['ok', `Standing mandate: the team keeps working until each one is done or blocked (up to ${m.max_rounds} work rounds or ${m.minutes} min).`];
     case 'mandate.round': return ['', `Work round ${m.round} of ${m.of}: ${(m.agents || []).map((a) => LABEL[a] || a).join(', ')}.`];
@@ -465,7 +465,7 @@ function renderHeader() {
     if (!md.stopped) act += `<button class="btn" data-act="stopmandate" type="button" title="No new work round starts; the mandate ends once the calls already running have really ended">Stop mandate</button>`;
   }
   const sp = s.live && s.live.stop;   // the studio's own check that stopped processes ended (not assumed)
-  if (sp && sp.state !== 'stopped') act += `<span class="mandate stopping" title="Nothing new starts until every stopped agent process has ended">${sp.state === 'stopping' ? 'Stopping' : 'Not ended yet'} · waiting for ${(sp.waiting || []).length} process${(sp.waiting || []).length === 1 ? '' : 'es'}</span>`;
+  if (sp && sp.state !== 'stopped') act += `<span class="mandate stopping" title="Nothing new starts until every stopped agent process has ended">${sp.state === 'stopping' ? 'Stopping' : 'Stop not confirmed yet'} · waiting for ${(sp.waiting || []).length} process${(sp.waiting || []).length === 1 ? '' : 'es'}</span>`;
   if (busy && ['discussion', 'review'].includes(s.mode) && !synthStarted) act += `<button class="btn" data-act="finish" type="button" title="Skip the remaining rounds; the final answer is written after the current replies">Finish now</button>`;
   if (busy || s.status === 'awaiting_confirmation') act += `<button class="btn stop" data-act="stop" type="button" title="End the running agent calls now; finished work is kept">Stop</button>`;
   if (s.status === 'paused') act += `<button class="btn" data-act="resume" type="button">Resume</button>`;

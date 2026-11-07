@@ -207,6 +207,7 @@ class SessionRunner:
         self.stopping = False     # Stop pressed, the stopped processes have not been seen to end yet: nothing new starts
         self.stop_state = None    # server truth for the UI: {state: stopping|stopped|unverified, waiting, ...}
         self.deferred = None      # a start asked for while stopping; it runs once the stop is verified
+        self.lingering = set()    # task ids whose call returned but whose process tree has not been seen to end yet
         self.steered = set()      # task ids Tarek interrupted with a Steer (they are re-dispatched, not failed)
         self.reopen = set()       # agents a Steer gave new work although they had reported done
 
@@ -245,6 +246,80 @@ class SessionRunner:
         if own:
             return own
         return "" if config.app_settings().get("sensitive_check", False) else config.SENSITIVE_STANDING_AUTH
+
+    MANDATE_WORK = re.compile(r"-work\d+-")
+
+    def launch_refusal(self, step_key):
+        """Why a new process may not start now (caller holds self.lock), or None. Checked at EVERY dispatch, in the
+        same locked step that starts and registers the process, so a Stop or Stop mandate can never miss one."""
+        if self.cancelled or self.stopping:
+            return "stopped"
+        md = self.mandate
+        if self.MANDATE_WORK.search(step_key or "") and "-retry-" not in (step_key or "") and (not md or md.get("stopped")):
+            return "mandate stopped"
+        return None
+
+    def prune_lingering(self):
+        """Forget returned calls whose whole process tree is now seen to have ended (caller holds self.lock)."""
+        for tid in list(self.lingering):
+            h = self.handles.get(tid)
+            if h is None or self.tree_ended(h):
+                self.lingering.discard(tid)
+                self.handles.pop(tid, None)
+                rel = getattr(h, "release", None)
+                if rel:
+                    rel()
+
+    @staticmethod
+    def tree_ended(h):
+        ex = getattr(h, "exited", None)
+        return True if ex is None else bool(ex())
+
+    def launch(self, spec, on_event, task_id, step_key, round):
+        """Start one agent process. The refusal check, the start and the registration in self.handles happen under ONE
+        lock, the same lock cancel() takes to set the stop and snapshot the handles: a process is either in that
+        snapshot (and is terminated and verified) or it is refused. A process tree that was stopped or steered and has
+        not ended yet holds every new launch back until it has (no timeout lifts this)."""
+        announced = False
+        while True:
+            with self.lock:
+                self.prune_lingering()
+                why = self.launch_refusal(step_key)
+                if why:
+                    raise Cancelled()
+                held = sorted(t for t in self.lingering if getattr(self.handles.get(t), "cancelled", False))
+                if not held:
+                    h = self.mgr.adapter.start(spec, on_event)
+                    self.handles[task_id] = h
+                    return h
+            if not announced:
+                announced = True
+                self.ev("dispatch.held", round=round, task_id=task_id, meta={"still_running": held, "reason":
+                        "stopping: an interrupted agent process has not ended yet; this starts once it has"})
+            for tid in held:
+                h = self.handles.get(tid)
+                if h is not None:
+                    try:
+                        h.cancel()
+                    except Exception:
+                        pass
+            time.sleep(0.2)
+
+    def returned(self, task_id, h):
+        """The call returned. Its handle is kept (and still counts as running for Stop) until the whole tree ended."""
+        with self.lock:
+            if self.tree_ended(h):
+                self.handles.pop(task_id, None)
+                rel = getattr(h, "release", None)
+                if rel:
+                    rel()
+            else:
+                self.lingering.add(task_id)
+                if getattr(h, "cancelled", False):
+                    try:
+                        h.cancel()
+                    except Exception:
+                        pass
 
     def wait_boundary(self):
         """Dispatch boundary: honour cancel, pause (no new dispatches) and the call budget."""
@@ -408,16 +483,16 @@ class SessionRunner:
             self.store.update_task(task_id, status="running", started=time.time())
         try:
             try:
-                h = self.mgr.adapter.start(spec, on_event)
+                h = self.launch(spec, on_event, task_id, step_key, round)
+            except Cancelled:
+                self.store.update_task(task_id, status="cancelled", ended=time.time())
+                raise
             except Exception as ex:  # CLI missing, invalid option, startup error
                 env = {"transport": "startup_error", "task_status": "failed", "error": f"{type(ex).__name__}: {ex}"}
                 h = None
             if h:
-                with self.lock:
-                    self.handles[task_id] = h
                 env = h.wait()
-                with self.lock:
-                    self.handles.pop(task_id, None)
+                self.returned(task_id, h)
         finally:
             ended = time.time()     # when the process ended (before the slot is released and any bookkeeping)
             if slot:
@@ -765,11 +840,14 @@ class SessionRunner:
                         + ("" if agent == t["agent"] else f" instead of {config.AGENT_LABEL[t['agent']]}")
                         + ". The rest of the conversation is kept."})
         with self.lock:
+            if self.stopping:
+                raise ValueError("the conversation is stopping; run it again once the stop is confirmed")
             idle = not self.busy
             if idle:
                 self.busy = True
+                self.cancelled = False
         if idle:
-            self.cancelled, self.halted = False, None
+            self.halted = None
             threading.Thread(target=self._run, args=(False, False, spec), daemon=True).start()
         else:      # the conversation is still running: this call runs now, beside it
             threading.Thread(target=self._side_retry, args=(spec,), daemon=True).start()
@@ -802,11 +880,12 @@ class SessionRunner:
             self.ev("session.error", meta={"error": f"retry: {type(ex).__name__}: {ex}"})
             return
         with self.lock:
-            idle = not self.busy and bool(self.late)
+            idle = not self.busy and bool(self.late) and not self.stopping
             if idle:
                 self.busy = True
+                self.cancelled = False
         if idle:       # the main run already ended: fold the redone work into the final answer now
-            self.cancelled, self.halted = False, None
+            self.halted = None
             threading.Thread(target=self._run, args=(False, False, None, True), daemon=True).start()
 
     def take_late(self, outs):
@@ -893,13 +972,17 @@ class SessionRunner:
             self.store.update_session(self.sid, status="running")
 
     def cancel(self):
-        self.cancelled = True
-        if self.mandate:
-            self.mandate["stopped"] = True
-        self.paused = False
         with self.lock:
+            self.cancelled = True
+            if self.mandate:
+                self.mandate["stopped"] = True
+            self.paused = False
+            self.prune_lingering()
             hs = dict(self.handles)
             again = self.stopping
+            self.stopping = True
+            if not again:
+                self.stop_state = {"state": "stopping", "since": time.time(), "waiting": sorted(hs)}
         for tid, h in hs.items():
             h.cancel()
         self.ev("control.cancelled", sender="you", meta={"stop_requested": list(hs), "terminated": list(hs),
@@ -913,62 +996,59 @@ class SessionRunner:
     def begin_stop_watch(self, hs):
         with self.lock:
             self.stopping = True
-            self.stop_state = {"state": "stopping", "since": time.time(), "waiting": sorted(hs)}
+            if not self.stop_state or self.stop_state.get("state") == "stopped":
+                self.stop_state = {"state": "stopping", "since": time.time(), "waiting": sorted(hs)}
         threading.Thread(target=self._watch_stop, args=(hs,), daemon=True).start()
 
     def still_running(self, hs):
         """Stopped calls whose process has not been SEEN to end: the call has not returned (its output pipes are still
         open, i.e. some process of its tree still holds them) or the root process has no exit code yet."""
         with self.lock:
+            self.prune_lingering()
             live = set(self.handles)
         out = []
         for tid, h in hs.items():
-            ex = getattr(h, "exited", None)
-            if tid in live or (ex is not None and not ex()):
+            if tid in live or not self.tree_ended(h):
                 out.append(tid)
         return sorted(out)
 
     def _watch_stop(self, hs):
+        """Holds every new dispatch until each stopped process tree is SEEN to have ended. A time limit never lifts the
+        hold: after stop_verify_s the state turns "unverified" (the stop is not confirmed yet) and the trees are
+        terminated again, every stop_verify_s, for as long as anything is left."""
         st = self.settings()
-        warn_s, give_up = float(st.get("stop_verify_s", 20)), float(st.get("stop_give_up_s", 600))
+        warn_s = max(0.2, float(st.get("stop_verify_s", 20)))
         t0 = time.time()
-        warned = retried = False
-        verified = True
+        warned = False
+        next_kill = t0 + warn_s / 4
         while True:
             left = self.still_running(hs)
             if not left and not self.busy:
                 break
-            el = time.time() - t0
-            if left and not retried and el > warn_s / 4:      # one more termination of the whole tree
-                retried = True
+            now = time.time()
+            if left and now >= next_kill:      # terminate the remaining trees again
+                next_kill = now + warn_s
                 for tid in left:
                     try:
                         hs[tid].cancel()
                     except Exception:
                         pass
-            if el > warn_s and not warned:
-                warned = True
+            if now - t0 > warn_s:
                 with self.lock:
-                    self.stop_state = {**self.stop_state, "state": "unverified", "waiting": left}
-                self.ev("control.stop_unverified", meta={"still_running": left, "seconds": int(el), "note":
-                        "these agent processes have not ended yet; nothing new starts until they do"})
-            if el > give_up:
-                verified = False
-                break
+                    self.stop_state = {**self.stop_state, "state": "unverified", "verified": False, "waiting": left}
+                if not warned:
+                    warned = True
+                    self.ev("control.stop_unverified", meta={"still_running": left, "seconds": int(now - t0), "note":
+                            "the stop is not confirmed yet: these agent processes have not ended; nothing new starts "
+                            "until they do"})
             time.sleep(0.2)
         with self.lock:
             self.stopping = False
-            self.stop_state = {"state": "stopped" if verified else "unverified", "since": t0, "verified": verified,
-                               "at": time.time(), "ended": sorted(hs) if verified else [],
-                               "waiting": [] if verified else self.still_running(hs)}
+            self.stop_state = {"state": "stopped", "since": t0, "verified": True, "at": time.time(),
+                               "ended": sorted(hs), "waiting": []}
             deferred, self.deferred = self.deferred, None
-        if verified:
-            self.ev("control.stopped", meta={"verified": True, "ended": sorted(hs), "seconds": round(time.time() - t0, 1),
-                    "note": "every stopped agent process has ended (checked, not assumed)"})
-        else:
-            self.ev("control.stop_unverified", meta={"still_running": self.stop_state["waiting"], "final": True,
-                    "note": "these processes were still running after the time limit; new work is allowed again, "
-                            "check them in Task Manager"})
+        self.ev("control.stopped", meta={"verified": True, "ended": sorted(hs), "seconds": round(time.time() - t0, 1),
+                "note": "every stopped agent process tree has ended (checked, not assumed)"})
         if deferred or self.inbox:
             fu, so, mg = deferred or (True, False, False)
             self.start(follow_up=fu, synth_only=so, merge=mg)
@@ -990,10 +1070,10 @@ class SessionRunner:
             else:
                 held = False
                 self.busy = True
+                self.cancelled = False
         if held:
             self.ev("dispatch.held", meta={"reason": "stopping: this starts once the stopped agent processes have ended"})
             return
-        self.cancelled = False
         self.halted = None
         threading.Thread(target=self._run, args=(follow_up, synth_only, None, merge), daemon=True).start()
 
@@ -1123,9 +1203,12 @@ class SessionRunner:
         return True
 
     def stop_mandate(self, by="you"):
-        md = self.mandate
-        if md and not md.get("stopped"):
-            md["stopped"] = True
+        with self.lock:
+            md = self.mandate
+            first = bool(md) and not md.get("stopped")
+            if first:
+                md["stopped"] = True
+        if first:
             running = [t["id"] for t in self.store.tasks(self.sid) if t["status"] in ("running", "queued")]
             self.ev("mandate.stopping", sender=by, meta={"running": running, "note":
                     "no new work round starts; the mandate ends once the calls already running have really ended"})
@@ -1158,9 +1241,9 @@ class SessionRunner:
         item = {"target": target, "kind": "steer", "steer": True, "event_seq": e["seq"], "reply_to": None, "spoken": False,
                 "text": "STEER from Tarek (new direction for the work in progress; where it conflicts with earlier "
                         "instructions, this wins): " + text}
-        hs = self.running_work(target) if interrupt else {}
         targets = md["members"] if target == "all" else [target]
         with self.lock:
+            hs = self.running_work(target) if interrupt else {}
             self.inbox.append(item)
             md.setdefault("steers", []).append({"text": text[:400], "target": target, "seq": e["seq"], "at": time.time()})
             self.steered |= set(hs)
