@@ -31,7 +31,7 @@
   --frame: var(--c-teal); --frame-ink: var(--c-cream); --frame-ink-2: rgba(240, 233, 224, .68);
   --frame-hover: rgba(240, 233, 224, .08); --frame-on: rgba(240, 233, 224, .14); --frame-line: rgba(240, 233, 224, .18);
   --field: var(--c-white); --code-bg: #F3EEE7; --pre-bg: #0B2A31; --pre-ink: #E8EEF0;
-  --ok: #2E6E4C; --ok-l: #E3F0E7; --warn: #8A5F0B; --warn-l: #FAF0D9; --bad: #A33A2B; --bad-l: #F8E3DE; --mute-l: #ECE7E0;
+  --ok: #2E6E4C; --ok-l: #E3F0E7; --warn: #8A5F0B; --warn-l: #FAF0D9; --bad: #A33A2B; --bad-l: #F8E3DE; --bad-ink: var(--c-white); --mute-l: #ECE7E0;
   --run: #D9A441; --run-l: rgba(217, 164, 65, .25); --dot-ok: #5FB283; --dot-bad: #D9705C;
   --scrim: rgba(0, 25, 30, .4);
   --av-claude: var(--c-copper); --av-codex: var(--c-teal); --av-agy: #3F7D8C; --av-you: var(--c-grey);
@@ -46,7 +46,7 @@
   --frame: #081A1E; --frame-ink: #F0E9E0;
   --field: #0E2328; --code-bg: rgba(240, 233, 224, .08); --pre-bg: #071518; --pre-ink: #E8EEF0;
   --ok: #7FC79C; --ok-l: rgba(127, 199, 156, .14); --warn: #E6BE6A; --warn-l: rgba(230, 190, 106, .14);
-  --bad: #EE9A8A; --bad-l: rgba(238, 154, 138, .14); --mute-l: rgba(240, 233, 224, .08);
+  --bad: #EE9A8A; --bad-l: rgba(238, 154, 138, .14); --bad-ink: #0B1F24; --mute-l: rgba(240, 233, 224, .08);
   --scrim: rgba(0, 0, 0, .55);
   --shadow-1: 0 1px 2px rgba(0, 0, 0, .3);
   --shadow-2: 0 1px 2px rgba(0, 0, 0, .25), 0 4px 12px rgba(0, 0, 0, .25);
@@ -369,7 +369,7 @@ table.plain th { color: var(--ink-3); font-weight: var(--fw-semi); }
 .modal .mb { padding: var(--sp-4); overflow: auto; }
 .modal .mf { padding: var(--sp-3) var(--sp-4) var(--sp-4); display: flex; gap: var(--sp-2); justify-content: flex-end; }
 .toast { position: fixed; bottom: calc(var(--bar-h) + var(--sp-4)); inset-inline-start: 50%; transform: translateX(-50%); background: var(--c-teal); color: var(--c-cream); padding: var(--sp-2) var(--sp-4); border-radius: var(--r-lg); font-size: var(--fs-md); opacity: 0; pointer-events: none; transition: opacity .2s; z-index: 50; max-width: 90vw; box-shadow: var(--shadow-3); }
-.toast.show { opacity: 1; } .toast.err { background: var(--bad); color: var(--c-white); }
+.toast.show { opacity: 1; } .toast.err { background: var(--bad); color: var(--bad-ink); }
 
 /* ---------------------------------------------------------------- responsive */
 @media (max-width: 1179px) {
