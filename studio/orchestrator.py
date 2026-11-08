@@ -1746,7 +1746,7 @@ class SessionRunner:
         parts = route["participants"]
         st = self.settings()
         pl = route.get("plan") or {}
-        rounds = max(1, min(int(pl.get("rounds") or route.get("rounds") or 2), int(st["max_rounds"])))
+        rounds = max(1, min(int(pl.get("rounds") or route.get("rounds") or 2), int(st["max_rounds"]) or 10 ** 6))   # 0 = no ceiling
         sources = bool(self.brief().get("attachments"))
         angle = {"claude": "story, wording and judgement", "codex": "feasibility, structure and anything that can be checked",
                  "agy": "visual direction and an outside view"}

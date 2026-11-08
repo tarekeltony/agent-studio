@@ -522,7 +522,7 @@ function optionsHtml() {
   return `<div class="options" id="optsPanel">
     <label>طريقة شغلهم مع بعض${selHtml('optMode', o.mode, [['auto', 'Auto (المقترح)'], ['group', 'دردشة جماعية: كل واحد يرد'], ['direct', 'agent واحد يرد'], ['discussion', 'نقاش'], ['review', 'مراجعة مستقلة'], ['team', 'تقسيم لمسارات شغل']])}</label>
     <label>مين يكتب الإجابة النهائية${selHtml('optCoord', o.coordinator, [['auto', 'Auto'], ['claude', 'Claude'], ['codex', 'Codex'], ['agy', 'agy']])}</label>
-    <label>أقصى عدد جولات<input id="optRounds" type="number" min="1" max="6" placeholder="من طلبك، وإلا 2" value="${esc(o.rounds)}"></label>
+    <label>أقصى عدد جولات<input id="optRounds" type="number" min="1" max="99" placeholder="من طلبك، وإلا 2" value="${esc(o.rounds)}"></label>
     <label>المشروع${selHtml('optProject', o.project || '', [['', 'من غير مشروع'], ...projects().map((x) => [x.name, x.name])])}</label>
     <label>أقصى عدد مكالمات للمحادثة<input id="optCap" type="number" min="1" max="80" placeholder="${esc((S.appSt && S.appSt.max_calls_hard) || 40)}" value="${esc(o.cap || '')}"></label>
     <label class="full">الإجابة الكويسة لازم يكون فيها (اختياري)<input id="optAcc" type="text" dir="auto" value="${esc(o.acceptance)}" placeholder="الـ agent اللي بيراجع الإجابة النهائية بيستخدم ده"></label>
@@ -1494,7 +1494,7 @@ function renderSettings() {
       <div class="set-row col"><div class="set-txt"><b>قوالبك</b><span>بتتحفظ من «احفظ كقالب» في الرئيسية، وبتفضل على الجهاز ده. فيه كمان ${BUILTIN_TPL.length} قوالب جاهزة.</span></div>
         ${tpls.map((t, i) => `<div class="tplrow"><b dir="auto">${esc(t.name)}</b><span dir="auto">${esc(t.text.slice(0, 90))}</span><button class="tbtn stop" type="button" data-tpldel2="${i}">امسح</button></div>`).join('') || '<p class="sub">لسه محفظتش قوالب.</p>'}</div>`,
     limits: `<div class="set-row"><div class="set-txt"><b>حد الوقت للمكالمة</b><span>بعده المكالمة بتقف، والشغل اللي خلص بيتحفظ.</span></div>${num('timeout_min', d.timeout_min, 1, 60, 'دقيقة')}</div>
-      <div class="set-row"><div class="set-txt"><b>أقصى عدد جولات</b><span>في النقاش والمراجعة.</span></div>${num('max_rounds', d.max_rounds ?? 3, 1, 8)}</div>
+      <div class="set-row"><div class="set-txt"><b>أقصى عدد جولات</b><span>في النقاش والمراجعة. «من غير حد»: بيعملوا عدد الجولات اللي تطلبه في رسالتك (وإلا 2)، وحد المكالمات والوقت لسه شغالين.</span></div><span id="roundsStep"${Number(d.max_rounds) === 0 ? ' hidden' : ''}>${num('max_rounds', Number(d.max_rounds) === 0 ? 3 : (d.max_rounds ?? 3), 1, 8)}</span><span class="sub">من غير حد</span><button type="button" class="switch" role="switch" aria-checked="${Number(d.max_rounds) === 0}" data-setsw="_roundsFree" aria-label="عدد الجولات من غير حد"><i></i></button></div>
       <div class="set-row"><div class="set-txt"><b>اسألني قبل ما تبدأ أكتر من</b><span>لو الخطة محتاجة مكالمات أكتر، بتستنى موافقتك.</span></div>${num('confirm_calls', d.confirm_calls ?? 8, 1, 80, 'مكالمة')}</div>
       <div class="set-row"><div class="set-txt"><b>أقصى عدد مكالمات للمحادثة</b><span>سقف ثابت؛ وتقدر تغيّره لمحادثة واحدة من خياراتها.</span></div>${num('max_calls_hard', d.max_calls_hard ?? 40, 1, 80, 'مكالمة')}</div>`,
     look: `<div class="set-row"><div class="set-txt"><b>الشكل</b><span>بيتحفظ على الجهاز ده.</span></div>${seg('_theme', document.documentElement.getAttribute('data-theme'), [['light', 'فاتح'], ['dark', 'داكن']])}</div>
@@ -1530,6 +1530,7 @@ async function saveSettings() {
 function settingsClick(t) {
   const d = t.dataset;
   if (d.setnav) { goSection(d.setnav); return true; }
+  if (d.setsw === '_roundsFree') { const on = t.getAttribute('aria-checked') !== 'true'; t.setAttribute('aria-checked', String(on)); setPath('max_rounds', on ? 0 : 3); const s = $('roundsStep'); if (s) { s.hidden = on; const i = s.querySelector('input'); if (i) i.value = 3; } return true; }
   if (d.setsw) { const on = t.getAttribute('aria-checked') !== 'true'; t.setAttribute('aria-checked', String(on)); setPath(d.setsw, on); return true; }
   if (d.setseg) {
     const [path, val] = d.setseg.split('|');

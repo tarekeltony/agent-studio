@@ -192,7 +192,7 @@ def decide(request, attachments=(), mode="auto", coordinator="auto", constraints
 def planned_calls(route, settings):
     n = len(route["participants"])
     p = route["pattern"]
-    rounds = int(settings.get("max_rounds", 3))
+    rounds = int(settings.get("max_rounds", 3)) or 10 ** 6   # 0 = no ceiling
     if p == "direct":
         return 1
     if p == "group":

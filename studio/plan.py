@@ -20,15 +20,21 @@ _NAME = "|".join(sorted((re.escape(n) for v in ALIASES.values() for n in v), key
 ASSIGN = re.compile(rf"^\s*(?:[-*•·▪]|\d+[.)])?\s*(?P<name>{_NAME})\s*(?:[:：]|\s[-–—]\s|\s?[-–—]\s?)\s*(?P<task>\S.*)$",
                     re.I | re.M)
 LATER = re.compile(r"(round\s*(2|two)|second round|الجولة\s+الثانية|الجولة\s+2|المرحلة\s+الثانية)", re.I)
-WORDNUM = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5}
-EN_COUNT = re.compile(r"\b(?P<n>[1-5]|one|two|three|four|five)\s+rounds?\b(?!\s+of\b)", re.I)
+WORDNUM = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10}
+EN_COUNT = re.compile(r"\b(?P<n>[1-9]\d?|one|two|three|four|five|six|seven|eight|nine|ten)\s+rounds?\b(?!\s+of\b)", re.I)
 AR_COUNT = [
     (re.compile(r"جولتين|جولتان"), 2),
     (re.compile(r"جولة\s+واحدة"), 1),
     (re.compile(r"(?:ثلاث|3)\s+جولات"), 3),
     (re.compile(r"(?:أربع|اربع|4)\s+جولات"), 4),
     (re.compile(r"(?:خمس|5)\s+جولات"), 5),
+    (re.compile(r"(?:ست|6)\s+جولات"), 6),
+    (re.compile(r"(?:سبع|7)\s+جولات"), 7),
+    (re.compile(r"(?:ثمان|تمان|8)\s+جولات"), 8),
+    (re.compile(r"(?:تسع|9)\s+جولات"), 9),
+    (re.compile(r"(?:عشر|10)\s+جولات"), 10),
 ]
+AR_DIGITS_COUNT = re.compile(r"(?<!\d)(?P<n>1[1-9]|[2-9]\d)\s+(?:جولة|جولات)")   # 11-99 written as digits
 BIDI = re.compile("[‎‏‪-‮⁦-⁩؜]")
 ARABIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
 
@@ -68,6 +74,8 @@ def parse(request):
     for rx, n in AR_COUNT:
         for m in rx.finditer(t):
             counts.append((n, m.group(0)))
+    for m in AR_DIGITS_COUNT.finditer(t):
+        counts.append((int(m.group("n")), m.group(0)))
     if counts:
         values = sorted({c[0] for c in counts})
         out["rounds"] = values[0]
