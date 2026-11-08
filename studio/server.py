@@ -20,7 +20,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTex
 from . import config, health, lifecycle, models, native, router, voice
 from .adapters import CallSpec, load_adapter
 from .orchestrator import Manager, collab_request
-from .store import Store
+from .store import ProposalError, Store
 
 # pop, not get: agent CLIs are child processes of this service and must not inherit the API token.
 TOKEN = os.environ.pop("STUDIO_TOKEN_OVERRIDE", None) or secrets.token_urlsafe(32)
@@ -149,6 +149,17 @@ def index():
     html = (config.WEB / "index.html").read_text(encoding="utf-8")
     fixture = getattr(adapter, "is_fixture", False)
     return html.replace("__STUDIO_TOKEN__", TOKEN).replace("__FIXTURE__", "1" if fixture else "0")
+
+
+@app.get("/v2", response_class=HTMLResponse)
+def v2_screen():
+    """The v2 screen (Arabic, RTL): same token injection as the classic page; its scripts are files, never inline."""
+    p = config.WEB / "v2.html"
+    if not p.is_file():
+        raise HTTPException(404)
+    fixture = getattr(adapter, "is_fixture", False)
+    html = p.read_text(encoding="utf-8").replace("__STUDIO_TOKEN__", TOKEN).replace("__FIXTURE__", "1" if fixture else "0")
+    return HTMLResponse(html, headers={"Cache-Control": "no-cache"})
 
 
 @app.get("/static/{name}")
@@ -465,6 +476,7 @@ def get_session(sid: str):
         "native_history_authorized": bool(s["settings"].get("native_history_authorization"))}
     s["tasks"] = store.tasks(sid)
     s["artifacts"] = store.artifacts(sid)
+    s["proposals"] = store.proposals(sid)
     s["brief"] = store.brief(sid)
     s["brief_versions"] = store.brief_versions(sid)
     s["original_brief"] = store.brief(sid, 1)
@@ -842,6 +854,151 @@ def handoffs(limit: int = 100):
             except ValueError:
                 pass
     return {"note": "metadata only: ask_peer logs never keep message content", "records": recs[-limit:][::-1]}
+
+
+# ---------------------------------------------------------------- team proposals
+def _file_sha(a):
+    """Current sha256 of a registered deliverable's bytes; None when it is not a readable deliverable."""
+    import hashlib
+    if not a.get("path"):
+        return None
+    p = Path(a["path"]).resolve()
+    if not str(p).lower().startswith(str((config.DATA / "deliverables").resolve()).lower()) or not p.is_file():
+        return None
+    return hashlib.sha256(p.read_bytes()).hexdigest()
+
+
+def _proposal_call(fn, *a):
+    try:
+        return fn(*a)
+    except ProposalError as e:
+        return JSONResponse({"error": e.code, "detail": str(e)}, status_code=e.http)
+
+
+@app.post("/api/sessions/{sid}/proposals")
+async def create_proposal(sid: str, request: Request):
+    """Pins a message as a team proposal (optionally tied to one exact file version). Author = the message sender."""
+    d = await request.json()
+    r = store.meta.execute("SELECT sender FROM events WHERE id=? AND session_id=?", (d.get("source_event_id"), sid)).fetchone()
+    author = r[0] if r else None
+    return _proposal_call(store.add_proposal, sid, d.get("source_event_id"), d.get("title"), author, d.get("artifact_id"))
+
+
+# Who clicked: the token is in the page HTML, so any local program (an agent CLI included) can read it and call the
+# API. A decision therefore also needs (1) the browser-only headers Origin + Sec-Fetch-Site: same-origin, and (2) the
+# program that owns the client end of the TCP connection to be a real browser that was NOT started by this service's
+# own agent tree. This proves "Tarek's browser, not an agent", not cryptographic identity.
+BROWSERS = {"msedge.exe", "chrome.exe", "firefox.exe", "brave.exe", "msedgewebview2.exe", "opera.exe", "vivaldi.exe"}
+
+
+def _peer_process(request):
+    """psutil.Process owning the client socket of this request, or None. Loopback only, so the peer is local."""
+    import psutil
+    if not request.client or request.client.host not in ("127.0.0.1", "::1"):
+        return None
+    for k in psutil.net_connections(kind="tcp"):
+        if k.pid and k.laddr and k.raddr and k.laddr.port == request.client.port and k.raddr.port == config.PORT:
+            try:
+                return psutil.Process(k.pid)
+            except psutil.Error:
+                return None
+    return None
+
+
+SHELLS = {"explorer.exe"}   # Tarek's own desktop shell: where a browser he opened ultimately hangs from
+AUTOMATION_FLAGS = ("--remote-debugging-port", "--remote-debugging-pipe", "--headless", "--enable-automation",
+                    "--load-extension", "--marionette", "--remote-allow-origins", "-marionette", "--test-type")
+
+
+def _automation_flag(proc):
+    """The first automation switch on this process's command line, or None. A browser an agent can steer carries one."""
+    try:
+        cmd = " ".join(proc.cmdline()).lower()
+    except AttributeError:   # unit-test stand-ins without a command line
+        return None
+    return next((f for f in AUTOMATION_FLAGS if f in cmd), None)
+
+
+DESKTOP_APPS = {"agent studio.exe"}   # the Electron shell that starts this service and shows its UI
+
+
+def check_decider(proc, studio_pid, shell_pid=None):
+    """(ok, via, reason). Pure over objects with name()/parent()/pid[/cmdline()], so the rules are unit-testable.
+
+    Accepted only for (a) a browser whose ancestry is browsers all the way up to Tarek's desktop shell (explorer.exe,
+    itself not started under this service) or to this service (the service opening his browser), or (b) the Agent
+    Studio desktop app that started this service (shell_pid), reached through its own processes only. Everything else
+    fails closed: a non-browser hop (an agent, node, cmd), an orphaned browser whose launcher exited (cmd /c start, a
+    detached spawn), a browser launched via WMI or the task scheduler (no desktop shell above it), another copy of the
+    desktop app, and any hop started with an automation switch such as --remote-debugging-port or --headless."""
+    if proc is None:
+        return False, None, "could not identify the program that sent the decision"
+    try:
+        name = proc.name().lower()
+        app = name in DESKTOP_APPS and shell_pid is not None
+        if name not in BROWSERS and not app:
+            return False, name, f"decisions are accepted from a browser or the Agent Studio app only, not from {name}"
+        hops = {name} if app else BROWSERS
+        p = proc
+        for _ in range(64):
+            flag = _automation_flag(p)
+            if flag:
+                return False, name, f"this window was started with {flag}, so a program can steer it; open Agent Studio normally"
+            if app and p.pid == shell_pid:
+                return True, name, ""
+            parent = p.parent()
+            if parent is None:
+                return False, name, "this window's launcher has exited (a detached start), so its origin cannot be verified; open Agent Studio normally"
+            if parent.pid == studio_pid:
+                if app:
+                    return False, name, "this Agent Studio window was started by the service's own agents, not by Tarek"
+                return True, name, ""
+            pname = parent.name().lower()
+            if not app and pname in SHELLS:
+                q = parent.parent()
+                for _ in range(64):
+                    if q is None:
+                        return True, name, ""
+                    if q.pid == studio_pid:
+                        return False, name, "this browser was opened through a desktop shell started by the service's own agents"
+                    q = q.parent()
+                return False, name, "the browser's process chain is too deep to verify"
+            if pname not in hops:
+                return False, name, f"this window was started by {pname}, not by you; open Agent Studio normally"
+            p = parent
+        return False, name, "the process chain is too deep to verify"
+    except Exception as e:   # process vanished or access denied: fail closed
+        return False, None, f"could not verify the sending program ({type(e).__name__})"
+
+
+def _desktop_shell_pid():
+    """PID of the Agent Studio desktop app that started this service (the parent named in STUDIO_PARENT_PID), else None."""
+    import psutil
+    try:
+        par = psutil.Process(os.getpid()).parent()
+        if par and par.name().lower() in DESKTOP_APPS and os.environ.get("STUDIO_PARENT_PID", str(par.pid)) == str(par.pid):
+            return par.pid
+    except psutil.Error:
+        pass
+    return None
+
+
+def decision_origin(request):
+    o = request.headers.get("origin")
+    if o not in {f"http://127.0.0.1:{config.PORT}", f"http://localhost:{config.PORT}"}             or request.headers.get("sec-fetch-site") != "same-origin":
+        return False, None, "decisions must come from the Agent Studio page itself"
+    return check_decider(_peer_process(request), os.getpid(), _desktop_shell_pid())
+
+
+@app.post("/api/sessions/{sid}/proposals/{pid}")
+async def resolve_proposal(sid: str, pid: str, request: Request):
+    """Only Tarek's own click resolves a proposal: token + same-origin (guard) + a verified browser (decision_origin)."""
+    ok, via, why = decision_origin(request)
+    if not ok:
+        store.diag("proposal.decider_refused", s=sid, p=pid, via=via or "-")
+        return JSONResponse({"error": "not_from_tarek", "detail": why}, status_code=403)
+    d = await request.json()
+    return _proposal_call(store.resolve_proposal, sid, pid, d.get("status"), "tarek", d.get("expected_sha256"), _file_sha, via)
 
 
 # ---------------------------------------------------------------- artifacts

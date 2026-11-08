@@ -28,12 +28,26 @@ CREATE INDEX IF NOT EXISTS ev_s ON events(session_id, seq);
 CREATE TABLE IF NOT EXISTS native_threads(id TEXT PRIMARY KEY, session_id TEXT, agent TEXT, native_id TEXT,
   kind TEXT, label TEXT, folder TEXT, task_ids TEXT, created REAL, last_used REAL, persistence TEXT, continuation TEXT,
   source TEXT, UNIQUE(session_id, agent, native_id));
+CREATE TABLE IF NOT EXISTS proposals(id TEXT PRIMARY KEY, session_id TEXT, source_event_id TEXT, author TEXT,
+  status TEXT, created REAL, artifact_id TEXT, artifact_version INTEGER, sha256 TEXT, decision_actor TEXT,
+  decision_event_id TEXT, decided REAL);
+CREATE INDEX IF NOT EXISTS pr_s ON proposals(session_id, created);
 """
 CONTENT_SCHEMA = """
 CREATE TABLE IF NOT EXISTS event_body(event_id TEXT PRIMARY KEY, session_id TEXT, body TEXT);
 CREATE TABLE IF NOT EXISTS briefs(session_id TEXT, version INTEGER, body TEXT, created REAL, PRIMARY KEY(session_id, version));
 CREATE TABLE IF NOT EXISTS task_io(task_id TEXT PRIMARY KEY, session_id TEXT, brief TEXT, result TEXT);
+CREATE TABLE IF NOT EXISTS proposal_body(proposal_id TEXT PRIMARY KEY, session_id TEXT, body TEXT);
 """
+
+PROPOSAL_STATUSES = ("proposed", "approved", "rejected")
+
+
+class ProposalError(Exception):
+    """A proposal request the store refuses; http is the status the service should answer with."""
+    def __init__(self, http, code, message):
+        super().__init__(message)
+        self.http, self.code = http, code
 
 
 def redact(s, n=120):
@@ -95,7 +109,7 @@ class Store:
                                int(sensitive), int(fixture), json.dumps(settings), "{}", "{}"))
             self.meta.commit()
             if retention == "ephemeral":
-                self.mem[sid] = {"event": {}, "brief": {}, "task": {}}
+                self.mem[sid] = {"event": {}, "brief": {}, "task": {}, "proposal": {}}
         return sid
 
     def update_session(self, sid, **kw):
@@ -144,9 +158,9 @@ class Store:
 
     def delete_session(self, sid):
         with self.lock:
-            for t in ("events", "tasks", "artifacts", "sessions"):
+            for t in ("events", "tasks", "artifacts", "proposals", "sessions"):
                 self.meta.execute(f"DELETE FROM {t} WHERE {'id' if t == 'sessions' else 'session_id'}=?", (sid,))
-            for t in ("event_body", "briefs", "task_io"):
+            for t in ("event_body", "briefs", "task_io", "proposal_body"):
                 self.content.execute(f"DELETE FROM {t} WHERE session_id=?", (sid,))
             self.meta.commit()
             self.content.commit()
@@ -156,11 +170,11 @@ class Store:
         """Removes conversation content but keeps metadata (history then shows 'content not retained')."""
         with self.lock:
             if sid:
-                for t in ("event_body", "briefs", "task_io"):
+                for t in ("event_body", "briefs", "task_io", "proposal_body"):
                     self.content.execute(f"DELETE FROM {t} WHERE session_id=?", (sid,))
                 self.mem.pop(sid, None)
             else:
-                for t in ("event_body", "briefs", "task_io"):
+                for t in ("event_body", "briefs", "task_io", "proposal_body"):
                     self.content.execute(f"DELETE FROM {t}")
                 self.mem.clear()
             self.content.commit()
@@ -169,7 +183,7 @@ class Store:
     def _put(self, sid, table, key, body):
         if self.ephemeral(sid):
             if sid in self.mem:
-                self.mem[sid][table][key] = body
+                self.mem[sid].setdefault(table, {})[key] = body
             return
         with self.lock:
             if table == "event":
@@ -182,6 +196,8 @@ class Store:
                 result = body.get("result", json.loads(cur[1]) if cur and cur[1] else None)
                 self.content.execute("INSERT OR REPLACE INTO task_io VALUES(?,?,?,?)",
                                      (key, sid, json.dumps(brief), json.dumps(result)))
+            elif table == "proposal":
+                self.content.execute("INSERT OR REPLACE INTO proposal_body VALUES(?,?,?)", (key, sid, json.dumps(body)))
             self.content.commit()
 
     def _get(self, sid, table, key):
@@ -191,6 +207,8 @@ class Store:
             r = self.content.execute("SELECT body FROM event_body WHERE event_id=?", (key,)).fetchone()
         elif table == "brief":
             r = self.content.execute("SELECT body FROM briefs WHERE session_id=? AND version=?", (sid, key)).fetchone()
+        elif table == "proposal":
+            r = self.content.execute("SELECT body FROM proposal_body WHERE proposal_id=?", (key,)).fetchone()
         else:
             r = self.content.execute("SELECT brief, result FROM task_io WHERE task_id=?", (key,)).fetchone()
             return {"brief": json.loads(r[0]) if r and r[0] else None, "result": json.loads(r[1]) if r and r[1] else None} if r else None
@@ -389,3 +407,101 @@ class Store:
     def next_version(self, sid, name):
         r = self.meta.execute("SELECT COALESCE(MAX(version),0) FROM artifacts WHERE session_id=? AND name=?", (sid, name)).fetchone()
         return r[0] + 1
+
+    # ---------------------------------------------------------------- team proposals
+    # A proposal is what an agent (or a pinned message) suggests; only Tarek's own action resolves it. The file
+    # snapshot (artifact id + version + sha256) is frozen at creation: a changed file needs a NEW proposal.
+    def _event_row(self, sid, type, kind, sender, meta):
+        """Inserts an event row WITHOUT committing, so a caller can make it part of one transaction."""
+        r = self.meta.execute("SELECT COALESCE(MAX(seq),0) FROM events WHERE session_id=?", (sid,)).fetchone()
+        eid, seq = uuid.uuid4().hex, r[0] + 1
+        self.meta.execute("INSERT INTO events VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                          (eid, sid, seq, time.time(), type, kind, sender, None, None, None, None, 1, json.dumps(meta)))
+        return eid, seq
+
+    def _notify(self, sid, seq):
+        for fn in list(self.listeners):
+            try:
+                fn(sid, seq)
+            except Exception:
+                pass
+
+    def add_proposal(self, sid, source_event_id, title, author, artifact_id=None):
+        title = str(title or "").strip()
+        if not title or len(title) > 500:
+            raise ProposalError(400, "bad_title", "a proposal needs a title of 1 to 500 characters")
+        if not self.meta.execute("SELECT 1 FROM sessions WHERE id=?", (sid,)).fetchone():
+            raise ProposalError(404, "no_session", "unknown session")
+        if not self.meta.execute("SELECT 1 FROM events WHERE id=? AND session_id=?", (source_event_id, sid)).fetchone():
+            raise ProposalError(400, "bad_source", "the source message does not belong to this session")
+        version = sha = None
+        if artifact_id:
+            a = self.artifact(artifact_id)
+            if not a or a["session_id"] != sid:
+                raise ProposalError(400, "bad_artifact", "the file does not belong to this session")
+            version, sha = a["version"], a["sha256"]
+        pid = uuid.uuid4().hex[:12]
+        with self.lock:
+            self.meta.execute("INSERT INTO proposals VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+                              (pid, sid, source_event_id, author, "proposed", time.time(), artifact_id or None,
+                               version, sha, None, None, None))
+            _, seq = self._event_row(sid, "proposal.created", "system", author or "router",
+                                     {"proposal_id": pid, "source_event_id": source_event_id,
+                                      "artifact_id": artifact_id or None, "version": version, "sha256": sha})
+            self.meta.commit()
+            self._put(sid, "proposal", pid, {"title": title})
+            self.diag("proposal.created", s=sid, p=pid)
+        self._notify(sid, seq)
+        return self.proposal(sid, pid)
+
+    def _proposal_dict(self, sid, r):
+        cols = ("id", "session_id", "source_event_id", "author", "status", "created", "artifact_id", "artifact_version",
+                "sha256", "decision_actor", "decision_event_id", "decided")
+        d = dict(zip(cols, r))
+        body = self._get(sid, "proposal", d["id"])
+        return {"id": d["id"], "session_id": sid, "source_event_id": d["source_event_id"], "author": d["author"],
+                "title": body.get("title") if body else None, "content_retained": body is not None,
+                "status": d["status"], "created_at": d["created"], "artifact_id": d["artifact_id"],
+                "version": d["artifact_version"], "sha256": d["sha256"], "decision_actor": d["decision_actor"],
+                "decision_event_id": d["decision_event_id"], "decided_at": d["decided"]}
+
+    def proposal(self, sid, pid):
+        r = self.meta.execute("SELECT * FROM proposals WHERE id=? AND session_id=?", (pid, sid)).fetchone()
+        return self._proposal_dict(sid, r) if r else None
+
+    def proposals(self, sid):
+        return [self._proposal_dict(sid, r) for r in
+                self.meta.execute("SELECT * FROM proposals WHERE session_id=? ORDER BY created", (sid,))]
+
+    def resolve_proposal(self, sid, pid, status, actor, expected_sha256, file_sha, via=None):
+        """file_sha(artifact_row) -> current sha256 of the file bytes, or None when the file is gone.
+        via = the verified client program (e.g. msedge.exe), kept on the decision event as provenance."""
+        if status not in ("approved", "rejected"):
+            raise ProposalError(400, "bad_status", "status must be approved or rejected")
+        with self.lock:   # check and write under one lock: two clicks can never both resolve it
+            p = self.proposal(sid, pid)
+            if not p:
+                raise ProposalError(404, "no_proposal", "unknown proposal")
+            if p["status"] != "proposed":
+                raise ProposalError(409, "already_resolved", f"already {p['status']}; a changed file needs a new proposal")
+            if p["sha256"]:
+                if expected_sha256 != p["sha256"]:
+                    raise ProposalError(409, "stale_view", "the screen showed a different file version; reload first")
+                if status == "approved":
+                    cur = file_sha(self.artifact(p["artifact_id"]) or {})
+                    if cur != p["sha256"]:
+                        raise ProposalError(409, "hash_mismatch",
+                                            "the file is missing" if cur is None else "the file changed after it was proposed")
+            eid, seq = self._event_row(sid, "proposal.resolved", "user", actor,
+                                       {"proposal_id": pid, "status": status, "artifact_id": p["artifact_id"],
+                                        "version": p["version"], "sha256": p["sha256"], "via": via})
+            cur = self.meta.execute("UPDATE proposals SET status=?, decision_actor=?, decision_event_id=?, decided=? "
+                                    "WHERE id=? AND session_id=? AND status='proposed'",
+                                    (status, actor, eid, time.time(), pid, sid))
+            if cur.rowcount != 1:
+                self.meta.rollback()
+                raise ProposalError(409, "already_resolved", "resolved by another request")
+            self.meta.commit()    # the decision and its timeline event land together or not at all
+            self.diag("proposal.resolved", s=sid, p=pid, status=status)
+        self._notify(sid, seq)
+        return self.proposal(sid, pid)

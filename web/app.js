@@ -455,6 +455,7 @@ function applyTheme(t) {
   b.setAttribute('aria-label', t === 'dark' ? 'Switch to light mode' : 'Switch to dark mode');
 }
 applyTheme(pref('theme') || (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'));
+$('btnV2').onclick = () => { pref('ui', 'v2'); location.href = '/v2' + (S.sid ? '?sid=' + encodeURIComponent(S.sid) : ''); };
 $('btnTheme').onclick = () => { const t = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark'; pref('theme', t); applyTheme(t); };
 
 // ---------------------------------------------------------------- render: header
@@ -1418,6 +1419,8 @@ function encodeWav16k(chunks, rate) {
 
 function renderAll() { renderRail(); renderHeader(); renderConv(); renderComposer(); renderDrawer(); renderOptsPanel(); renderPanel(); tickElapsed(); }
 (async function init() {
+  // Tarek 08-Nov: the Arabic v2 screen is the default; this classic page stays one click away ("الواجهة القديمة" remembers it)
+  if (pref('ui') !== 'classic') { location.replace('/v2' + (location.hash.length > 1 ? '?sid=' + encodeURIComponent(location.hash.slice(1)) : '')); return; }
   renderAll();
   await Promise.all([loadSessions(), loadHealth()]);
   const sid = location.hash.slice(1);

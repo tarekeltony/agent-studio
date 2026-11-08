@@ -35,7 +35,8 @@ CONTRACT_BLOCK = re.compile(r"```peer-result[\s\S]*?```")
 # Tarek gives the group a STANDING mandate: keep working until the task is finished (07-Nov: he had to write "كملوا"
 # again after every round because each group turn ended in waiting for him). Only ever read from HIS messages.
 MANDATE = re.compile(r"(لا تتوقف|ماتتوقفوش|متتوقفوش|ما تتوقفوش|متوقفوش|كملوا|كمّلوا|استمروا|استمرو|نفذوا|نفّذوا|"
-                     r"اشتغلوا|كل الصلاحيات|keep going|don'?t stop|carry on|keep working|full (access|permissions?))", re.I)
+                     r"اشتغلوا|كل الصلاحيات|بتقفوا|بتوقفوا|وقفتوا|توقفتوا|اكمال المهمة|إكمال المهمة|"
+                     r"keep going|don'?t stop|carry on|keep working|full (access|permissions?))", re.I)
 # Tarek asks the whole group for views or ideas: everyone can answer at once without hearing the others first
 # (07-Nov group chat: a broad question waited 3 sequential turns, ~2 to 3 minutes before the last view arrived).
 OPEN_QUESTION = re.compile(r"(رأيكم|رايكم|ايه رأي|إيه رأي|من رأيكم|اقتراحاتكم|أفكاركم|افكاركم|مين عنده|عندكم أفكار|"
@@ -1256,6 +1257,7 @@ class SessionRunner:
         if not MANDATE.search(text or "") or not members:
             return False
         st = self.settings()
+        self.work_by_agent = {}   # only WORK-turn results decide "finished": a chat reply marked done is not the task
         self.mandate = {"goal": (text or "")[:400], "members": list(members), "since": time.time(), "rounds": 0,
                         "stopped": False, "max_rounds": int(st.get("mandate_max_rounds", 6)),
                         "minutes": int(st.get("mandate_minutes", 30))}
@@ -1337,8 +1339,11 @@ class SessionRunner:
         for n in range(1, md["max_rounds"] + 2):
             with self.lock:
                 reopened, self.reopen = set(self.reopen), set()
-            pending = [a for a in md["members"] if a in reopened or self.work_status(self.last_by_agent.get(a)) not in
-                       ("done", "blocked", "failed")]
+            # 08-Nov ("ليه بتقفوا برغم عدم اكمال المهمة"): the chat replies to "نفذوا" all said done, so the mandate
+            # ended with 0 work rounds. Every member now takes at least one WORK turn; only those results count.
+            done_work = getattr(self, "work_by_agent", {})
+            pending = [a for a in md["members"] if a in reopened or a not in done_work or
+                       self.work_status(done_work.get(a)) not in ("done", "blocked", "failed")]
             if md.get("stopped") or self.cancelled:
                 reason = "stopped"
             elif self.tarek_wrote():
@@ -1370,6 +1375,7 @@ class SessionRunner:
                 for a, r in zip(pending, list(ex.map(work, pending))):
                     if r is not None:
                         self.last_by_agent[a] = r
+                        self.work_by_agent[a] = r
         status = {a: self.work_status(self.last_by_agent.get(a)) for a in md["members"]}
         with self.lock:
             # a Steer nobody received yet stays as Tarek's normal message; the delivered ones were for this mandate

@@ -1138,3 +1138,16 @@ def test_no_mandate_without_tarek_saying_so():
     from studio.orchestrator import MANDATE
     assert MANDATE.search("طيب يلا نفذوا") and MANDATE.search("keep going, don't stop")
     assert not MANDATE.search("صباح الخير يا شباب")
+
+
+def test_mandate_runs_a_work_round_even_when_the_chat_replies_say_done():
+    # 08-Nov: "يلا نفذوا" got three chat replies marked done and the mandate ended with 0 work rounds
+    sid = create(request="يلا نفذوا بسرعة", settings={"confirm_calls": 99})
+    wait_any(sid)
+    s = wait_idle(sid)
+    work = [t for t in s["tasks"] if "-work" in t["step_key"]]
+    assert {t["agent"] for t in work} == {"claude", "codex", "agy"}
+    end = [e for e in events(sid) if e["type"] == "mandate.ended"][-1]
+    assert end["meta"]["reason"] == "all_finished" and end["meta"]["rounds"] == 1
+    from studio.orchestrator import MANDATE
+    assert MANDATE.search("نفسي اعرف ليه بتقفوا برغم عدم اكمال المهمة")
