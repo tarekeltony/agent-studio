@@ -26,7 +26,8 @@ def test_v3_served_with_token_and_no_inline_script():
 
 def test_v3_is_the_default_and_v2_stays_reachable():
     js = c.get("/static/app.js").text
-    assert "location.replace('/v3'" in js
+    assert "location.replace((lang === 'en' ? '/en' : '/v3') + (" in js   # Arabic by default, English when ui_lang = en
+    assert c.get("/en").status_code == 200
     assert c.get("/v2").status_code == 200
 
 

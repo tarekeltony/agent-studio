@@ -1420,7 +1420,9 @@ function encodeWav16k(chunks, rate) {
 function renderAll() { renderRail(); renderHeader(); renderConv(); renderComposer(); renderDrawer(); renderOptsPanel(); renderPanel(); tickElapsed(); }
 (async function init() {
   // Tarek 08-Nov: the Arabic v2 screen is the default; this classic page stays one click away ("الواجهة القديمة" remembers it)
-  if (pref('ui') !== 'classic') { location.replace('/v3' + (location.hash.length > 1 ? '?sid=' + encodeURIComponent(location.hash.slice(1)) : '')); return; }
+  let lang = 'ar';
+  try { lang = (await api('/api/settings')).ui_lang || 'ar'; } catch (_) {}
+  if (pref('ui') !== 'classic') { location.replace((lang === 'en' ? '/en' : '/v3') + (location.hash.length > 1 ? '?sid=' + encodeURIComponent(location.hash.slice(1)) : '')); return; }
   renderAll();
   await Promise.all([loadSessions(), loadHealth()]);
   const sid = location.hash.slice(1);

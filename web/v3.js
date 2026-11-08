@@ -446,7 +446,7 @@ async function confirmDeleteMany() {
   try {
     const r = await post('/api/sessions/delete', { ids });
     closeModal();
-    if (r.skipped_running.length) toast(`${r.skipped_running.length} محادثة شغالة ماتمسحتش: وقّفها الأول.`, true);
+    if (r.skipped_running.length) toast(`${nAr(r.skipped_running.length, 'محادثة شغالة ماتمسحتش', 'محادثتين شغالين ماتمسحوش', 'محادثات شغالة ماتمسحتش', 'محادثة شغالة ماتمسحتش')}: وقّفها الأول.`, true);
     else toast(`اتمسح ${r.deleted.length}`);
     S.selected = new Set(); S.selecting = false; S.menuFor = null;
     if (r.deleted.includes(S.sid)) newConversation();
@@ -621,9 +621,9 @@ function renderSessPop(force) {
 function renderHeader() {
   const s = S.sess;
   renderRailState();
-  if (S.view === 'settings') { $('title').textContent = 'الإعدادات'; $('title').setAttribute('dir', 'rtl'); $('status').innerHTML = '<span>بتتطبّق على كل المحادثات على الجهاز ده</span>'; $('actions').innerHTML = ''; $('actions').dataset.html = ''; return; }
+  if (S.view === 'settings') { $('title').textContent = 'الإعدادات'; $('title').setAttribute('dir', document.documentElement.dir); $('status').innerHTML = '<span>بتتطبّق على كل المحادثات على الجهاز ده</span>'; $('actions').innerHTML = ''; $('actions').dataset.html = ''; return; }
   const home = S.view === 'home' || !s;
-  if (home) { $('title').textContent = 'مهمة جديدة'; $('title').setAttribute('dir', 'rtl'); $('status').innerHTML = ''; $('actions').innerHTML = ''; $('actions').dataset.html = ''; return; }
+  if (home) { $('title').textContent = 'مهمة جديدة'; $('title').setAttribute('dir', document.documentElement.dir); $('status').innerHTML = ''; $('actions').innerHTML = ''; $('actions').dataset.html = ''; return; }
   $('title').textContent = cleanTitle(s.title); $('title').title = cleanTitle(s.title); $('title').setAttribute('dir', dirOf(cleanTitle(s.title)));
   const [word, cls] = statusWord(s);
   const r = s.routing || {};
@@ -837,7 +837,7 @@ function contrib(it) {
   const def = (S.models || {})[it.agent] || {};
   const mtxt = mtagText(t.model || it.model || def.own_model || '', it.effort || def.own_effort || '');
   const prop = proposalFor(msg);
-  const head = `<div class="ch">${av(it.agent)}<span class="who" title="${esc(mtxt)}">${esc(LABEL[it.agent] || it.agent)}</span>${to ? `<span>← ${esc(to)}</span>` : ''}${roleTxt ? `<span class="role" dir="auto">${esc(roleTxt)}</span>` : ''}${it.retryOf ? '<span>إعادة</span>' : ''}
+  const head = `<div class="ch">${av(it.agent)}<span class="who" title="${esc(mtxt)}">${esc(LABEL[it.agent] || it.agent)}</span>${to ? `<span>${document.documentElement.dir === 'ltr' ? '→' : '←'} ${esc(to)}</span>` : ''}${roleTxt ? `<span class="role" dir="auto">${esc(roleTxt)}</span>` : ''}${it.retryOf ? '<span>إعادة</span>' : ''}
     ${!['completed', 'running', 'queued'].includes(status) ? `<span class="badge ${bad ? 'bad' : 'warn'}">${esc(TASK_WORD[status] || status)}</span>` : ''}
     ${prop ? `<button class="ptag ${prop.status}" type="button" data-ws="props">${esc(PSTATUS[prop.status] || prop.status)}</button>` : ''}
     <span class="when">${esc(clock((msg && msg.ts) || it.ts))}${t.started && t.ended ? ' · ' + dur(t.ended - t.started) : ''}</span></div>`;
@@ -971,7 +971,12 @@ function renderConv() {
 }
 const PARTS = new Map();
 // Arabic counts: 1, 2, 3-10, 11+
-function nAr(n, one, two, few, many) { return n === 1 ? one : n === 2 ? two : n <= 10 ? `${n} ${few}` : `${n} ${many}`; }
+// Arabic: 1 and 2 have their own words, 3-10 take the plural, 11+ the singular. English (the /en build): 1, 2, then the
+// plural for every other count, lower-cased because the same word may also be a capitalised label elsewhere.
+function nAr(n, one, two, few, many) {
+  if (document.documentElement.lang === 'en') return n === 1 ? one : n === 2 ? two : `${n} ${few.charAt(0).toLowerCase()}${few.slice(1)}`;
+  return n === 1 ? one : n === 2 ? two : n <= 10 ? `${n} ${few}` : `${n} ${many}`;
+}
 function scrollBottom() { const c = $('conv'); c.scrollTop = c.scrollHeight; }
 function scrollToFinal() {
   if (!S.sid || S.scrolledFinal.has(S.sid)) return;
@@ -1147,7 +1152,7 @@ function agentsTab(s) {
         ${l ? `<dt>آخر تقرير</dt><dd dir="auto">${esc(STATUS_AR[l.status] || l.status || '')}${l.summary ? ': ' + esc(String(l.summary).slice(0, 160)) : ''}</dd>` : ''}
         ${failed ? `<dt>آخر عطل</dt><dd dir="auto">${esc(TASK_WORD[failed.status] || failed.status)}${failed.outcome && failed.outcome.error ? ': ' + esc(String(failed.outcome.error).slice(0, 160)) : ''}</dd>` : ''}
         ${lim ? `<dt>الحد</dt><dd>خلص لحد ${esc(new Date(lim.until * 1000).toLocaleString('ar-EG', { weekday: 'short', hour: '2-digit', minute: '2-digit' }))}</dd>` : ''}
-        <dt>تاريخه</dt><dd>${S.native ? (th.length ? `${th.length} محادثة في تاريخ ${LABEL[a]} نفسه` : 'مفيش محادثة مسجّلة') : 'بيحمّل…'}</dd></dl>
+        <dt>تاريخه</dt><dd>${S.native ? (th.length ? `${esc(nAr(th.length, 'محادثة واحدة', 'محادثتين', 'محادثات', 'محادثة'))} في تاريخ ${LABEL[a]} نفسه` : 'مفيش محادثة مسجّلة') : 'بيحمّل…'}</dd></dl>
       <div class="a"><button class="btn small" type="button" data-target="${a}">ابعت لـ ${LABEL[a]} بس</button>
         ${th.length && th[0].saved_natively ? `<button class="btn small" type="button" data-open-native="${a}|${esc(th[0].native_id)}|open">افتحها في ${LABEL[a]}</button>` : ''}
         <button class="btn small" type="button" data-wstab="details">كل التفاصيل</button></div></section>`;
@@ -1162,7 +1167,7 @@ function filesTab(s) {
       <div class="d"><span>${esc(LABEL[a.owner] || a.owner || '')} · v${esc(a.version)} · ${esc(when(a.created))}</span>${a.pii ? '<span class="badge warn">فيه بيانات شخصية</span>' : ''}${latest && proposals().some((p) => p.artifact_id === a.id && p.status === 'approved') ? '<span class="badge ok">✓ اعتمدتها</span>' : ''}</div>
       <div class="a">${VIEWABLE_RX.test(a.name) ? `<button type="button" data-view="${esc(a.id)}">اعرضه هنا</button>` : `<button type="button" data-preview="${esc(a.id)}">معاينة</button>`}<a href="${withToken(`/api/artifacts/${a.id}/download`)}" download>تنزيل</a>${latest && prevOf(a) ? `<button type="button" data-diff="${esc(a.id)}|${esc(prevOf(a).id)}">قارنه بالنسخة اللي قبله</button>` : ''}</div></div>`;
   return `<div class="wsnote">كل ملف بآخر نسخة؛ النسخ الأقدم تحته.</div>${[...byName.values()].map((list) => one(list[0], true)
-    + (list.length > 1 ? `<details class="more older"><summary>${list.length - 1} نسخة أقدم</summary>${list.slice(1).map((a) => one(a, false)).join('')}</details>` : '')).join('')}
+    + (list.length > 1 ? `<details class="more older"><summary>${esc(nAr(list.length - 1, 'نسخة أقدم', 'نسختين أقدم', 'نسخ أقدم', 'نسخة أقدم'))}</summary>${list.slice(1).map((a) => one(a, false)).join('')}</details>` : '')).join('')}
     <p><button class="tbtn" data-openfolder="${esc(arts[0].id)}" type="button">افتح فولدر الملفات</button></p>`;
 }
 const PERR = { hash_mismatch: 'الملف اتغيّر بعد ما اتقترح، فمحتاج اقتراح جديد على النسخة الجديدة.', stale_view: 'الشاشة كانت بتعرض نسخة تانية من الملف؛ حدّث الصفحة.',
@@ -1292,7 +1297,7 @@ function detailsTab(s) {
   return `<h3>طلبك</h3>${plain((s.original_brief && s.original_brief.request) || '(مش محفوظ: محادثة مؤقتة)')}
     ${s.brief && s.brief.acceptance ? `<h3>الإجابة الكويسة لازم يكون فيها</h3>${plain(s.brief.acceptance)}` : ''}
     <h3>اتشغلت إزاي</h3><ul>${(r.reasons || []).map((x) => `<li dir="auto">${esc(x)}</li>`).join('') || '<li>Auto</li>'}</ul>
-    <h3>السجل</h3><p><a href="${withToken(`/api/sessions/${s.id}/export?format=md`)}" download>نزّل المحادثة كلها (Markdown)</a> · <a href="${withToken(`/api/sessions/${s.id}/export?format=json`)}" download>كل الأحداث (JSON)</a> <span class="sub">${S.events.length} حدث</span></p>
+    <h3>السجل</h3><p><a href="${withToken(`/api/sessions/${s.id}/export?format=md`)}" download>نزّل المحادثة كلها (Markdown)</a> · <a href="${withToken(`/api/sessions/${s.id}/export?format=json`)}" download>كل الأحداث (JSON)</a> <span class="sub">${esc(nAr(S.events.length, 'حدث واحد', 'حدثين', 'أحداث', 'حدث'))}</span></p>
     ${(o.objections_raised || []).length ? `<h3>اعتراضات اتقالت في النقاش</h3><ul>${o.objections_raised.map((x) => `<li dir="auto">${esc(x)}</li>`).join('')}</ul>` : ''}
     <h3>المشروع</h3><p>${s.project ? `<span class="projtag" dir="auto">${esc(s.project)}</span> ` : '<span class="sub">من غير مشروع</span> '}<button class="tbtn" data-sess-act="project" data-for="${esc(s.id)}" type="button">${s.project ? 'غيّره' : 'حطها في مشروع'}</button></p>
     <h3>كمّل بعدين</h3><p><button class="tbtn pri" data-sess-act="continue" data-for="${esc(s.id)}" type="button">كمّل في محادثة جديدة بالسياق ده</button></p>
@@ -1313,8 +1318,8 @@ function historyHtml() {
   const order = S.focusAgent ? [S.focusAgent, ...AGENTS.filter((a) => a !== S.focusAgent)] : AGENTS;
   const cards = order.filter((a) => n.agents[a]).map((a) => {
     const th = n.agents[a];
-    return `<section class="hist" id="hist-${a}"><div class="hist-h">${av(a)}<b>${LABEL[a]}</b><span class="sub">${th.length} محادثة</span></div>
-      ${th.map((t) => `<div class="thread"><div><span class="badge ${t.saved_natively ? 'ok' : 'warn'}">${t.saved_natively ? 'محفوظة في تاريخ ' + LABEL[a] : 'مش موجودة'}</span> <span class="sub">${esc(t.kind)} · ${t.calls} مكالمة · آخر استخدام ${esc(when(t.last_used))}</span></div>
+    return `<section class="hist" id="hist-${a}"><div class="hist-h">${av(a)}<b>${LABEL[a]}</b><span class="sub">${esc(nAr(th.length, 'محادثة واحدة', 'محادثتين', 'محادثات', 'محادثة'))}</span></div>
+      ${th.map((t) => `<div class="thread"><div><span class="badge ${t.saved_natively ? 'ok' : 'warn'}">${t.saved_natively ? 'محفوظة في تاريخ ' + LABEL[a] : 'مش موجودة'}</span> <span class="sub">${esc(t.kind)} · ${esc(nAr(t.calls, 'مكالمة واحدة', 'مكالمتين', 'مكالمات', 'مكالمة'))} · آخر استخدام ${esc(when(t.last_used))}</span></div>
         <div class="sub" dir="ltr" style="margin-top:4px;text-align:left">${esc(t.where)}</div>
         <div class="mono" style="margin:4px 0">${esc(t.native_id)}</div>
         ${Object.entries(t.commands).map(([k, c]) => `<div class="sub">${esc(CMD_LABEL[k] || k)}</div><div class="cmd"><code>${esc(c)}</code><button class="btn small" data-copy="${esc(c)}" type="button">نسخ</button></div>`).join('')}
@@ -1466,7 +1471,7 @@ function renderSettings() {
         <span class="pill ${state[0]}">${esc(state[1])}</span></header>
       <label class="fld">الموديل${selHtml('setModel_' + a, m.model || '', mo).replace('<select ', `<select data-set="agent_models.${a}.model" `)}</label>
       <div class="fld">الـ effort ${seg(`agent_models.${a}.effort`, m.effort || '', [['', 'الافتراضي'], ...efforts.map((e) => [e, EFFORT_AR[e] || e])], 'grid3')}</div>
-      <footer><p class="hint2">${ut[a] ? `النهارده: ${ut[a].calls} مكالمة · ${dur(ut[a].seconds)}` : 'مفيش مكالمات النهارده'}</p><button type="button" class="tbtn" data-check="${a}" title="بيعمل مكالمة صغيرة حقيقية">جرّب الاتصال</button></footer></article>`;
+      <footer><p class="hint2">${ut[a] ? `النهارده: ${esc(nAr(ut[a].calls, 'مكالمة واحدة', 'مكالمتين', 'مكالمات', 'مكالمة'))} · ${dur(ut[a].seconds)}` : 'مفيش مكالمات النهارده'}</p><button type="button" class="tbtn" data-check="${a}" title="بيعمل مكالمة صغيرة حقيقية">جرّب الاتصال</button></footer></article>`;
   };
   const voiceBlock = !vs ? '<p class="sub">مقدرتش أقرا حالة الصوت.</p>' : `
     <div class="set-row"><div class="set-txt"><b>مين يقول الردود</b><span>Gemini أطبع في المصري؛ VoiceStudio على الجهاز ومن غير نت.</span></div>${seg('voice_engine', d.voice_engine, [['gemini', 'Gemini'], ['local', 'VoiceStudio']])}</div>
@@ -1497,7 +1502,8 @@ function renderSettings() {
       <div class="set-row"><div class="set-txt"><b>أقصى عدد جولات</b><span>في النقاش والمراجعة. «من غير حد»: بيعملوا عدد الجولات اللي تطلبه في رسالتك (وإلا 2)، وحد المكالمات والوقت لسه شغالين.</span></div><span id="roundsStep"${Number(d.max_rounds) === 0 ? ' hidden' : ''}>${num('max_rounds', Number(d.max_rounds) === 0 ? 3 : (d.max_rounds ?? 3), 1, 8)}</span><span class="sub">من غير حد</span><button type="button" class="switch" role="switch" aria-checked="${Number(d.max_rounds) === 0}" data-setsw="_roundsFree" aria-label="عدد الجولات من غير حد"><i></i></button></div>
       <div class="set-row"><div class="set-txt"><b>اسألني قبل ما تبدأ أكتر من</b><span>لو الخطة محتاجة مكالمات أكتر، بتستنى موافقتك.</span></div>${num('confirm_calls', d.confirm_calls ?? 8, 1, 80, 'مكالمة')}</div>
       <div class="set-row"><div class="set-txt"><b>أقصى عدد مكالمات للمحادثة</b><span>سقف ثابت؛ وتقدر تغيّره لمحادثة واحدة من خياراتها.</span></div>${num('max_calls_hard', d.max_calls_hard ?? 40, 1, 80, 'مكالمة')}</div>`,
-    look: `<div class="set-row"><div class="set-txt"><b>الشكل</b><span>بيتحفظ على الجهاز ده.</span></div>${seg('_theme', document.documentElement.getAttribute('data-theme'), [['light', 'فاتح'], ['dark', 'داكن']])}</div>
+    look: `<div class="set-row"><div class="set-txt"><b>اللغة</b><span>لغة الواجهة؛ ردود الـ agents بتفضل باللغة اللي بيكتبوا بيها.</span></div>${seg('_lang', document.documentElement.lang === 'en' ? 'en' : 'ar', [['ar', 'العربي'], ['en', 'English']])}</div>
+      <div class="set-row"><div class="set-txt"><b>الشكل</b><span>بيتحفظ على الجهاز ده.</span></div>${seg('_theme', document.documentElement.getAttribute('data-theme'), [['light', 'فاتح'], ['dark', 'داكن']])}</div>
       <div class="set-row"><div class="set-txt"><b>الواجهة اللي البرنامج يفتح عليها</b><span>تقدر تبدّل في أي وقت من زرار «الواجهة القديمة».</span></div>${seg('_ui', (() => { try { return localStorage.getItem('as.ui') === 'classic' ? 'classic' : 'v2'; } catch (_) { return 'v2'; } })(), [['v2', 'الجديدة'], ['classic', 'القديمة']])}</div>
       <div class="set-row"><div class="set-txt"><b>إشعارات على الكمبيوتر</b><span>لما الشغل يخلص، أو يحتاج قرارك، أو agent يعلق.</span></div><button type="button" class="switch" role="switch" aria-checked="${!!S.notify}" data-act="notify" aria-label="الإشعارات"><i></i></button></div>`,
     about: `<dl class="kv2"><dt>بيشتغل على</dt><dd dir="ltr">127.0.0.1 (الجهاز ده بس)</dd><dt>فولدر البيانات</dt><dd class="mono" dir="ltr">${esc((S.health && S.health.data) || '')}</dd>
@@ -1536,6 +1542,12 @@ function settingsClick(t) {
     const [path, val] = d.setseg.split('|');
     t.parentElement.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b === t));
     if (path === '_theme') { pref('theme', val); applyTheme(val); return true; }
+    if (path === '_lang') {
+      api('/api/settings', { method: 'PUT', body: JSON.stringify({ ui_lang: val }) })
+        .then(() => { location.href = (val === 'en' ? '/en' : '/v3') + (S.sid ? '#' + S.sid : ''); })
+        .catch((e) => toast(e.message, true));
+      return true;
+    }
     if (path === '_ui') { try { localStorage.setItem('as.ui', val); } catch (_) {} toast(val === 'classic' ? 'البرنامج هيفتح على الواجهة القديمة من المرة الجاية' : 'البرنامج هيفتح على الواجهة الجديدة'); return true; }
     setPath(path, val); return true;
   }

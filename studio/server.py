@@ -124,6 +124,8 @@ def clean_settings(d, session=False):
                 except ValueError as ex:
                     raise HTTPException(400, f"{config.AGENT_LABEL[a]}: {ex}")
                 st.setdefault("chat_fast_models", copy.deepcopy(config.DEFAULT_SETTINGS["chat_fast_models"]))[a] = {"model": m, "effort": e}
+    if d.get("ui_lang") in ("ar", "en"):
+        st["ui_lang"] = d["ui_lang"]
     if d.get("voice_engine") in ("gemini", "local"):
         st["voice_engine"] = d["voice_engine"]
     if isinstance(d.get("voice_gemini_names"), dict):
@@ -187,6 +189,12 @@ def v2_screen():
 def v3_screen():
     """The v3 workspace ("Chapters"): sidebar, one chapter per turn, inspector on demand. The default screen."""
     return _screen("v3.html")
+
+
+@app.get("/en", response_class=HTMLResponse)
+def v3_english():
+    """The same v3 workspace in English (LTR), generated from the Arabic source by tools/build_en.py."""
+    return _screen("v3en.html")
 
 
 @app.get("/static/{name}")

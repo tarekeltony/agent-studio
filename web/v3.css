@@ -51,6 +51,9 @@
   --shadow-1: 0 1px 2px rgba(0, 0, 0, .3); --shadow-2: 0 1px 2px rgba(0, 0, 0, .3), 0 6px 18px rgba(0, 0, 0, .25); --shadow-3: 0 18px 48px rgba(0, 0, 0, .55);
   --claude: #D9A797; --codex: #8FD3CC; --agy: #7FB8C6;
 }
+/* English screen (/en, generated from the Arabic source): Latin face first, slightly tighter reading line */
+:root[lang="en"] { --font: "Noto Sans", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; --lh-read: 1.7; }
+:root[lang="en"] .ask-h { font-size: 18px; }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; animation: none !important; scroll-behavior: auto !important; } }
 
 /* ================================================================ base */

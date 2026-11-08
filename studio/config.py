@@ -32,6 +32,7 @@ BOUNDARY_STANDING_AUTH = ("Tarek, 02-Nov-2026: standing authorization in Agent S
 
 DEFAULT_SETTINGS = {
     "max_rounds": 3,            # discussion rounds / review comparison rounds
+    "ui_lang": "ar",            # the screen "/" opens: ar = /v3 (Arabic), en = /en (English, built from the Arabic)
     "max_parallel": 3,          # concurrent agent calls per session
     "timeout_s": 1800,          # per-call limit passed to ask_peer (kill_tree on expiry). 02-Nov: 600 s cut off two
                                 # real Claude research workstreams (opus/high, 174 tool steps) before they finished
