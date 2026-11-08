@@ -297,19 +297,21 @@ const proposals = () => (S.sess && S.sess.proposals) || [];
 const pendingProposals = () => proposals().filter((p) => p.status === 'proposed');
 // ---------------------------------------------------------------- views, rail
 function setView(v) {
+  if (S.view === 'settings' && v !== 'settings' && setDirty()) toast('عندك تغييرات مش محفوظة في الإعدادات؛ ارجع لها واحفظها.', true);
   if (S.view !== v) saveDraft();
   S.view = v;
   S.draft = pref(draftKey()) || '';
   // only one message box on the page at a time: the home one or the conversation one
   if (v === 'home') { $('composer').innerHTML = ''; } else if ($('newBox')) { $('newBox').innerHTML = ''; }
-  $('vHome').hidden = v !== 'home'; $('vSession').hidden = v !== 'session';
-  $('app').classList.toggle('is-home', v === 'home');
+  $('vHome').hidden = v !== 'home'; $('vSession').hidden = v !== 'session'; $('vSettings').hidden = v !== 'settings';
+  $('app').classList.toggle('is-home', v === 'home' || v === 'settings');
   renderRailState(); renderHeader();
   if (v === 'home') renderHome(); else if (S.sess) renderComposer();
 }
 function renderRailState() {
   $('goHome').classList.toggle('on', S.view === 'home');
   $('goSession').classList.toggle('on', S.view === 'session');
+  $('goSettings').classList.toggle('on', S.view === 'settings');
   $('goSession').disabled = !S.sid;
   const n = Math.max((S.inbox && S.inbox.count) || 0, pendingProposals().length + (S.sess && S.sess.status === 'awaiting_confirmation' ? 1 : 0));
   $('railBadge').hidden = !n; $('railBadge').textContent = n;
@@ -616,6 +618,7 @@ function renderSessPop(force) {
 function renderHeader() {
   const s = S.sess;
   renderRailState();
+  if (S.view === 'settings') { $('title').textContent = 'الإعدادات'; $('title').setAttribute('dir', 'rtl'); $('status').innerHTML = '<span class="sub">بتتطبّق على كل المحادثات على الجهاز ده</span>'; $('actions').innerHTML = ''; $('chips').innerHTML = ''; $('strip').innerHTML = ''; $('btnWs').hidden = true; $('btnFocus').hidden = true; return; }
   const home = S.view === 'home' || !s;
   $('title').textContent = home ? 'الرئيسية' : (s.title || 'محادثة');
   $('title').setAttribute('dir', home ? 'rtl' : dirOf(s.title));
@@ -1172,50 +1175,152 @@ async function previewFile(id) {
       `<a class="tbtn" href="${withToken(`/api/artifacts/${id}/download`)}" download>تنزيل</a>`);
   } catch (e) { toast(e.message, true); }
 }
-async function openSettings() {
-  let st = {};
-  try { st = await api('/api/settings'); } catch (_) {}
-  await loadModels();
-  const a = (S.health && S.health.agents) || {};
-  let vs = null; try { vs = await api('/api/voice/status'); } catch (_) {}
-  const voicesHtml = vs ? `<h4 style="margin:0 0 6px">الأصوات</h4>
-    <p class="sub">${vs.worker ? 'عامل الكلام المحلي شغال (أصوات VoiceStudio على الجهاز).' : 'عامل الكلام مش شغال: شغّل lg-tv/ai-gateway/speech/start_worker.cmd.'} دوس ▶ عشان تسمع الصوت، و«تسجيلة جديدة» بتعمل الصوت ده من جديد.</p>
-    <label class="row" style="margin:6px 0 4px"><input id="setTashkeel" type="checkbox"${st.voice_egyptian_tashkeel !== false ? ' checked' : ''}> نطق مصري: Gemini بيحط تشكيل مصري على كلام Claude وCodex قبل ما يتقال</label>
-    <p class="sub" style="margin-top:0">النص اللي بيتقال بيروح لـ Google Gemini (مفتاحك من مساعد التلفزيون)؛ الكلام نفسه مابيتغيرش، والمحادثات الحساسة عمرها ما بتتبعت.</p>
-    <label style="display:block;margin:10px 0 4px">مين يقول الردود <select id="setEngine"><option value="gemini"${vs.engine !== 'local' ? ' selected' : ''}>أصوات Gemini (Google، مصري أطبع)</option><option value="local"${vs.engine === 'local' ? ' selected' : ''}>أصوات VoiceStudio (على الجهاز)</option></select></label>
-    <div class="voices">${AGENTS.map((x) => `<div class="vrow"><b>${LABEL[x]}</b><label class="vopt">صوت Gemini <select id="setGv_${x}">${(vs.gemini_voices || []).map((g) => `<option value="${g.id}"${(vs.gemini_names || {})[x] === g.id ? ' selected' : ''}>${esc(g.id + ': ' + g.label)}</option>`).join('')}</select>
-      <button class="btn small" data-gvoice-play="${x}" type="button" aria-label="اسمع صوت ${LABEL[x]}">▶</button></label></div>`).join('')}</div>
-    <label class="row" style="margin:6px 0 4px"><input id="setFastVoice" type="checkbox"${st.voice_fast_replies !== false ? ' checked' : ''}> ردود أسرع وإنت بتتكلم: Claude على Sonnet وCodex على gpt-6-luna بـ effort منخفض</label>
-    <label class="row" style="margin:6px 0 4px"><input id="setFastChat" type="checkbox"${st.chat_fast_replies !== false ? ' checked' : ''}> ردود أسرع في الدردشة الجماعية: agy بـ effort منخفض؛ مهام الشغل بتفضل بالـ effort بتاعها</label>
-    <div class="voices">${AGENTS.map((x) => `<div class="vrow"><b>${LABEL[x]}</b>${(vs.candidates[x] || []).map((c) => `<label class="vopt"><input type="radio" name="voice_${x}" value="${c.id}"${vs.chosen[x] === c.id ? ' checked' : ''}> ${esc(c.label)}
-      <button class="btn small" data-voice-play="${x}|${c.id}" type="button" aria-label="اسمع ${esc(c.label)}">▶</button><button class="btn small" data-voice-redo="${x}|${c.id}" type="button">تسجيلة جديدة</button></label>`).join('')}</div>`).join('')}</div>` : '';
-  modal('الإعدادات', `${voicesHtml}<h4 style="margin:16px 0 6px">الـ agents على الجهاز ده</h4><table class="plain"><tr><th>Agent</th><th>النسخة</th><th>الحالة</th><th></th></tr>
-    ${AGENTS.map((x) => `<tr><td>${LABEL[x]}</td><td class="mono">${esc((a[x] && a[x].version) || '')}</td><td>${a[x] && a[x].cli_found ? 'متسطّب' : 'مش موجود'}</td><td><button class="btn small" data-check="${x}" type="button" title="بيعمل مكالمة صغيرة حقيقية">جرّب</button></td></tr>`).join('')}</table>
-    <h4 style="margin:16px 0 6px">الموديل والـ effort</h4>
-    <div class="options" style="background:none;border:0;padding:0">${modelPickers('set', st.agent_models || {}, (x, k, c) => `الافتراضي: ${c['default_' + k] || 'الافتراضي بتاع الـ agent'}`)}</div>
-    <p class="sub">بيطبّق على المكالمة الجاية في كل المحادثات، إلا لو محادثة اختارت لنفسها. effort أقل = أسرع؛ أعلى = بيفكر أكتر.</p>
-    <h4 style="margin:16px 0 6px">الصلاحيات</h4>
-    <label class="row" style="margin:0 0 4px"><input id="setFullStanding" type="checkbox"${st.full_access_standing !== false ? ' checked' : ''}> صلاحية كاملة وبحث على النت لكل agent، مع ملفات Excel وWord وPowerPoint وPDF، من غير ما أسألك كل مرة</label>
-    <h4 style="margin:16px 0 6px">البيانات الحساسة</h4>
-    <label class="row" style="margin:0 0 4px"><input id="setSensCheck" type="checkbox"${st.sensitive_check ? ' checked' : ''}> افحص الملفات والرسايل قبل ما تروح لأي agent</label>
-    <h4 style="margin:16px 0 6px">القيم الافتراضية</h4><div class="options" style="background:none;border:0;padding:0">
-    <label>أقصى جولات<input id="setRounds" type="number" min="1" max="8" value="${esc(st.max_rounds ?? 3)}"></label>
-    <label>حد الوقت للمكالمة (ثواني)<input id="setTimeout" type="number" min="60" max="3600" value="${esc(st.timeout_s ?? 600)}"></label>
-    <label>اسألني قبل ما تبدأ أكتر من … مكالمة<input id="setConfirm" type="number" min="1" max="80" value="${esc(st.confirm_calls ?? 8)}"></label>
-    <label class="full">فولدرات مسموح نرفق منها ملفات بالمسار (فولدر في كل سطر)<textarea id="setRoots" rows="3" dir="ltr" style="border:1px solid var(--line);border-radius:6px;padding:6px">${esc((st.approved_roots || []).join('\n'))}</textarea></label></div>
-    <p class="sub">Agent Studio شغال على الجهاز ده بس (127.0.0.1). فولدر البيانات: <span class="mono">${esc((S.health && S.health.data) || '')}</span></p>`,
-    `<button class="tbtn pri" data-act="save-settings" type="button">احفظ</button>`);
+// ---------------------------------------------------------------- settings page (08-Nov redesign: a page, not a modal)
+// One draft of every setting; controls write into it; a save bar appears only when something changed.
+const SET_SECTIONS = [['agents', 'الـ agents'], ['speed', 'السرعة'], ['access', 'الصلاحيات والأمان'], ['voice', 'الصوت'],
+  ['projects', 'المشاريع والقوالب'], ['limits', 'حدود المحادثات'], ['look', 'الشكل والإشعارات'], ['about', 'عن البرنامج']];
+const EFFORT_AR = { '': 'الافتراضي', low: 'منخفض', medium: 'متوسط', high: 'عالي', xhigh: 'عالي جدًا', max: 'أقصى' };
+async function openSettings(section) {
+  if (S.view !== 'settings') S.prevView = S.view;
+  setView('settings');
+  const v = $('vSettings'); v.innerHTML = '<div class="set-loading sub">بيحمّل الإعدادات…</div>';
+  const [st, , vs, u] = await Promise.all([api('/api/settings').catch(() => ({})), loadModels(), api('/api/voice/status').catch(() => null), api('/api/usage').catch(() => null)]);
+  try { S.health = await api('/api/health'); } catch (_) {}
+  const draft = JSON.parse(JSON.stringify(st));
+  draft.agent_models = draft.agent_models || {}; AGENTS.forEach((a) => (draft.agent_models[a] = { model: '', effort: '', ...(draft.agent_models[a] || {}) }));
+  draft.timeout_min = Math.round((st.timeout_s ?? 600) / 60);
+  draft.voices = draft.voices || (vs && vs.chosen) || {};
+  draft.voice_gemini_names = draft.voice_gemini_names || (vs && vs.gemini_names) || {};
+  draft.voice_engine = draft.voice_engine || (vs && vs.engine) || 'gemini';
+  draft.projects = draft.projects || []; draft.approved_roots = draft.approved_roots || [];
+  S.set = { orig: JSON.stringify(draft), draft, vs, usage: u, section: section || (S.set && S.set.section) || 'agents' };
+  renderSettings();
+  if (section) setTimeout(() => goSection(section), 30);
 }
+function setDirty() { return S.set && JSON.stringify(S.set.draft) !== S.set.orig; }
+function setPath(path, value) {
+  const keys = path.split('.'); let o = S.set.draft;
+  for (const k of keys.slice(0, -1)) { if (o[k] == null) o[k] = /^\d+$/.test(k) ? [] : {}; o = o[k]; }
+  o[keys[keys.length - 1]] = value;
+  renderSaveBar();
+}
+function getPath(path) { return path.split('.').reduce((o, k) => (o == null ? undefined : o[k]), S.set.draft); }
+function sw(path, on, label, help) {
+  return `<div class="set-row"><div class="set-txt"><b>${label}</b>${help ? `<span>${help}</span>` : ''}</div>
+    <button type="button" class="switch" role="switch" aria-checked="${!!on}" data-setsw="${path}" aria-label="${esc(label)}"><i></i></button></div>`;
+}
+function seg(path, cur, opts, cls = '') { return `<span class="segc ${cls}" role="group">${opts.map(([v, l]) => `<button type="button" class="${String(cur ?? '') === String(v) ? 'on' : ''}" data-setseg="${path}|${esc(v)}">${esc(l)}</button>`).join('')}</span>`; }
+function num(path, val, min, max, unit) {
+  return `<span class="stepper"><button type="button" data-setstep="${path}|-1|${min}|${max}" aria-label="أقل">−</button><input type="number" min="${min}" max="${max}" value="${esc(val)}" data-set="${path}" data-num="1"><button type="button" data-setstep="${path}|1|${min}|${max}" aria-label="أكتر">+</button>${unit ? `<em>${unit}</em>` : ''}</span>`;
+}
+function renderSettings() {
+  const v = $('vSettings'); if (!v || !S.set) return;
+  const d = S.set.draft, vs = S.set.vs, hl = (S.health && S.health.agents) || {}, cat = S.models || {}, lim = S.limits || {}, ut = (S.set.usage && S.set.usage.today) || {};
+  const agentCard = (a) => {
+    const h = hl[a] || {}, c = cat[a] || {}, m = d.agent_models[a] || {};
+    const list = c.models || [], known = !m.model || list.some((x) => x.id === m.model);
+    const mo = [['', `الافتراضي (${c.own_model || c.default_model || 'بتاع الـ agent'})`], ...(known ? [] : [[m.model, m.model]]), ...list.map((x) => [x.id, x.label])];
+    const efforts = c.efforts || ['low', 'medium', 'high', 'xhigh', 'max'];
+    const state = !S.health ? ['mute', 'بيتأكد…'] : !h.cli_found ? ['bad', 'مش متسطّب'] : lim[a] ? ['warn', 'خلص حده لحد ' + new Date(lim[a].until * 1000).toLocaleString('ar-EG', { weekday: 'short', hour: '2-digit', minute: '2-digit' })] : ['ok', 'جاهز'];
+    const ver = String(h.version || '').match(/\d+(\.\d+)+/);
+    return `<article class="acard"><header>${av(a)}<div><b>${LABEL[a]}</b><span class="mono" dir="ltr" title="${esc(h.version || '')}">${ver ? 'v' + ver[0] : ''}</span></div>
+        <span class="pill ${state[0]}">${esc(state[1])}</span></header>
+      <label class="fld">الموديل${selHtml('setModel_' + a, m.model || '', mo).replace('<select ', `<select data-set="agent_models.${a}.model" `)}</label>
+      <div class="fld">الـ effort ${seg(`agent_models.${a}.effort`, m.effort || '', [['', 'الافتراضي'], ...efforts.map((e) => [e, EFFORT_AR[e] || e])], 'grid3')}</div>
+      <footer><p class="hint2">${ut[a] ? `النهارده: ${ut[a].calls} مكالمة · ${dur(ut[a].seconds)}` : 'مفيش مكالمات النهارده'}</p><button type="button" class="tbtn" data-check="${a}" title="بيعمل مكالمة صغيرة حقيقية">جرّب الاتصال</button></footer></article>`;
+  };
+  const voiceBlock = !vs ? '<p class="sub">مقدرتش أقرا حالة الصوت.</p>' : `
+    <div class="set-row"><div class="set-txt"><b>مين يقول الردود</b><span>Gemini أطبع في المصري؛ VoiceStudio على الجهاز ومن غير نت.</span></div>${seg('voice_engine', d.voice_engine, [['gemini', 'Gemini'], ['local', 'VoiceStudio']])}</div>
+    ${sw('voice_egyptian_tashkeel', d.voice_egyptian_tashkeel !== false, 'نطق مصري', 'Gemini بيحط تشكيل مصري على الكلام قبل ما يتقال؛ الكلام نفسه مابيتغيرش، والمحادثات الحساسة عمرها ما بتتبعت.')}
+    <div class="set-row"><div class="set-txt"><b>عامل الكلام المحلي</b><span>${vs.worker ? 'شغال على الجهاز.' : 'مش شغال: شغّل lg-tv/ai-gateway/speech/start_worker.cmd.'}</span></div><span class="pill ${vs.worker ? 'ok' : 'bad'}">${vs.worker ? 'شغال' : 'واقف'}</span></div>
+    <div class="vgrid">${AGENTS.map((a) => `<div class="vcard">${av(a)}<b>${LABEL[a]}</b>
+      <label class="fld">صوت Gemini<select id="setGv_${a}" data-set="voice_gemini_names.${a}">${(vs.gemini_voices || []).map((g) => `<option value="${g.id}"${d.voice_gemini_names[a] === g.id ? ' selected' : ''}>${esc(g.id + ': ' + g.label)}</option>`).join('')}</select></label>
+      <button class="tbtn" data-gvoice-play="${a}" type="button">▶ اسمعه</button>
+      <div class="fld">صوت VoiceStudio${(vs.candidates[a] || []).map((c) => `<label class="radio"><input type="radio" name="voice_${a}" value="${c.id}" data-set="voices.${a}"${d.voices[a] === c.id ? ' checked' : ''}> ${esc(c.label)} <button class="lnk" data-voice-play="${a}|${c.id}" type="button">▶</button> <button class="lnk" data-voice-redo="${a}|${c.id}" type="button">تسجيلة جديدة</button></label>`).join('') || ' <span class="sub">مفيش</span>'}</div></div>`).join('')}</div>`;
+  const tpls = userTemplates();
+  const sections = {
+    agents: `<p class="lead2">الموديل والـ effort هنا بيطبّقوا على كل المحادثات، إلا لو محادثة اختارت لنفسها. effort أقل = أسرع، وأعلى = بيفكر أكتر.</p><div class="agrid">${AGENTS.map(agentCard).join('')}</div>`,
+    speed: `${sw('voice_fast_replies', d.voice_fast_replies !== false, 'ردود أسرع وإنت بتتكلم', 'في وضع الكلام: Claude على Sonnet وCodex على gpt-6-luna بـ effort منخفض.')}
+      ${sw('chat_fast_replies', d.chat_fast_replies !== false, 'ردود أسرع في الدردشة الجماعية', 'agy بـ effort منخفض في الدردشة (قسنا 05-Nov: 120 لـ 161 ثانية للرد على High). مهام الشغل بتفضل بالـ effort بتاعها.')}
+      <div class="tip2">تقدر كمان تختار سريع / عادي / عميق لكل محادثة من تحت خانة الكتابة، أو تبعت أي طلب تنفيذ «كشغل متقسم».</div>`,
+    access: `${sw('full_access_standing', d.full_access_standing !== false, 'صلاحية كاملة وبحث على النت لكل الـ agents', 'من غير ما أسألك كل مرة، ومعاها ملفات Excel وWord وPowerPoint وPDF (قرارك 02-Nov). لو قفلته: قراءة بس افتراضيًا، وتأكيد قبل الصلاحية الكاملة.')}
+      ${sw('sensitive_check', !!d.sensitive_check, 'افحص البيانات الحساسة قبل ما تروح لأي agent', 'مقفول بقرارك 02-Nov. لو اتفتح: المحادثة اللي فيها مرتبات أو كشوف أو بيانات دخول محتاجة تصريح مكتوب.')}
+      <div class="set-row col"><div class="set-txt"><b>فولدرات مسموح نرفق منها بالمسار</b><span>أي ملف جوه الفولدرات دي ينفع يتبعت للـ agents بمساره.</span></div>
+        <div class="chips2">${d.approved_roots.map((r, i) => `<span class="chip2" dir="ltr">${esc(r)}<button type="button" data-rootdel="${i}" aria-label="شيل">×</button></span>`).join('') || '<span class="sub">مفيش فولدرات.</span>'}</div>
+        <div class="addrow"><input id="rootNew" type="text" dir="ltr" placeholder="C:\\Users\\…\\Folder"><button class="tbtn" type="button" data-act="rootadd">ضيف</button></div></div>`,
+    voice: voiceBlock,
+    projects: `<div class="set-row col"><div class="set-txt"><b>المشاريع</b><span>كل مشروع ليه شروط ثابتة؛ بتتحط لوحدها كـ«الإجابة الكويسة لازم يكون فيها» في أي محادثة جديدة جواه.</span></div>
+        ${d.projects.map((p, i) => `<div class="projrow"><input type="text" dir="auto" value="${esc(p.name)}" data-set="projects.${i}.name" aria-label="اسم المشروع"><textarea rows="2" dir="auto" data-set="projects.${i}.criteria" placeholder="الشروط الثابتة (اختياري)">${esc(p.criteria || '')}</textarea><button class="tbtn stop" type="button" data-projdel="${i}">امسح</button></div>`).join('') || '<p class="sub">لسه مفيش مشاريع.</p>'}
+        <button class="tbtn" type="button" data-act="projadd">+ مشروع</button></div>
+      <div class="set-row col"><div class="set-txt"><b>قوالبك</b><span>بتتحفظ من «احفظ كقالب» في الرئيسية، وبتفضل على الجهاز ده. فيه كمان ${BUILTIN_TPL.length} قوالب جاهزة.</span></div>
+        ${tpls.map((t, i) => `<div class="tplrow"><b dir="auto">${esc(t.name)}</b><span dir="auto">${esc(t.text.slice(0, 90))}</span><button class="tbtn stop" type="button" data-tpldel2="${i}">امسح</button></div>`).join('') || '<p class="sub">لسه محفظتش قوالب.</p>'}</div>`,
+    limits: `<div class="set-row"><div class="set-txt"><b>حد الوقت للمكالمة</b><span>بعده المكالمة بتقف، والشغل اللي خلص بيتحفظ.</span></div>${num('timeout_min', d.timeout_min, 1, 60, 'دقيقة')}</div>
+      <div class="set-row"><div class="set-txt"><b>أقصى عدد جولات</b><span>في النقاش والمراجعة.</span></div>${num('max_rounds', d.max_rounds ?? 3, 1, 8)}</div>
+      <div class="set-row"><div class="set-txt"><b>اسألني قبل ما تبدأ أكتر من</b><span>لو الخطة محتاجة مكالمات أكتر، بتستنى موافقتك.</span></div>${num('confirm_calls', d.confirm_calls ?? 8, 1, 80, 'مكالمة')}</div>
+      <div class="set-row"><div class="set-txt"><b>أقصى عدد مكالمات للمحادثة</b><span>سقف ثابت؛ وتقدر تغيّره لمحادثة واحدة من خياراتها.</span></div>${num('max_calls_hard', d.max_calls_hard ?? 40, 1, 80, 'مكالمة')}</div>`,
+    look: `<div class="set-row"><div class="set-txt"><b>الشكل</b><span>بيتحفظ على الجهاز ده.</span></div>${seg('_theme', document.documentElement.getAttribute('data-theme'), [['light', 'فاتح'], ['dark', 'داكن']])}</div>
+      <div class="set-row"><div class="set-txt"><b>الواجهة اللي البرنامج يفتح عليها</b><span>تقدر تبدّل في أي وقت من زرار «الواجهة القديمة».</span></div>${seg('_ui', (() => { try { return localStorage.getItem('as.ui') === 'classic' ? 'classic' : 'v2'; } catch (_) { return 'v2'; } })(), [['v2', 'الجديدة'], ['classic', 'القديمة']])}</div>
+      <div class="set-row"><div class="set-txt"><b>إشعارات على الكمبيوتر</b><span>لما الشغل يخلص، أو يحتاج قرارك، أو agent يعلق.</span></div><button type="button" class="switch" role="switch" aria-checked="${!!S.notify}" data-act="notify" aria-label="الإشعارات"><i></i></button></div>`,
+    about: `<dl class="kv2"><dt>بيشتغل على</dt><dd dir="ltr">127.0.0.1 (الجهاز ده بس)</dd><dt>فولدر البيانات</dt><dd class="mono" dir="ltr">${esc((S.health && S.health.data) || '')}</dd>
+      <dt>المحادثات</dt><dd>${S.sessions.length}</dd><dt>الإعدادات بتتحفظ في</dt><dd class="mono" dir="ltr">settings.json</dd></dl>`,
+  };
+  v.innerHTML = `<div class="set-wrap"><nav class="set-nav" aria-label="أقسام الإعدادات"><h2>الإعدادات</h2>${SET_SECTIONS.map(([k, l]) => `<button type="button" data-setnav="${k}" class="${S.set.section === k ? 'on' : ''}">${l}</button>`).join('')}</nav>
+    <div class="set-main" id="setMain">${SET_SECTIONS.map(([k, l]) => `<section class="set-sec" id="sec-${k}" data-sec="${k}"><h3>${l}</h3>${sections[k]}</section>`).join('')}<div class="set-end"></div></div></div>
+    <div class="savebar" id="saveBar" hidden><span>عندك تغييرات مش محفوظة</span><button class="tbtn" type="button" data-act="set-discard">تجاهلها</button><button class="tbtn pri" type="button" data-act="save-settings">احفظ</button></div>`;
+  renderSaveBar();
+  const main = $('setMain');
+  main.onscroll = () => { const top = main.getBoundingClientRect().top + 80; let cur = SET_SECTIONS[0][0]; main.querySelectorAll('.set-sec').forEach((s) => { if (s.getBoundingClientRect().top <= top) cur = s.dataset.sec; }); if (cur !== S.set.section) { S.set.section = cur; document.querySelectorAll('[data-setnav]').forEach((b) => b.classList.toggle('on', b.dataset.setnav === cur)); } };
+}
+function goSection(k) { const el = $('sec-' + k); if (el) { el.scrollIntoView({ block: 'start', behavior: 'smooth' }); S.set.section = k; document.querySelectorAll('[data-setnav]').forEach((b) => b.classList.toggle('on', b.dataset.setnav === k)); } }
+function renderSaveBar() { const b = $('saveBar'); if (b) b.hidden = !setDirty(); }
 async function saveSettings() {
+  const d = S.set.draft;
   try {
-    const fs = $('setFullStanding');
-    const flip = fs && fs.checked !== (S.appSt ? S.appSt.full_access_standing !== false : true);
-    await api('/api/settings', { method: 'PUT', body: JSON.stringify({ ...(flip ? (fs.checked ? { modes: { claude: 'full', codex: 'full', agy: 'full' }, web: true } : { modes: { claude: 'read', codex: 'read', agy: 'read' }, web: false }) : {}),
-      full_access_standing: fs ? fs.checked : undefined, sensitive_check: $('setSensCheck') ? $('setSensCheck').checked : undefined, voice_fast_replies: $('setFastVoice') ? $('setFastVoice').checked : undefined, chat_fast_replies: $('setFastChat') ? $('setFastChat').checked : undefined, voice_engine: $('setEngine') ? $('setEngine').value : undefined, voice_gemini_names: $('setGv_claude') ? Object.fromEntries(AGENTS.map((x) => [x, $('setGv_' + x).value])) : undefined, voice_egyptian_tashkeel: $('setTashkeel') ? $('setTashkeel').checked : undefined, agent_models: readPickers('set'), voices: Object.fromEntries(AGENTS.map((x) => [x, (document.querySelector(`input[name=voice_${x}]:checked`) || {}).value]).filter(([, v]) => v)), max_rounds: Number($('setRounds').value), timeout_s: Number($('setTimeout').value), confirm_calls: Number($('setConfirm').value), approved_roots: $('setRoots').value.split('\n').map((x) => x.trim()).filter(Boolean) }) });
+    const flip = (d.full_access_standing !== false) !== (S.appSt ? S.appSt.full_access_standing !== false : true);
+    const body = { ...(flip ? (d.full_access_standing !== false ? { modes: { claude: 'full', codex: 'full', agy: 'full' }, web: true } : { modes: { claude: 'read', codex: 'read', agy: 'read' }, web: false }) : {}),
+      full_access_standing: d.full_access_standing !== false, sensitive_check: !!d.sensitive_check, voice_fast_replies: d.voice_fast_replies !== false, chat_fast_replies: d.chat_fast_replies !== false,
+      voice_engine: d.voice_engine, voice_gemini_names: d.voice_gemini_names, voice_egyptian_tashkeel: d.voice_egyptian_tashkeel !== false, agent_models: d.agent_models,
+      voices: Object.fromEntries(Object.entries(d.voices || {}).filter(([, x]) => x)), max_rounds: Number(d.max_rounds ?? 3), timeout_s: Math.round(Number(d.timeout_min || 10) * 60),
+      confirm_calls: Number(d.confirm_calls ?? 8), max_calls_hard: Number(d.max_calls_hard ?? 40), approved_roots: d.approved_roots, projects: d.projects.filter((p) => (p.name || '').trim()) };
+    await api('/api/settings', { method: 'PUT', body: JSON.stringify(body) });
     try { S.appSt = await api('/api/settings'); S.newOpts = null; } catch (_) {}
-    closeModal(); toast('الإعدادات اتحفظت'); renderHeader(); renderHomeLists();
+    toast('الإعدادات اتحفظت'); await openSettings(S.set.section);
   } catch (e) { toast(e.message, true); }
 }
+// settings controls: one delegated handler (clicks are routed here from the main click handler)
+function settingsClick(t) {
+  const d = t.dataset;
+  if (d.setnav) { goSection(d.setnav); return true; }
+  if (d.setsw) { const on = t.getAttribute('aria-checked') !== 'true'; t.setAttribute('aria-checked', String(on)); setPath(d.setsw, on); return true; }
+  if (d.setseg) {
+    const [path, val] = d.setseg.split('|');
+    t.parentElement.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b === t));
+    if (path === '_theme') { pref('theme', val); applyTheme(val); return true; }
+    if (path === '_ui') { try { localStorage.setItem('as.ui', val); } catch (_) {} toast(val === 'classic' ? 'البرنامج هيفتح على الواجهة القديمة من المرة الجاية' : 'البرنامج هيفتح على الواجهة الجديدة'); return true; }
+    setPath(path, val); return true;
+  }
+  if (d.setstep) {
+    const [path, step, lo, hi] = d.setstep.split('|'); const cur = Number(getPath(path) || 0);
+    const v = Math.max(Number(lo), Math.min(Number(hi), cur + Number(step))); setPath(path, v);
+    const inp = t.parentElement.querySelector('input'); if (inp) inp.value = v; return true;
+  }
+  if (d.rootdel != null) { S.set.draft.approved_roots.splice(Number(d.rootdel), 1); renderSettings(); goSection('access'); return true; }
+  if (d.projdel != null) { S.set.draft.projects.splice(Number(d.projdel), 1); renderSettings(); goSection('projects'); return true; }
+  if (d.tpldel2 != null) { const l = userTemplates(); l.splice(Number(d.tpldel2), 1); pref('templates', JSON.stringify(l)); renderSettings(); goSection('projects'); toast('القالب اتمسح'); return true; }
+  if (d.act === 'rootadd') { const v = ($('rootNew').value || '').trim(); if (v) { S.set.draft.approved_roots.push(v); renderSettings(); goSection('access'); } return true; }
+  if (d.act === 'projadd') { S.set.draft.projects.push({ name: '', criteria: '' }); renderSettings(); goSection('projects'); const ins = document.querySelectorAll('.projrow input'); if (ins.length) ins[ins.length - 1].focus(); return true; }
+  if (d.act === 'set-discard') { S.set.draft = JSON.parse(S.set.orig); renderSettings(); goSection(S.set.section); return true; }
+  return false;
+}
+document.addEventListener('input', (ev) => {
+  const el = ev.target; if (!S.set || !el.dataset || !el.dataset.set || !el.closest('#vSettings')) return;
+  setPath(el.dataset.set, el.dataset.num ? Number(el.value) : el.value);
+});
+document.addEventListener('change', (ev) => {
+  const el = ev.target; if (!S.set || !el.dataset || !el.dataset.set || !el.closest('#vSettings')) return;
+  setPath(el.dataset.set, el.dataset.num ? Number(el.value) : el.value);
+});
+
 async function testAgent(a, btn) {
   btn.disabled = true; btn.textContent = 'بيجرّب…';
   try { const r = await post(`/api/agents/${a}/check`); btn.textContent = r.connected ? 'متوصل' : 'فشل'; if (!r.connected) toast(`${LABEL[a]}: ${r.error || r.transport}`, true); }
@@ -1481,11 +1586,11 @@ async function continueInNew(sid) {
 // notifications (this computer; Electron shows them as Windows notifications)
 S.notify = pref('notify') === '1';
 async function toggleNotify() {
-  if (S.notify) { S.notify = false; pref('notify', '0'); toast('الإشعارات اتقفلت'); renderInbox(); return; }
+  if (S.notify) { S.notify = false; pref('notify', '0'); toast('الإشعارات اتقفلت'); renderInbox(); if (S.view === 'settings') renderSettings(); return; }
   if (!('Notification' in window)) { toast('الإشعارات مش متاحة هنا', true); return; }
   const p = Notification.permission === 'granted' ? 'granted' : await Notification.requestPermission();
   if (p !== 'granted') { toast('الإشعارات ماتسمحتش', true); return; }
-  S.notify = true; pref('notify', '1'); toast('الإشعارات شغالة'); renderInbox();
+  S.notify = true; pref('notify', '1'); toast('الإشعارات شغالة'); renderInbox(); if (S.view === 'settings') renderSettings();
 }
 function notify(title, body, sid) {
   if (!S.notify || !('Notification' in window) || Notification.permission !== 'granted') return;
@@ -1538,6 +1643,7 @@ document.addEventListener('click', async (ev) => {
   if (S.pop && !ev.target.closest('#sessPop') && !(t && t.dataset.act === 'opts')) { S.pop = false; renderSessPop(); }
   if (!t || t.closest('.rich')) return;     // inside rendered agent text only ordinary link navigation happens
   const d = t.dataset;
+  if (S.view === 'settings' && t.closest('#vSettings') && settingsClick(t)) return;
   if (d.pal != null) return runPal(Number(d.pal));
   if (d.speed) return setSpeed(d.speed);
   if (d.view) return viewFile(d.view);
@@ -1709,7 +1815,7 @@ $('goNew').onclick = newConversation;
 $('goPal').onclick = () => openPal();
 $('topSearch').onclick = () => openPal();
 $('goTheme').onclick = toggleTheme;
-$('goSettings').onclick = openSettings;
+$('goSettings').onclick = () => openSettings();
 $('btnFocus').onclick = toggleFocus;
 $('btnWs').onclick = () => setWs(!S.wsOpen);
 $('wsClose').onclick = () => setWs(false, null, false);
