@@ -70,3 +70,13 @@ def test_v3_layout_rules_that_broke_once():
     assert ".tick.t-dec i" in css and ".tick.dec" not in css
     assert ".main { display: flex; flex-direction: column; min-width: 0; min-height: 0;" in css
     assert ":root[data-theme=\"dark\"]" in css and "prefers-reduced-motion" in css
+
+
+def test_sending_empties_the_box_even_when_the_composer_is_kept():
+    """08-Nov: renderComposer keeps the textarea while nothing around it changed (typing survives streaming), so a send
+    that only cleared S.draft left the sent text on screen. Every send path empties the box itself through clearBox."""
+    js = c.get("/static/v3.js").text
+    assert "function clearBox() {" in js and "b.value = ''" in js.split("function clearBox() {")[1].split("\n")[0]
+    for fn in ("async function sendMessage()", "async function sendSteer()"):
+        body = js.split(fn)[1].split("\nasync function ")[0].split("\nfunction ")[0]
+        assert "clearBox();" in body and "S.draft = ''" not in body, fn

@@ -118,6 +118,9 @@ async function loadHealth() {
 function fullStanding() { return !S.appSt || S.appSt.full_access_standing !== false; }
 function draftKey() { return 'draft.' + (S.view === 'session' && S.sid ? S.sid : 'new'); }
 function saveDraft() { const b = $('box'); if (!b) return; S.draft = b.value; pref(draftKey(), S.draft || null); const n = $('draftNote'); if (n) n.textContent = S.draft ? 'المسودة محفوظة' : ''; }
+// After a send: empty the box itself. renderComposer keeps the existing textarea while nothing around it changed
+// (so typing survives streaming), which means clearing S.draft alone left the sent text on screen (08-Nov).
+function clearBox() { clearTimeout(dT); S.draft = ''; pref(draftKey(), null); const b = $('box'); if (b) { b.value = ''; b.style.height = 'auto'; b.setAttribute('dir', 'auto'); } const n = $('draftNote'); if (n) n.textContent = ''; }
 function keepDraft() { if ($('box')) S.draft = $('box').value; }
 async function openSession(sid, push = true) {
   if (S.es) { S.es.close(); S.es = null; }
@@ -1361,7 +1364,7 @@ async function sendMessage() {
     if (!text) { toast('الملفات بتطلع مع رسالة حقيقية: دوس «ردّوا دلوقتي» عشان تبعتها.', true); return; }
     try {
       await post(`/api/sessions/${S.sid}/messages`, { text, kind: 'note', target: 'all', spoken: !!S.spokenNext });
-      clearTimeout(dT); S.spokenNext = false; S.lastNote = text; S.draft = ''; pref('draft.' + S.sid, null); S.nearBottom = true;
+      clearBox(); S.spokenNext = false; S.lastNote = text; S.nearBottom = true;
       renderComposer(); scheduleRefresh(); setTimeout(scrollBottom, 60);
     } catch (e) { toast(e.message, true); }
     return;
@@ -1370,7 +1373,7 @@ async function sendMessage() {
     await post(`/api/sessions/${S.sid}/messages`, { text, target: S.target, kind: /[?؟]\s*$/.test(text) ? 'question' : 'message', attachments: S.msgAtts, spoken: !!S.spokenNext, reply_to: S.replyTo || null });
     S.spokenNext = false; S.replyTo = null;
     if (S.target !== 'all') { toast(`اتبعتت لـ ${LABEL[S.target] || S.target} بس. الرسالة الجاية هتروح للكل.`); S.target = 'all'; }
-    clearTimeout(dT); S.draft = ''; pref('draft.' + S.sid, null); S.msgAtts = []; S.nearBottom = true;
+    clearBox(); S.msgAtts = []; S.nearBottom = true;
     renderComposer(); scheduleRefresh();
     setTimeout(scrollBottom, 60);
   } catch (e) { toast(e.message, true); }
@@ -1399,7 +1402,7 @@ async function sendSteer() {
   if (!text) { toast('اكتب الاتجاه الجديد الأول، وبعدين دوس «وجّه».', true); return; }
   try {
     await post(`/api/sessions/${S.sid}/steer`, { text, target: S.target === 'coordinator' ? 'all' : S.target });
-    clearTimeout(dT); S.draft = ''; pref('draft.' + S.sid, null); S.nearBottom = true; renderComposer(); scheduleRefresh(); setTimeout(scrollBottom, 60);
+    clearBox(); S.nearBottom = true; renderComposer(); scheduleRefresh(); setTimeout(scrollBottom, 60);
   } catch (e) { toast(e.message, true); }
 }
 async function control(action) { try { await post(`/api/sessions/${S.sid}/control`, { action }); scheduleRefresh(); } catch (e) { toast(e.message, true); } }
@@ -1676,7 +1679,7 @@ async function asWork() {
     const r = await post('/api/sessions', { request, mode: 'team', coordinator: 'auto', attachments: [], acceptance: (s.brief && s.brief.acceptance) || crit,
       settings: { modes: st.modes, web: !!st.web, agent_models: st.agent_models || {} }, sensitive: !!s.sensitive, unenforced_ack: true });
     if (s.project) { try { await api(`/api/sessions/${r.id}`, { method: 'PATCH', body: JSON.stringify({ project: s.project }) }); } catch (_) {} }
-    clearTimeout(dT); if ($('box')) $('box').value = ''; pref('draft.' + S.sid, null); S.draft = '';
+    clearBox();
     toast('بدأ شغل متقسم في محادثة جديدة فيها السياق');
     await loadSessions(); openSession(r.id);
   } catch (e) { toast(e.message, true); }
