@@ -42,5 +42,5 @@ def test_classic_and_v2_link_to_each_other():
     page = c.get("/").text
     assert 'id="btnV2"' in page
     js = c.get("/static/app.js").text
-    assert "$('btnV2').onclick" in js and "'/v2' + (S.sid ?" in js
+    assert "$('btnV2').onclick" in js and "'/v3' + (S.sid ?" in js     # 08-Nov: the Arabic default moved to v3
     assert 'id="btnClassic" href="/"' in c.get("/v2").text

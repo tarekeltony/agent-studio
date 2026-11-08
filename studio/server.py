@@ -167,15 +167,26 @@ def index():
     return html.replace("__STUDIO_TOKEN__", TOKEN).replace("__FIXTURE__", "1" if fixture else "0")
 
 
-@app.get("/v2", response_class=HTMLResponse)
-def v2_screen():
-    """The v2 screen (Arabic, RTL): same token injection as the classic page; its scripts are files, never inline."""
-    p = config.WEB / "v2.html"
+def _screen(name: str) -> HTMLResponse:
+    """An Arabic screen page: same token injection as the classic page; its scripts are files, never inline."""
+    p = config.WEB / name
     if not p.is_file():
         raise HTTPException(404)
     fixture = getattr(adapter, "is_fixture", False)
     html = p.read_text(encoding="utf-8").replace("__STUDIO_TOKEN__", TOKEN).replace("__FIXTURE__", "1" if fixture else "0")
     return HTMLResponse(html, headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/v2", response_class=HTMLResponse)
+def v2_screen():
+    """The v2 screen (rail + home + conversation + workspace): kept as a fallback for v3."""
+    return _screen("v2.html")
+
+
+@app.get("/v3", response_class=HTMLResponse)
+def v3_screen():
+    """The v3 workspace ("Chapters"): sidebar, one chapter per turn, inspector on demand. The default screen."""
+    return _screen("v3.html")
 
 
 @app.get("/static/{name}")

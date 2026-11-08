@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="studio-token" content="__STUDIO_TOKEN__">
+<meta name="studio-fixture" content="__FIXTURE__">
+<title>Agent Studio</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Crect width=%2232%22 height=%2232%22 rx=%227%22 fill=%22%2300313C%22/%3E%3Ccircle cx=%2210%22 cy=%2216%22 r=%224%22 fill=%22%23BC8A7E%22/%3E%3Ccircle cx=%2216%22 cy=%2216%22 r=%224%22 fill=%22%23F0E9E0%22/%3E%3Ccircle cx=%2222%22 cy=%2216%22 r=%224%22 fill=%22%23F1CEB3%22/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/static/v3.css">
+</head>
+<body>
+<div class="app" id="app">
+  <aside class="side" id="side" aria-label="المحادثات">
+    <div class="side-h">
+      <span class="brand"><span class="mark" aria-hidden="true"><i></i><i></i><i></i></span>Agent Studio</span>
+      <button class="ibtn" id="sideHide" type="button" aria-label="خبّي القايمة (Ctrl B)" title="خبّي القايمة (Ctrl B)"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M15 4v16"/></svg></button>
+    </div>
+    <button class="btn primary side-new" id="goNew" type="button"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>مهمة جديدة</button>
+    <button class="side-search" id="goPal" type="button"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg><span>ابحث أو نفّذ أمر</span><kbd>Ctrl K</kbd></button>
+    <nav class="side-list" id="sideList" aria-label="المحادثات والمشاريع"></nav>
+    <div class="side-f">
+      <div class="agentsline" id="sideAgents" aria-label="حالة الـ agents"></div>
+      <button class="ibtn" id="goTheme" type="button" aria-label="فاتح أو داكن" title="فاتح أو داكن"><svg viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></svg></button>
+      <button class="ibtn" id="goSettings" type="button" aria-label="الإعدادات" title="الإعدادات"><svg viewBox="0 0 24 24"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/></svg></button>
+    </div>
+  </aside>
+
+  <main class="main" id="main">
+    <header class="top" id="top">
+      <button class="ibtn" id="sideShow" type="button" aria-label="اعرض القايمة (Ctrl B)" title="اعرض القايمة (Ctrl B)" hidden><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+      <div class="ttl"><h1 id="title" dir="auto">مهمة جديدة</h1><div class="status" id="status"></div></div>
+      <div class="actions" id="actions"></div>
+      <button class="ibtn" id="btnInsp" type="button" aria-pressed="false" aria-label="التفاصيل: الـ agents والملفات والسجل (Ctrl I)" title="التفاصيل: الـ agents والملفات والسجل (Ctrl I)" hidden><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M15 4v16M17.5 9h1M17.5 12h1"/></svg></button>
+      <button class="ibtn" id="btnMore" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="خيارات المحادثة" title="خيارات المحادثة" hidden><svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/></svg></button>
+      <div class="sess-menu" id="moreMenu" role="menu" hidden></div>
+    </header>
+
+    <section class="view home" id="vHome" aria-label="مهمة جديدة"></section>
+    <section class="view settings" id="vSettings" aria-label="الإعدادات" hidden></section>
+    <section class="view session" id="vSession" aria-label="المحادثة" hidden>
+      <div class="pulse" id="pulse" aria-label="مين شغال دلوقتي"></div>
+      <div class="stage">
+        <section class="conv" id="conv" aria-live="polite"><div class="conv-inner" id="inner"></div></section>
+        <nav class="scrub" id="scrub" aria-label="فصول المحادثة"></nav>
+        <button class="jump" id="jump" type="button" hidden>آخر نشاط &#8595;</button>
+      </div>
+      <div class="dock" id="dock" aria-live="polite"></div>
+      <section class="composer" aria-label="خانة الكتابة"><div class="composer-inner" id="composerWrap"><div class="pop" id="sessPop" hidden></div><div id="composer"></div></div></section>
+    </section>
+  </main>
+
+  <aside class="insp" id="ws" aria-label="التفاصيل">
+    <div class="insp-h"><div class="tabs" id="wsTabs" role="tablist"></div><button class="ibtn" id="wsClose" type="button" aria-label="اقفل التفاصيل">&#215;</button></div>
+    <div class="insp-b" id="wsBody" aria-live="polite"></div>
+  </aside>
+  <div class="scrim" id="scrim"></div>
+</div>
+
+<div class="overlay" id="pal" hidden><div class="pal" role="dialog" aria-modal="true" aria-label="بحث وأوامر">
+  <input id="palIn" type="text" dir="auto" autocomplete="off" placeholder="ابحث في المحادثات والملفات، أو اكتب أمر… جرّب «@claude …»">
+  <div id="palRes" role="listbox"></div></div></div>
+<div class="modal-bg" id="modalBg"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle"><div class="mh"><h3 id="modalTitle"></h3><button class="tbtn" id="modalClose" type="button">اقفل</button></div><div class="mb" id="modalBody"></div><div class="mf" id="modalFoot"></div></div></div>
+<div class="toast" id="toast" role="status"></div>
+<div class="scrub-tip" id="scrubTip" hidden></div>
+<script type="module" src="/static/v3.js"></script>
+</body>
+</html>
