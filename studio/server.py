@@ -9,6 +9,8 @@ import json
 import os
 import re
 import secrets
+import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -56,6 +58,11 @@ async def guard(request: Request, call_next):
     resp = await call_next(request)
     resp.headers["X-Content-Type-Options"] = "nosniff"
     resp.headers["Referrer-Policy"] = "no-referrer"
+    if path.startswith("/view/"):   # an agent's file shown in the page: sandboxed, no network, no navigation out of the app
+        resp.headers["Content-Security-Policy"] = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+                                                   "img-src data: blob:; font-src data:; media-src data: blob:; frame-ancestors 'self'"
+                                                   + ("" if resp.headers.get("content-type", "").startswith("application/pdf") else "; sandbox allow-scripts"))
+        return resp
     resp.headers["Content-Security-Policy"] = ("default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
                                                "media-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'")
     return resp
@@ -85,6 +92,15 @@ def clean_settings(d, session=False):
             st[k] = max(lo, min(int(d[k]), hi))
     if "claude_budget_usd" in d:
         st["claude_budget_usd"] = float(d["claude_budget_usd"]) if d["claude_budget_usd"] not in (None, "") else None
+    if isinstance(d.get("projects"), list):   # Tarek's projects: a name and the criteria every answer in it must meet
+        seen, out = set(), []
+        for pj in d["projects"][:40]:
+            if isinstance(pj, dict):
+                name = " ".join(str(pj.get("name") or "").split())[:60]
+                if name and name.lower() not in seen:
+                    seen.add(name.lower())
+                    out.append({"name": name, "criteria": str(pj.get("criteria") or "").strip()[:1500]})
+        st["projects"] = out
     if "web" in d:
         st["web"] = bool(d["web"])
     if "resume_sessions" in d:
@@ -406,7 +422,7 @@ def list_sessions(q: str = "", status: str = "all"):
     out = []
     for s in store.sessions(q or None, status):
         out.append({k: s[k] for k in ("id", "title", "created", "updated", "status", "mode", "coordinator", "retention",
-                                       "sensitive", "fixture", "content_available")} | {"pinned": int(s.get("pinned") or 0)})
+                                       "sensitive", "fixture", "content_available")} | {"pinned": int(s.get("pinned") or 0), "project": s.get("project") or ""})
     return out
 
 
@@ -652,6 +668,11 @@ async def update_session_settings(sid: str, request: Request):
     if "web" in d and bool(d["web"]) != bool(st.get("web")):
         st["web"] = bool(d["web"])
         changed.append("web search " + ("allowed" if st["web"] else "off"))
+    if d.get("max_calls_hard") not in (None, ""):
+        cap = max(1, min(int(d["max_calls_hard"]), 80))
+        if cap != int(st.get("max_calls_hard") or load_settings().get("max_calls_hard", 40)):
+            st["max_calls_hard"] = cap
+            changed.append(f"call limit for this conversation: {cap}")
     if changed:
         store.update_session(sid, settings=st)
         store.add_event(sid, "settings.changed", sender="you", meta={"changes": changed,
@@ -809,9 +830,12 @@ async def edit_session(sid: str, request: Request):
         if not title:
             raise HTTPException(400, "the name cannot be empty")
     pinned = d.get("pinned")
-    store.set_session_meta(sid, title=title, pinned=None if pinned is None else bool(pinned))
+    project = d.get("project")
+    if project is not None:
+        project = " ".join(str(project).split())[:60]
+    store.set_session_meta(sid, title=title, pinned=None if pinned is None else bool(pinned), project=project)
     s = store.session(sid)
-    return {"id": sid, "title": s["title"], "pinned": bool(s.get("pinned"))}
+    return {"id": sid, "title": s["title"], "pinned": bool(s.get("pinned")), "project": s.get("project") or ""}
 
 
 @app.post("/api/sessions/delete")
@@ -1000,6 +1024,94 @@ async def resolve_proposal(sid: str, pid: str, request: Request):
         return JSONResponse({"error": "not_from_tarek", "detail": why}, status_code=403)
     d = await request.json()
     return _proposal_call(store.resolve_proposal, sid, pid, d.get("status"), "tarek", d.get("expected_sha256"), _file_sha, via)
+
+
+# ---------------------------------------------------------------- waiting for you, usage, viewing files, memory
+@app.get("/api/inbox")
+def inbox():
+    """Everything waiting on Tarek across all conversations: confirmations, pauses, interrupted runs, open proposals and
+    failed calls of the last two days that were not run again."""
+    titles = {}
+
+    def title(sid):
+        if sid not in titles:
+            s = store.session(sid)
+            titles[sid] = (s or {}).get("title") or sid
+        return titles[sid]
+    waiting = [{"session_id": s["id"], "title": s["title"], "status": s["status"]} for s in store.sessions(None, "all")
+               if s["status"] in ("awaiting_confirmation", "paused", "interrupted")]
+    props = [{**p, "session_title": title(p["session_id"])} for p in store.all_pending_proposals()]
+    failed = [{**t, "session_title": title(t["session_id"])} for t in store.recent_failed_tasks(time.time() - 2 * 86400)]
+    return {"waiting": waiting, "proposals": props, "failed": failed, "count": len(waiting) + len(props) + len(failed)}
+
+
+@app.get("/api/usage")
+def usage():
+    """Calls, busy time and reported tokens per agent: today and the last 7 days (all conversations)."""
+    lt = time.localtime()
+    t0 = time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1))
+    return {"today": store.usage_since(t0), "week": store.usage_since(time.time() - 7 * 86400)}
+
+
+VIEW_TICKETS = {}   # ticket -> (artifact id, expiry): a short-lived, single-file link so the page token never enters a frame
+VIEWABLE = {".html": "text/html; charset=utf-8", ".htm": "text/html; charset=utf-8", ".svg": "image/svg+xml", ".pdf": "application/pdf",
+            ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp"}
+
+
+@app.post("/api/artifacts/{aid}/view-ticket")
+def view_ticket(aid: str):
+    a, p = artifact_or_404(aid)
+    if p.suffix.lower() not in VIEWABLE:
+        raise HTTPException(415, "no live preview for this file type")
+    now = time.time()
+    for k in [k for k, (_, exp) in VIEW_TICKETS.items() if exp < now]:
+        VIEW_TICKETS.pop(k, None)
+    t = secrets.token_urlsafe(18)
+    VIEW_TICKETS[t] = (aid, now + 600)
+    return {"url": f"/view/{t}/" + re.sub(r"[^\w.\-]", "_", a["name"])}
+
+
+@app.get("/view/{ticket}/{name}")
+def view_file(ticket: str, name: str):
+    """Serves one agent file for the in-page preview. Its CSP (guard) sandboxes it: scripts run in an opaque origin with
+    no network, so a page an agent wrote can never reach the studio API or the internet."""
+    aid, exp = VIEW_TICKETS.get(ticket, (None, 0))
+    if not aid or exp < time.time():
+        raise HTTPException(404)
+    a, p = artifact_or_404(aid)
+    return FileResponse(p, media_type=VIEWABLE.get(p.suffix.lower(), "application/octet-stream"),
+                        headers={"Cache-Control": "no-store", "Content-Disposition": "inline"})
+
+
+@app.post("/api/sessions/{sid}/proposals/{pid}/remember")
+async def remember_proposal(sid: str, pid: str, request: Request):
+    """Tarek's approved decision goes to the shared memory (.ai-context DECISIONS.md) through its own safe writer, which
+    refuses confidential content. Only his own click (same check as approving), only approved proposals, never for a
+    sensitive conversation."""
+    ok, via, why = decision_origin(request)
+    if not ok:
+        return JSONResponse({"error": "not_from_tarek", "detail": why}, status_code=403)
+    s = store.session(sid)
+    p = store.proposal(sid, pid)
+    if not s or not p:
+        raise HTTPException(404)
+    if p["status"] != "approved":
+        return JSONResponse({"error": "not_approved", "detail": "only an approved proposal can be remembered"}, status_code=409)
+    if s.get("sensitive"):
+        return JSONResponse({"error": "sensitive", "detail": "a sensitive conversation is never written to shared memory"}, status_code=409)
+    writer = config.HOME / ".ai-context" / "scripts" / "ai_context_update.py"
+    if not writer.is_file():
+        return JSONResponse({"error": "no_memory", "detail": "the shared memory writer was not found"}, status_code=404)
+    day = time.strftime("%d-%b-%Y", time.localtime(p.get("decided_at") or time.time()))
+    entry = f"{(p.get('title') or '').strip()} (approved by Tarek in Agent Studio on {day}; conversation: {s.get('title') or sid})"
+    r = subprocess.run([sys.executable, str(writer), "--file", "DECISIONS.md", "--section", "Agent Studio decisions", "--new-section",
+                        "--entry", entry, "--status", "APPROVED", "--source", "claude"], capture_output=True, text=True,
+                       encoding="utf-8", errors="replace", timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    out = (r.stdout or "") + (r.stderr or "")
+    if r.returncode != 0:
+        return JSONResponse({"error": "memory_refused", "detail": out.strip()[-300:] or "the memory writer refused it"}, status_code=409)
+    store.add_event(sid, "proposal.remembered", sender="you", meta={"proposal_id": pid, "duplicate": "DUPLICATE" in out})
+    return {"ok": True, "duplicate": "DUPLICATE" in out}
 
 
 # ---------------------------------------------------------------- artifacts

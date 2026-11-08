@@ -67,6 +67,11 @@ class Store:
             self.meta.commit()
         except sqlite3.OperationalError:
             pass
+        try:   # 08-Nov: a conversation can belong to one project (Tarek's own label)
+            self.meta.execute("ALTER TABLE sessions ADD COLUMN project TEXT DEFAULT ''")
+            self.meta.commit()
+        except sqlite3.OperationalError:
+            pass
         self.content.executescript(CONTENT_SCHEMA)
         self.lock = threading.RLock()        # serialises writes (and seq allocation) across threads
         self.mem = {}          # ephemeral content: session_id -> {"event": {}, "brief": {}, "task": {}}
@@ -104,7 +109,8 @@ class Store:
     def create_session(self, title, mode, coordinator, retention, sensitive, settings, fixture=False):
         sid = time.strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:6]
         with self.lock:
-            self.meta.execute("INSERT INTO sessions VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,0)",
+            self.meta.execute("INSERT INTO sessions(id, title, created, updated, status, mode, coordinator, retention, sensitive, "
+                              "fixture, settings, routing, outcome, pinned) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,0)",   # named: later columns (project) default
                               (sid, title, time.time(), time.time(), "created", mode, coordinator, retention,
                                int(sensitive), int(fixture), json.dumps(settings), "{}", "{}"))
             self.meta.commit()
@@ -147,9 +153,11 @@ class Store:
             out.append(s)
         return out
 
-    def set_session_meta(self, sid, title=None, pinned=None):
-        """Rename / pin without counting as activity (does not touch 'updated')."""
+    def set_session_meta(self, sid, title=None, pinned=None, project=None):
+        """Rename / pin / file under a project without counting as activity (does not touch 'updated')."""
         with self.lock:
+            if project is not None:
+                self.meta.execute("UPDATE sessions SET project=? WHERE id=?", (project, sid))
             if title is not None:
                 self.meta.execute("UPDATE sessions SET title=? WHERE id=?", (title, sid))
             if pinned is not None:
@@ -468,6 +476,40 @@ class Store:
     def proposal(self, sid, pid):
         r = self.meta.execute("SELECT * FROM proposals WHERE id=? AND session_id=?", (pid, sid)).fetchone()
         return self._proposal_dict(sid, r) if r else None
+
+    def all_pending_proposals(self, limit=50):
+        """Open proposals in every conversation (the "waiting for you" box), newest first."""
+        rows = self.meta.execute("SELECT session_id, id FROM proposals WHERE status='proposed' ORDER BY created DESC LIMIT ?", (limit,)).fetchall()
+        return [p for p in (self.proposal(sid, pid) for sid, pid in rows) if p]
+
+    def recent_failed_tasks(self, since, limit=30):
+        """Calls that failed, were blocked or timed out since `since` and were not run again (no later retry/hand-over task)."""
+        out = []
+        for r in self.meta.execute("SELECT id, session_id, agent, step_key, status, ended FROM tasks WHERE status IN "
+                                   "('failed','blocked','timeout') AND COALESCE(ended, created) >= ? ORDER BY ended DESC", (since,)):
+            tid, sid, agent, step, status, ended = r
+            redone = self.meta.execute("SELECT 1 FROM tasks WHERE session_id=? AND step_key LIKE ? AND status IN ('completed','partial')",
+                                       (sid, (step or '') + '-%')).fetchone()
+            if not redone:
+                out.append({"task_id": tid, "session_id": sid, "agent": agent, "step_key": step, "status": status, "ended": ended})
+            if len(out) >= limit:
+                break
+        return out
+
+    def usage_since(self, since):
+        """Calls, busy seconds and reported tokens per agent since `since` (from the tasks table, all conversations)."""
+        out = {}
+        for agent, started, ended, usage in self.meta.execute("SELECT agent, started, ended, usage FROM tasks WHERE COALESCE(started, created) >= ?", (since,)):
+            u = out.setdefault(agent, {"calls": 0, "seconds": 0.0, "tokens": 0})
+            u["calls"] += 1
+            if started and ended:
+                u["seconds"] += max(0.0, ended - started)
+            try:
+                tok = (json.loads(usage or "{}") or {}).get("tokens")
+                u["tokens"] += int(tok or 0)
+            except (ValueError, TypeError, AttributeError):
+                pass
+        return out
 
     def proposals(self, sid):
         return [self._proposal_dict(sid, r) for r in

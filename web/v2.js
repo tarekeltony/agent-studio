@@ -100,7 +100,11 @@ function ext(n) { const m = /\.([a-z0-9]+)$/i.exec(n || ''); return m ? m[1].toU
 
 // ---------------------------------------------------------------- data
 async function loadSessions() {
+  const before = new Map((S.sessions || []).map((x) => [x.id, x.status]));
   try { S.sessions = await api('/api/sessions' + (S.q ? `?q=${encodeURIComponent(S.q)}` : '')); } catch (e) { return; }
+  if (S.seenList) for (const x of S.sessions) { const was = before.get(x.id); if (was && was !== x.status) statusNotice(x, was); }
+  S.seenList = true;
+  loadInbox();
   renderHomeLists(); renderRailState();
 }
 async function loadHealth() {
@@ -135,6 +139,8 @@ async function openSession(sid, push = true) {
 }
 function newConversation() {
   if (S.es) { S.es.close(); S.es = null; }
+  if (S.view === 'session') saveDraft();   // keep this conversation's draft under its own key before leaving
+  S.view = 'home';
   Object.assign(S, { sid: null, sess: null, events: [], lastSeq: 0, native: null, newAtts: [], focusAgent: null, replyTo: null, pop: false });
   S.draft = pref('draft.new') || '';
   history.replaceState(null, '', '#');
@@ -305,7 +311,7 @@ function renderRailState() {
   $('goHome').classList.toggle('on', S.view === 'home');
   $('goSession').classList.toggle('on', S.view === 'session');
   $('goSession').disabled = !S.sid;
-  const n = pendingProposals().length + (S.sess && S.sess.status === 'awaiting_confirmation' ? 1 : 0);
+  const n = Math.max((S.inbox && S.inbox.count) || 0, pendingProposals().length + (S.sess && S.sess.status === 'awaiting_confirmation' ? 1 : 0));
   $('railBadge').hidden = !n; $('railBadge').textContent = n;
 }
 function applyTheme(t) { document.documentElement.setAttribute('data-theme', t); }
@@ -334,8 +340,10 @@ function renderHome() {
   if (!h.dataset.built) {
     h.dataset.built = '1';
     h.innerHTML = `<div class="hello" id="homeHello"></div><div class="kpis" id="homeKpis"></div>
+      <section id="homeInbox" aria-label="مستنياك"></section>
       <section class="newbox" id="newBox" aria-label="محادثة جديدة"></section>
       <section id="homeSess" aria-label="محادثاتك"></section>
+      <section id="homeUsage" aria-label="الاستهلاك"></section>
       <section class="conn-wrap" id="homeConn" aria-label="الـ agents على الجهاز"></section>`;
   }
   renderNewBox(); renderHomeLists();
@@ -345,15 +353,16 @@ function renderHomeLists() {
   const all = S.sessions, today = new Date().toDateString();
   const running = all.filter((s) => ['created', 'running'].includes(s.status));
   const waiting = all.filter((s) => ['awaiting_confirmation', 'paused', 'interrupted'].includes(s.status));
+  const inboxN = (S.inbox && S.inbox.count) || waiting.length;
   const doneToday = all.filter((s) => !ACTIVE.includes(s.status) && new Date((s.updated || s.created) * 1000).toDateString() === today);
   $('homeHello').innerHTML = `<h2>${greet()}،<br>الفريق مستني شغلك النهارده</h2><p>Claude وCodex وagy في محادثة واحدة. ${running.length ? `${running.length} محادثة شغالة دلوقتي` : 'مفيش محادثة شغالة دلوقتي'}${waiting.length ? `، و${waiting.length} مستنياك` : ''}.</p>`;
   const IC = { running: '<path d="M5 12h3l2-6 4 12 2-6h3"/>', waiting: '<circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/>', today: '<path d="M5 12l4 4 10-10"/>', all: '<path d="M4 5h16v11H8l-4 4z"/>' };
   const kpi = (l, v, s, act, w) => `<button class="kpi${w ? ' w' : ''}${act === 'today' ? ' g' : ''}" type="button" data-kpi="${act}"><span class="ic" aria-hidden="true"><svg viewBox="0 0 24 24">${IC[act]}</svg></span><span class="l">${l}</span><span class="v">${v}</span><span class="s">${s}</span></button>`;
   $('homeKpis').innerHTML = kpi('شغالة دلوقتي', running.length, running[0] ? esc(running[0].title || '') : 'كله هادي', 'running')
-    + kpi('مستنياك', waiting.length, waiting.length ? 'تأكيد أو تكملة' : 'مفيش حاجة', 'waiting', waiting.length > 0)
+    + kpi('مستنياك', inboxN, inboxN ? 'قرارات وتأكيدات وردود فشلت' : 'مفيش حاجة', 'waiting', inboxN > 0)
     + kpi('خلصت النهارده', doneToday.length, 'محادثات', 'today')
     + kpi('كل المحادثات', all.length, S.q ? 'نتيجة البحث' : 'على الجهاز ده', 'all');
-  renderSessList(); renderConnHome();
+  renderInbox(); renderSessList(); renderConnHome(); renderUsage();
 }
 function sortedSessions() {
   const list = S.sessions.slice();
@@ -363,19 +372,23 @@ function sortedSessions() {
   let out = list.sort(by);
   if (S.kpi === 'running') out = out.filter((s) => ['created', 'running'].includes(s.status));
   if (S.kpi === 'waiting') out = out.filter((s) => ['awaiting_confirmation', 'paused', 'interrupted'].includes(s.status));
+  if (S.proj === '-') out = out.filter((s) => !s.project);
+  else if (S.proj) out = out.filter((s) => (s.project || '') === S.proj);
   if (S.kpi === 'today') out = out.filter((s) => !ACTIVE.includes(s.status) && new Date((s.updated || s.created) * 1000).toDateString() === new Date().toDateString());
   return out;
 }
-S.sort = pref('sort') || 'new'; S.selecting = false; S.selected = new Set(); S.menuFor = null; S.kpi = '';
+S.sort = pref('sort') || 'new'; S.selecting = false; S.selected = new Set(); S.menuFor = null; S.kpi = ''; S.proj = pref('proj') || '';
 function sessCard(s) {
   const [word, cls] = statusWord(s);
   const sel = S.selecting ? `<input type="checkbox" class="sess-check" data-check-sid="${esc(s.id)}"${S.selected.has(s.id) ? ' checked' : ''} aria-label="اختار ${esc(s.title || 'محادثة')}">` : '';
   const menu = S.menuFor === s.id ? `<div class="sess-menu" role="menu">
       <button type="button" role="menuitem" data-sess-act="pin" data-for="${esc(s.id)}">${s.pinned ? 'شيل التثبيت' : 'ثبّت فوق'}</button>
       <button type="button" role="menuitem" data-sess-act="rename" data-for="${esc(s.id)}">غيّر الاسم</button>
+      <button type="button" role="menuitem" data-sess-act="project" data-for="${esc(s.id)}">انقل لمشروع</button>
+      <button type="button" role="menuitem" data-sess-act="continue" data-for="${esc(s.id)}">كمّل في محادثة جديدة</button>
       <button type="button" role="menuitem" class="danger" data-sess-act="delete" data-for="${esc(s.id)}">امسح</button></div>` : '';
   return `<div class="scard${s.id === S.sid ? ' on' : ''}${S.selected.has(s.id) ? ' picked' : ''}">${sel}<button class="open" data-sid="${esc(s.id)}" type="button">
-      <span class="m"><span class="dot ${cls}"></span>${esc(word)}${s.fixture ? ' · تجربة' : ''}${s.sensitive ? ' · حساسة' : ''}</span>
+      <span class="m"><span class="dot ${cls}"></span>${esc(word)}${s.fixture ? ' · تجربة' : ''}${s.sensitive ? ' · حساسة' : ''}${s.project ? ` <span class="projtag" dir="auto">${esc(s.project)}</span>` : ''}</span>
       <span class="t" dir="auto">${s.pinned ? '<span class="pin" aria-label="مثبتة">&#9733;</span> ' : ''}${esc(s.title || 'محادثة')}</span>
       <span class="m">${esc(when(s.created))}${s.updated && s.updated - s.created > 60 ? ` · آخر نشاط ${esc(when(s.updated))}` : ''}</span></button>
     ${S.selecting ? '' : `<button class="more" type="button" data-sess-menu="${esc(s.id)}" aria-label="خيارات ${esc(s.title || 'المحادثة')}" aria-expanded="${S.menuFor === s.id}">&#8943;</button>`}${menu}</div>`;
@@ -395,12 +408,14 @@ function renderSessList() {
     for (const [g, l] of groups) if (l.length) body += `<div class="sgroup">${g}</div><div class="cards">${l.map(sessCard).join('')}</div>`;
   }
   const kpiNote = S.kpi ? `<button class="tbtn" type="button" data-kpi="">${{ running: 'الشغالة بس', waiting: 'اللي مستنياك بس', today: 'اللي خلصت النهارده بس' }[S.kpi] || ''} ✕</button>` : '';
+  const projs = projects();
+  const projBar = projs.length || S.proj ? `<div class="projbar" role="group" aria-label="المشاريع">${[['', 'كل المشاريع'], ...projs.map((x) => [x.name, x.name]), ['-', 'من غير مشروع']].map(([v, l]) => `<button type="button" class="tchip${S.proj === v ? ' on' : ''}" data-proj-filter="${esc(v)}" dir="auto">${esc(l)}</button>`).join('')}<button type="button" class="tbtn" data-act="newproj">+ مشروع</button></div>` : `<div class="projbar"><button type="button" class="tbtn" data-act="newproj">+ مشروع جديد</button><span class="sub">جمّع محادثاتك وشروطك الثابتة تحت مشروع</span></div>`;
   box.innerHTML = `<div class="sec-h"><h3>محادثاتك</h3>${kpiNote}
       <label class="sr" for="homeSearch">ابحث في المحادثات</label><input id="homeSearch" type="search" placeholder="ابحث في المحادثات" value="${esc(S.q)}" autocomplete="off">
       <label class="sr" for="homeSort">الترتيب</label><select id="homeSort">${[['new', 'الأحدث الأول'], ['active', 'آخر نشاط'], ['old', 'الأقدم الأول'], ['name', 'بالاسم']].map(([v, l]) => `<option value="${v}"${S.sort === v ? ' selected' : ''}>${l}</option>`).join('')}</select>
       <button class="tbtn" type="button" id="btnSelect" aria-pressed="${S.selecting}">${S.selecting ? 'إلغاء' : 'تحديد'}</button></div>
     ${S.selecting ? `<div class="selbar"><span>${S.selected.size} متحددة</span><button class="tbtn" type="button" id="btnSelAll">الكل</button><button class="tbtn stop" type="button" id="btnSelDelete"${S.selected.size ? '' : ' disabled'}>امسح</button></div>` : ''}
-    ${body || '<p class="sub">مفيش محادثات هنا.</p>'}`;
+    ${projBar}${body || '<p class="sub">مفيش محادثات هنا.</p>'}`;
   if (keepFocus) { const i = $('homeSearch'); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }
 }
 function renderConnHome() {
@@ -448,7 +463,7 @@ function renderNewBox() {
   const b = $('newBox'); if (!b || S.view !== 'home') return;
   if ($('box') && S.view === 'home' && b.contains($('box'))) keepDraft();
   const atts = S.newAtts;
-  b.innerHTML = `<h3>اطلب من الفريق</h3>
+  b.innerHTML = `<h3>اطلب من الفريق</h3>${templatesRow()}
     <div class="box"><div class="mention-pop" id="mentionPop" role="listbox" hidden></div><label class="sr" for="box">طلبك</label>
       <textarea id="box" rows="3" dir="${dirOf(S.draft) === 'rtl' ? 'rtl' : 'auto'}" placeholder="اطلب أي حاجة من Claude وCodex وagy. Enter للإرسال، وShift+Enter لسطر جديد.">${esc(S.draft)}</textarea>
       <button class="btn primary go" data-act="start" type="button">ابدأ</button></div>
@@ -456,6 +471,7 @@ function renderNewBox() {
     <div class="crow"><button class="tbtn talk${VM.on ? ' on' : ''}" data-act="voice" type="button">${VM.on ? 'وقّف الكلام' : 'اتكلم'}</button>
       <button class="tbtn" data-act="attach" type="button">إرفاق</button>
       <button class="tbtn" data-act="newopts" type="button" aria-expanded="${!!S.newPop}">خيارات</button>
+      <button class="tbtn" data-act="savetpl" type="button" title="احفظ الطلب ده وخياراته كقالب ترجع له">احفظ كقالب</button>
       <span class="draftnote" id="draftNote">${S.draft ? 'المسودة محفوظة' : ''}</span><span class="sp"></span></div>
     ${voiceBar()}
     <div class="hint"><span class="route" id="routeLine">${esc(S.routeText || 'Auto بيختار الـ agents وطريقة شغلهم مع بعض.')}</span></div>
@@ -501,6 +517,8 @@ function optionsHtml() {
     <label>طريقة شغلهم مع بعض${selHtml('optMode', o.mode, [['auto', 'Auto (المقترح)'], ['group', 'دردشة جماعية: كل واحد يرد'], ['direct', 'agent واحد يرد'], ['discussion', 'نقاش'], ['review', 'مراجعة مستقلة'], ['team', 'تقسيم لمسارات شغل']])}</label>
     <label>مين يكتب الإجابة النهائية${selHtml('optCoord', o.coordinator, [['auto', 'Auto'], ['claude', 'Claude'], ['codex', 'Codex'], ['agy', 'agy']])}</label>
     <label>أقصى عدد جولات<input id="optRounds" type="number" min="1" max="6" placeholder="من طلبك، وإلا 2" value="${esc(o.rounds)}"></label>
+    <label>المشروع${selHtml('optProject', o.project || '', [['', 'من غير مشروع'], ...projects().map((x) => [x.name, x.name])])}</label>
+    <label>أقصى عدد مكالمات للمحادثة<input id="optCap" type="number" min="1" max="80" placeholder="${esc((S.appSt && S.appSt.max_calls_hard) || 40)}" value="${esc(o.cap || '')}"></label>
     <label class="full">الإجابة الكويسة لازم يكون فيها (اختياري)<input id="optAcc" type="text" dir="auto" value="${esc(o.acceptance)}" placeholder="الـ agent اللي بيراجع الإجابة النهائية بيستخدم ده"></label>
     ${AGENTS.map((a) => `<label>${LABEL[a]} يقدر${selHtml('optMode_' + a, o.modes[a], ACCESS_OPTS)}</label>`).join('')}
     ${unenforced.length ? `<label class="row full warnline ack" id="optAckRow"><input id="optAck" type="checkbox"${o.ack ? ' checked' : ''}> فاهم إن ${esc(unenforced.map(([a, m]) => LABEL[a] + ' ' + ACCESS_WORD[m]).join('، '))} مالوش حد كتابة مضمون في المحادثة دي.</label>` : ''}
@@ -516,6 +534,8 @@ function optionsHtml() {
 function readOpts() {
   const o = S.newOpts; if (!o || !$('optsPanel')) return;
   o.mode = $('optMode').value; o.coordinator = $('optCoord').value; o.rounds = $('optRounds').value; o.acceptance = $('optAcc').value;
+  const pj = $('optProject') ? $('optProject').value : ''; if (pj !== (o.project || '')) { const c = (projects().find((x) => x.name === pj) || {}).criteria; if (c && !o.acceptance) { o.acceptance = c; $('optAcc').value = c; } }
+  o.project = pj; o.cap = $('optCap') ? $('optCap').value : '';
   AGENTS.forEach((a) => (o.modes[a] = $('optMode_' + a).value));
   o.web = $('optWeb').checked; o.sensitive = $('optSens').checked;
   o.models = readPickers('opt');
@@ -558,6 +578,7 @@ function sessionSetupHtml(s) {
       ${AGENTS.map((a) => `<label>${LABEL[a]} يقدر${selHtml('soMode_' + a, d.modes[a] || 'read', ACCESS_OPTS)}</label>`).join('')}
       ${modelPickers('so', d.models, () => 'زي الإعدادات')}
       <label class="row"><input id="soWeb" type="checkbox"${d.web ? ' checked' : ''}> مسموح بالبحث على النت</label>
+      <label>أقصى عدد مكالمات للمحادثة دي<input id="soCap" type="number" min="1" max="80" value="${esc(d.cap)}"></label>
       ${unenforced.length ? `<label class="row warnline"><input id="soAck" type="checkbox"${d.ack ? ' checked' : ''}> فاهم إن ${esc(unenforced.map(([a, m]) => LABEL[a] + ' ' + ACCESS_WORD[m]).join('، '))} مالوش حد كتابة مضمون.</label>` : ''}
       <div class="row"><button class="btn primary" data-act="applySessOpts" type="button">طبّق</button><button class="btn" data-act="newconv" type="button">محادثة جديدة</button></div>
     </div>`;
@@ -566,19 +587,19 @@ function sessDraft(s) {
   if (!S.soDraft || S.soDraft.sid !== s.id) {
     const st = s.settings || {};
     S.soDraft = { sid: s.id, modes: { claude: 'read', codex: 'read', agy: 'read', ...(st.modes || {}) },
-      models: JSON.parse(JSON.stringify(st.agent_models || {})), web: !!st.web, ack: false };
+      models: JSON.parse(JSON.stringify(st.agent_models || {})), web: !!st.web, ack: false, cap: st.max_calls_hard || (S.appSt && S.appSt.max_calls_hard) || 40 };
   }
   return S.soDraft;
 }
 function readSessDraft() {
   const d = S.soDraft; if (!d || !$('sessOptsForm')) return;
   AGENTS.forEach((a) => { if ($('soMode_' + a)) d.modes[a] = $('soMode_' + a).value; });
-  d.models = readPickers('so'); d.web = $('soWeb').checked; d.ack = $('soAck') ? $('soAck').checked : false;
+  d.models = readPickers('so'); d.web = $('soWeb').checked; d.ack = $('soAck') ? $('soAck').checked : false; d.cap = $('soCap') ? $('soCap').value : d.cap;
 }
 async function applySessOpts() {
   readSessDraft(); const d = S.soDraft; if (!d || d.sid !== S.sid) return;
   try {
-    const r = await api(`/api/sessions/${S.sid}/settings`, { method: 'PATCH', body: JSON.stringify({ modes: d.modes, agent_models: d.models, web: d.web, unenforced_ack: d.ack }) });
+    const r = await api(`/api/sessions/${S.sid}/settings`, { method: 'PATCH', body: JSON.stringify({ modes: d.modes, agent_models: d.models, web: d.web, unenforced_ack: d.ack, max_calls_hard: d.cap ? Number(d.cap) : null }) });
     toast(r.changed.length ? 'تمام: هيطبّق من المكالمة الجاية.' : 'مفيش حاجة اتغيرت.');
     S.sess = await api(`/api/sessions/${S.sid}`); S.soDraft = null; renderSessPop(true); scheduleRefresh();
   } catch (e) { toast(e.message, true); }
@@ -741,7 +762,9 @@ function taskBubble(it) {
     const liveText = it.chunks.replace(/```peer-result[\s\S]*$/g, '').trim();
     const live = liveText ? `<div class="body">${rich(liveText)}</div>` : '';
     const what = status === 'queued' ? (it.waiting ? 'مستني: ' + esc(it.waiting) : 'مستني دوره') : it.activity === 'tool' ? `بيستخدم أداة (${esc(it.tool)})` : it.activity === 'writing' ? 'بيكتب' : 'بيفكر';
-    return `<div class="msg">${av(it.agent)}<div dir="auto" class="bubble live">${head}<div class="livebar"><span class="spin"></span>${what}…${status === 'running' ? ' ' + since(t.started) : ''}</div>${live}${status === 'running' ? `<div class="replytools"><button class="retry" data-stop-reply="${esc(it.task)}" type="button">وقّف الرد ده</button></div>` : ''}</div></div>`;
+    const idle = status === 'running' ? idleFor(it.task, t.started) : 0;
+    const stuck = idle >= STUCK_AFTER ? `<div class="stuck">مفيش أي نشاط من ${Math.round(idle / 60)} دقيقة. ممكن يكون علِق: وقّفه، وبعدها «اديها لـ» agent تاني.</div>` : '';
+    return `<div class="msg">${av(it.agent)}<div dir="auto" class="bubble live">${head}<div class="livebar"><span class="spin"></span>${what}…${status === 'running' ? ' ' + since(t.started) : ''}</div>${stuck}${live}${status === 'running' ? `<div class="replytools"><button class="retry" data-stop-reply="${esc(it.task)}" type="button">وقّف الرد ده</button></div>` : ''}</div></div>`;
   }
   const err = (t.outcome && t.outcome.error) || '';
   if (status === 'timeout') {
@@ -786,6 +809,7 @@ function renderConv() {
     } else { flush(); h += it.kind === 'user' ? userBubble(it) : `<div class="note ${it.cls}" dir="auto">${esc(it.text)}</div>`; }
   }
   flush();
+  h += summaryCard();
   const conv = $('conv');
   const wasNear = conv.scrollHeight - conv.scrollTop - conv.clientHeight < 80;
   const previousTop = conv.scrollTop;
@@ -817,13 +841,15 @@ function renderComposer() {
   const reply = ref ? `<div class="replyto"><span>تعديل على رد <b>${esc(LABEL[ref.sender] || ref.sender)}</b>:</span><q dir="auto">${esc(stripContract((ref.body && ref.body.text) || '').slice(0, 200))}</q><button type="button" data-act="unreply" aria-label="إلغاء التعديل">✕</button></div>` : '';
   c.innerHTML = `${reply}
     <div class="box"><div class="mention-pop" id="mentionPop" role="listbox" hidden></div><label class="sr" for="box">رسالتك</label><textarea id="box" rows="1" dir="${dirOf(S.draft) === 'rtl' ? 'rtl' : 'auto'}" placeholder="${S.hold ? 'اكتب ملحوظة؛ محدش هيرد لحد ما تدوس «ردّوا دلوقتي»…' : busy ? 'ضيف تصحيح أو تعليمات…' : 'اسأل سؤال تاني أو صحّح حاجة… اكتب @ عشان تختار حد'}">${esc(S.draft)}</textarea>
-      <button class="btn primary" data-act="send" type="button">${S.hold ? 'ضيف ملحوظة' : 'ابعت'}</button></div>
+      <button class="btn primary" data-act="send" type="button" id="sendBtn">${S.hold ? 'ضيف ملحوظة' : sendLabel()}</button></div>
     ${atts.length ? `<div class="atts">${atts.map((a, i) => `<span class="att">${esc(a.name)}<button type="button" data-unatt="${i}" aria-label="شيل ${esc(a.name)}">×</button></span>`).join('')}</div>` : ''}
     <div class="crow"><span class="targets" style="margin:0">${pills}</span><span class="sep"></span>
       <button class="tbtn" data-act="attach" type="button">إرفاق</button>
       <button class="tbtn talk${VM.on ? ' on' : ''}" data-act="voice" type="button" title="كلّم الـ agents بصوتك">${VM.on ? 'وقّف الكلام' : 'اتكلم'}</button>
       <button class="tbtn hold${S.hold ? ' on' : ''}" data-act="hold" type="button" aria-pressed="${!!S.hold}" title="${S.hold ? 'ابعت كل ملاحظاتك للـ agents دلوقتي' : 'خلّي الـ agents يستنوا: اكتب أو اتكلم براحتك؛ محدش هيرد لحد ما تدوس ردّوا دلوقتي'}">${S.hold ? 'ردّوا دلوقتي' : 'استنوا'}</button>
       ${canSteer(s) ? `<button class="tbtn" data-act="steer" type="button" title="غيّر اتجاه التكليف الشغال من غير ما توقفه">وجّه</button>` : ''}
+      ${isGroup(s) ? `<button class="tbtn" data-act="aswork" type="button" title="ابدأ الطلب ده كشغل متقسم: كل agent في مسار، وواحد بيراجع، في محادثة جديدة فيها السياق">اعمله كشغل متقسم</button>` : ''}
+      <span class="speed" role="group" aria-label="السرعة">${[['fast', 'سريع'], ['normal', 'عادي'], ['deep', 'عميق']].map(([k, l]) => `<button type="button" class="tchip${speedOf() === k ? ' on' : ''}" data-speed="${k}" title="${{ fast: 'موديلات أسرع وeffort منخفض', normal: 'زي الإعدادات', deep: 'effort عالي للشغل التقيل' }[k]}">${l}</button>`).join('')}</span>
       <span class="sp"></span><span class="draftnote" id="draftNote">${S.draft ? 'المسودة محفوظة' : ''}</span></div>
     ${voiceBar()}
     <div class="hint" id="msgHint">${esc(composerHint())}</div>`;
@@ -834,11 +860,13 @@ function composerHint() {
   const s = S.sess; if (!s) return '';
   if (canSteer(s)) return 'التكليف شغال. «وجّه» بيغيّر اتجاهه ويكمّل؛ «ابعت» بيسأل الفريق، ويردوا لما جولة الشغل الحالية تخلص.';
   if (S.hold) return 'مستنيين: اللي بتكتبه أو بتقوله بيتحفظ كملحوظة ومحدش بيتنده. دوس «ردّوا دلوقتي» لما تخلص؛ ملاحظاتك هتطلع مع بعض.';
+  const typed = ($('box') && $('box').value) || S.draft || '';
+  if (isGroup(s) && BUILD_RX.test(typed)) return 'ده شكله شغل تنفيذ، مش سؤال: «اعمله كشغل متقسم» بيقسّمه على الـ agents بالتوازي وواحد بيراجع، وده أسرع بكتير من الدردشة.' + estimateText();
   const parts = participants();
   const at = mentionsIn(($('box') && $('box').value) || S.draft);
   if (at.length) return `رايحة لـ ${at.map((a) => '@' + LABEL[a]).join('، ')} بس: الـ @ بتحدد مين يرد.`;
   if (s.live && s.live.busy) return 'هتوصلهم قبل مكالمتهم الجاية. الردود اللي بتتكتب دلوقتي مش هتشوفها. اكتب @ عشان تكلم واحد بس.';
-  if (S.target === 'all') return (isGroup(s) ? `${parts.map((a) => LABEL[a]).join('، ')} كل واحد يرد لنفسه.` : `${parts.map((a) => LABEL[a]).join('، ')} كل واحد يرد؛ و${LABEL[s.coordinator]} كمان يحدّث الإجابة النهائية.`) + ' اكتب @ عشان تكلم واحد بس.';
+  if (S.target === 'all') return estimateText(true) + (isGroup(s) ? `${parts.map((a) => LABEL[a]).join('، ')} كل واحد يرد لنفسه.` : `${parts.map((a) => LABEL[a]).join('، ')} كل واحد يرد؛ و${LABEL[s.coordinator]} كمان يحدّث الإجابة النهائية.`) + ' اكتب @ عشان تكلم واحد بس.';
   return `${LABEL[S.target]} بس هو اللي هيرد، في محادثته المستمرة.`;
 }
 const MP = { open: false, items: [], idx: 0, start: -1 };
@@ -863,7 +891,7 @@ function pickMention(a) {
   el.value = el.value.slice(0, MP.start) + '@' + label + ' ' + el.value.slice(el.selectionStart);
   const pos = MP.start + label.length + 2; el.setSelectionRange(pos, pos); el.focus();
   MP.open = false; $('mentionPop').hidden = true;
-  if ($('msgHint')) $('msgHint').textContent = composerHint();
+  if ($('msgHint')) $('msgHint').textContent = composerHint(); if ($('sendBtn') && !S.hold) $('sendBtn').textContent = sendLabel();
   saveDraft();
   if (!S.sid) previewRoute();
 }
@@ -890,7 +918,7 @@ function filesTab(s) {
   for (const a of arts) { const k = a.name.toLowerCase(); if (!byName.has(k)) byName.set(k, []); byName.get(k).push(a); }
   const one = (a, latest) => `<div class="art"><div class="t"><span class="nm" dir="ltr">${esc(a.name)}</span><span class="ty">${esc(ext(a.name))}</span></div>
       <div class="d"><span>${esc(LABEL[a.owner] || a.owner || '')} · v${esc(a.version)} · ${esc(when(a.created))}</span>${a.pii ? '<span class="badge warn">فيه بيانات شخصية</span>' : ''}${latest && proposals().some((p) => p.artifact_id === a.id && p.status === 'approved') ? '<span class="badge ok">✓ اعتمدتها</span>' : ''}</div>
-      <div class="a"><button type="button" data-preview="${esc(a.id)}">معاينة</button><a href="${withToken(`/api/artifacts/${a.id}/download`)}" download>تنزيل</a></div></div>`;
+      <div class="a">${VIEWABLE_RX.test(a.name) ? `<button type="button" data-view="${esc(a.id)}">اعرضه هنا</button>` : `<button type="button" data-preview="${esc(a.id)}">معاينة</button>`}<a href="${withToken(`/api/artifacts/${a.id}/download`)}" download>تنزيل</a>${latest && prevOf(a) ? `<button type="button" data-diff="${esc(a.id)}|${esc(prevOf(a).id)}">قارنه بالنسخة اللي قبله</button>` : ''}</div></div>`;
   return `<div class="wsnote">كل ملف بآخر نسخة؛ النسخ الأقدم تحته.</div>${[...byName.values()].map((list) => one(list[0], true)
     + (list.length > 1 ? `<details class="more older"><summary>${list.length - 1} نسخة أقدم</summary>${list.slice(1).map((a) => one(a, false)).join('')}</details>` : '')).join('')}
     <p><button class="tbtn" data-openfolder="${esc(arts[0].id)}" type="button">افتح فولدر الملفات</button></p>`;
@@ -911,6 +939,7 @@ function propsTab() {
     return `<div class="dec ${esc(p.status)}"><div class="st">${st}${p.decided_at ? ` · ${esc(when(p.decided_at))}` : ''}</div>
       <b dir="auto">${esc(p.title || (p.content_retained ? '' : '(العنوان مش محفوظ في المحادثة دي)'))}</b>
       <p>اقترحه ${esc(LABEL[p.author] || p.author || '')}${src ? ` · <button class="lnk" type="button" data-jump="${src.seq}">الرسالة</button>` : ''}${art ? ` · <span dir="ltr">${esc(art.name || '')} v${esc(p.version)}</span>` : ''}</p>
+      ${p.status === 'approved' ? (remembered(p.id) ? '<div class="a"><span class="badge ok">✓ اتحفظ في الذاكرة المشتركة</span></div>' : (S.sess.sensitive ? '' : `<div class="a"><button class="btn small" type="button" data-remember="${esc(p.id)}" title="يتكتب في .ai-context عشان كل الـ agents يعرفوه في أي محادثة جاية">احفظه في الذاكرة المشتركة</button></div>`)) : ''}
       ${p.status === 'proposed' ? `<div class="a"><button class="btn small primary" type="button" data-decide="${esc(p.id)}|approved">اعتمد</button><button class="btn small stop" type="button" data-decide="${esc(p.id)}|rejected">ارفض</button>${src ? `<button class="btn small" type="button" data-replyto="${src.seq}">اطلب تعديل</button>` : ''}</div>` : ''}</div>`;
   }).join('');
 }
@@ -1023,6 +1052,8 @@ function detailsTab(s) {
     <h3>اتشغلت إزاي</h3><ul>${(r.reasons || []).map((x) => `<li dir="auto">${esc(x)}</li>`).join('') || '<li>Auto</li>'}</ul>
     <h3>السجل</h3><p><a href="${withToken(`/api/sessions/${s.id}/export?format=md`)}" download>نزّل المحادثة كلها (Markdown)</a> · <a href="${withToken(`/api/sessions/${s.id}/export?format=json`)}" download>كل الأحداث (JSON)</a> <span class="sub">${S.events.length} حدث</span></p>
     ${(o.objections_raised || []).length ? `<h3>اعتراضات اتقالت في النقاش</h3><ul>${o.objections_raised.map((x) => `<li dir="auto">${esc(x)}</li>`).join('')}</ul>` : ''}
+    <h3>المشروع</h3><p>${s.project ? `<span class="projtag" dir="auto">${esc(s.project)}</span> ` : '<span class="sub">من غير مشروع</span> '}<button class="tbtn" data-sess-act="project" data-for="${esc(s.id)}" type="button">${s.project ? 'غيّره' : 'حطها في مشروع'}</button></p>
+    <h3>كمّل بعدين</h3><p><button class="tbtn pri" data-sess-act="continue" data-for="${esc(s.id)}" type="button">كمّل في محادثة جديدة بالسياق ده</button></p>
     <h3>بتتحفظ فين</h3><p>${s.retention === 'persist' ? 'متحفوظة في Agent Studio على الجهاز ده.' : 'مؤقتة: في الذاكرة بس، وبتروح لما البرنامج يتقفل.'}</p>
     <h3>تاريخ كل agent</h3>${historyHtml()}
     <h3>الاستخدام والوقت</h3><table class="plain"><tr><th>Agent</th><th>مكالمات</th><th>وقت</th><th>Tokens</th><th>التكلفة</th></tr>${rows}</table>
@@ -1059,6 +1090,7 @@ async function startSession() {
   const o = S.newOpts || defaultOpts();
   const settings = { modes: o.modes, web: !!o.web, agent_models: o.models };
   if (o.rounds) settings.max_rounds = Number(o.rounds);
+  if (o.cap) settings.max_calls_hard = Number(o.cap);
   const body = { request: text, mode: o.mode, coordinator: o.coordinator, attachments: S.newAtts, settings, acceptance: o.acceptance || '',
     sensitive: !!o.sensitive, sensitive_authorization: o.sensitive ? o.sensAuth : '', native_history_authorization: o.sensitive ? o.nativeAuth : '', unenforced_ack: !!o.ack,
     spoken: !!S.spokenNext };
@@ -1066,6 +1098,7 @@ async function startSession() {
   const btn = document.querySelector('[data-act=start]'); if (btn) btn.disabled = true;
   try {
     const r = await post('/api/sessions', body);
+    if (o.project) { try { await api(`/api/sessions/${r.id}`, { method: 'PATCH', body: JSON.stringify({ project: o.project }) }); } catch (_) {} }
     clearTimeout(dT); if ($('box')) $('box').value = ''; S.draft = ''; pref('draft.new', null); S.newAtts = []; S.routeText = ''; S.newPop = false;
     await loadSessions();
     openSession(r.id);
@@ -1089,6 +1122,7 @@ async function sendMessage() {
   try {
     await post(`/api/sessions/${S.sid}/messages`, { text, target: S.target, kind: /[?؟]\s*$/.test(text) ? 'question' : 'message', attachments: S.msgAtts, spoken: !!S.spokenNext, reply_to: S.replyTo || null });
     S.spokenNext = false; S.replyTo = null;
+    if (S.target !== 'all') { toast(`اتبعتت لـ ${LABEL[S.target] || S.target} بس. الرسالة الجاية هتروح للكل.`); S.target = 'all'; }
     clearTimeout(dT); S.draft = ''; pref('draft.' + S.sid, null); S.msgAtts = []; S.nearBottom = true;
     renderComposer(); scheduleRefresh();
     setTimeout(scrollBottom, 60);
@@ -1233,6 +1267,269 @@ function renderPal() {
 function openPal(pre = '') { $('pal').hidden = false; $('palIn').value = pre; PAL.idx = 0; renderPal(); setTimeout(() => $('palIn').focus(), 10); }
 function closePal() { $('pal').hidden = true; }
 function runPal(i) { const it = PAL.items[i]; if (!it) return; closePal(); it.run(); }
+// ---------------------------------------------------------------- 08-Nov additions (Tarek: "ركبهم كلهم")
+const projects = () => ((S.appSt && S.appSt.projects) || []);
+// speed: a request that asks for building or changing something is work, not a chat turn
+const BUILD_RX = /(ابني|إبني|ابنى|اعمل|إعمل|نفّذ|نفذ|طبّق|طبق|عدّل|عدل|ضيف|اكتب (ملف|كود|سكريبت)|صمّم|صمم|جهّز|جهز|ركّب|ركب|حدّث|\b(build|implement|create|make|fix|refactor|write (a|the) (file|script|code)|design|install|update)\b)/i;
+function estimateText(lead) {
+  const s = S.sess; if (!s) return '';
+  const done = (s.tasks || []).filter((t) => t.status === 'completed' && t.started && t.ended);
+  const med = (a) => { const d = done.filter((t) => t.agent === a).slice(-8).map((t) => t.ended - t.started).sort((x, y) => x - y); return d.length ? d[Math.floor(d.length / 2)] : 0; };
+  const who = S.target !== 'all' ? [S.target] : participants();
+  const each = who.map(med).filter(Boolean);
+  if (!each.length) return '';
+  const total = isGroup(s) && S.target === 'all' ? each.reduce((x, y) => x + y, 0) : Math.max(...each);
+  const t = `غالبًا هياخد حوالي ${approx(total)} (من ردودهم في المحادثة دي).`;
+  return lead ? t + ' ' : ' ' + t;
+}
+function sendLabel() {
+  const at = mentionsIn(($('box') && $('box').value) || S.draft);
+  if (at.length) return 'ابعت لـ ' + at.map((a) => LABEL[a]).join(' و');
+  return S.target === 'all' ? 'ابعت للكل' : 'ابعت لـ ' + (LABEL[S.target] || S.target);
+}
+function speedOf() {
+  const own = ((S.sess && S.sess.settings) || {}).agent_models || {};
+  const eff = participants().map((a) => (own[a] || {}).effort || '');
+  if (eff.length && eff.every((e) => e === 'low')) return 'fast';
+  if (eff.length && eff.every((e) => ['high', 'xhigh', 'max'].includes(e))) return 'deep';
+  return 'normal';
+}
+async function setSpeed(k) {
+  const fast = (S.appSt && S.appSt.voice_fast_models) || {};
+  const pick = { fast: (a) => ({ model: (fast[a] || {}).model || '', effort: 'low' }), deep: (a) => ({ model: '', effort: a === 'claude' ? 'xhigh' : 'high' }), normal: () => ({ model: '', effort: '' }) }[k];
+  const am = Object.fromEntries(AGENTS.map((a) => [a, pick(a)]));
+  try {
+    await api(`/api/sessions/${S.sid}/settings`, { method: 'PATCH', body: JSON.stringify({ agent_models: am }) });
+    S.sess = await api(`/api/sessions/${S.sid}`); S.soDraft = null; keepDraft(); renderComposer(); renderHeader();
+    toast({ fast: 'سريع: موديلات أسرع وeffort منخفض من المكالمة الجاية.', normal: 'عادي: زي الإعدادات من المكالمة الجاية.', deep: 'عميق: effort عالي من المكالمة الجاية.' }[k]);
+  } catch (e) { toast(e.message, true); }
+}
+function contextOf(s, events, limit = 8) {
+  const msgs = events.filter((e) => (e.type === 'user.message' || e.type === 'agent.message') && e.body && e.body.text).slice(-limit);
+  return msgs.map((e) => `${e.type === 'user.message' ? 'طارق' : LABEL[e.sender] || e.sender}: ${stripContract(e.body.text).replace(/\s+/g, ' ').slice(0, 600)}`).join('\n');
+}
+async function asWork() {
+  const text = (($('box') && $('box').value) || '').trim();
+  if (!text) { toast('اكتب المطلوب الأول، وبعدين «اعمله كشغل متقسم».', true); return; }
+  const s = S.sess, st = s.settings || {};
+  const files = (s.artifacts || []).slice(-12).map((a) => a.name).join('، ');
+  const request = `${text}\n\n---\nسياق من محادثة «${s.title || ''}» (Agent Studio):\n${contextOf(s, S.events)}${files ? `\nملفات المحادثة: ${files}` : ''}`;
+  const crit = (projects().find((x) => x.name === s.project) || {}).criteria || '';
+  try {
+    const r = await post('/api/sessions', { request, mode: 'team', coordinator: 'auto', attachments: [], acceptance: (s.brief && s.brief.acceptance) || crit,
+      settings: { modes: st.modes, web: !!st.web, agent_models: st.agent_models || {} }, sensitive: !!s.sensitive, unenforced_ack: true });
+    if (s.project) { try { await api(`/api/sessions/${r.id}`, { method: 'PATCH', body: JSON.stringify({ project: s.project }) }); } catch (_) {} }
+    clearTimeout(dT); if ($('box')) $('box').value = ''; pref('draft.' + S.sid, null); S.draft = '';
+    toast('بدأ شغل متقسم في محادثة جديدة فيها السياق');
+    await loadSessions(); openSession(r.id);
+  } catch (e) { toast(e.message, true); }
+}
+// a call with no activity for a while
+const STUCK_AFTER = 600;
+function idleFor(taskId, started) {
+  let last = started || 0;
+  for (let i = S.events.length - 1; i >= 0; i--) { const e = S.events[i]; if (e.task_id === taskId) { last = Math.max(last, e.ts); break; } }
+  return last ? Date.now() / 1000 - last : 0;
+}
+S.stuckSeen = new Set();
+setInterval(() => {
+  const s = S.sess; if (!s) return;
+  let changed = false;
+  for (const t of (s.tasks || []).filter((x) => x.status === 'running')) {
+    if (idleFor(t.id, t.started) >= STUCK_AFTER && !S.stuckSeen.has(t.id)) { S.stuckSeen.add(t.id); changed = true; notify(`${LABEL[t.agent]} ممكن يكون علِق`, `مفيش نشاط من 10 دقايق في «${s.title || ''}»`, s.id); }
+  }
+  if (changed) scheduleRender();
+}, 30000);
+// summary of where things stand, from the agents' own reports
+function summaryCard() {
+  const s = S.sess; if (!s || (s.live && s.live.busy)) return '';
+  const m = boardModel(S.events), who = Object.keys(m.latest);
+  if (!who.length) return '';
+  const lines = who.map((a) => `<li dir="auto"><b>${esc(LABEL[a] || a)}:</b> ${esc(String(m.latest[a].summary || '(من غير ملخص)').slice(0, 180))}</li>`).join('');
+  const next = m.next ? (m.next.who === 'tarek' ? '<b>الدور عليك.</b>' : `اللي بعده: <b>${esc(LABEL[m.next.who] || m.next.who)}</b>.`) : '';
+  return `<section class="card sumcard" aria-label="الخلاصة"><h3>الخلاصة لحد دلوقتي</h3><ul>${lines}</ul>
+    <div class="sub">${m.open.length ? `${m.open.length} حاجة لسه مفتوحة (شوف اللوحة). ` : 'مفيش حاجة مفتوحة. '}${next} من تقارير الـ agents نفسهم.</div></section>`;
+}
+// files: live view (sandboxed) and compare with the previous version
+const VIEWABLE_RX = /\.(html?|svg|pdf|png|jpe?g|gif|webp)$/i;
+function prevOf(a) {
+  return ((S.sess && S.sess.artifacts) || []).filter((x) => x.name.toLowerCase() === a.name.toLowerCase() && (x.version || 0) < (a.version || 0))
+    .sort((x, y) => (y.version || 0) - (x.version || 0))[0] || null;
+}
+async function viewFile(id) {
+  const a = ((S.sess && S.sess.artifacts) || []).find((x) => x.id === id) || {};
+  try {
+    const r = await post(`/api/artifacts/${id}/view-ticket`);
+    const pdf = /\.pdf$/i.test(a.name || '');
+    modal(a.name || 'عرض', `<iframe class="viewer" src="${esc(r.url)}" title="${esc(a.name || '')}"${pdf ? '' : ' sandbox="allow-scripts"'} referrerpolicy="no-referrer"></iframe>
+      <p class="sub">الملف بيشتغل هنا معزول: من غير نت ومن غير وصول للبرنامج.</p>`,
+      `<a class="tbtn" href="${withToken(`/api/artifacts/${id}/download`)}" download>تنزيل</a>`);
+    document.querySelector('.modal').classList.add('wide');
+  } catch (e) { toast(e.message, true); }
+}
+function lineDiff(a, b) {
+  const n = a.length, m = b.length;
+  if (n * m > 4e6) return [...a.map((t) => ['-', t]), ...b.map((t) => ['+', t])];
+  const L = Array.from({ length: n + 1 }, () => new Uint32Array(m + 1));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) L[i][j] = a[i] === b[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+  const out = []; let i = 0, j = 0;
+  while (i < n && j < m) { if (a[i] === b[j]) { out.push([' ', a[i]]); i++; j++; } else if (L[i + 1][j] >= L[i][j + 1]) out.push(['-', a[i++]]); else out.push(['+', b[j++]]); }
+  while (i < n) out.push(['-', a[i++]]); while (j < m) out.push(['+', b[j++]]);
+  return out;
+}
+async function diffFiles(newId, oldId) {
+  try {
+    const [nw, od] = await Promise.all([api(`/api/artifacts/${newId}/preview`), api(`/api/artifacts/${oldId}/preview`)]);
+    if (nw.kind !== 'text' || od.kind !== 'text') { toast('المقارنة للملفات النصية بس (md، txt، csv، json، py…).', true); return; }
+    const arts = (S.sess && S.sess.artifacts) || [], A = arts.find((x) => x.id === newId) || {}, B = arts.find((x) => x.id === oldId) || {};
+    const d = lineDiff(od.text.split('\n'), nw.text.split('\n'));
+    const add = d.filter((x) => x[0] === '+').length, del = d.filter((x) => x[0] === '-').length;
+    let h = '', same = [];
+    const flushSame = () => { if (same.length > 6) h += same.slice(0, 2).map((t) => `<div class="dl">${esc(t)}</div>`).join('') + `<div class="dl gap">… ${same.length - 4} سطر زي ما هما …</div>` + same.slice(-2).map((t) => `<div class="dl">${esc(t)}</div>`).join(''); else h += same.map((t) => `<div class="dl">${esc(t)}</div>`).join(''); same = []; };
+    for (const [k, t] of d) { if (k === ' ') { same.push(t); continue; } flushSame(); h += `<div class="dl ${k === '+' ? 'add' : 'del'}">${k} ${esc(t)}</div>`; }
+    flushSame();
+    modal(`${A.name || ''}: v${B.version} ← v${A.version}`, `<p class="sub">${add} سطر اتضاف، و${del} سطر اتشال.</p><div class="diff" dir="auto">${h || '<div class="dl">مفيش فرق.</div>'}</div>`);
+    document.querySelector('.modal').classList.add('wide');
+  } catch (e) { toast(e.message, true); }
+}
+// proposals: write an approved decision to the shared memory
+function remembered(pid) { return S.events.some((e) => e.type === 'proposal.remembered' && (e.meta || {}).proposal_id === pid); }
+async function rememberProposal(pid, btn) {
+  btn.disabled = true;
+  try { const r = await post(`/api/sessions/${S.sid}/proposals/${pid}/remember`); toast(r.duplicate ? 'كان محفوظ قبل كده في الذاكرة المشتركة' : 'اتحفظ في الذاكرة المشتركة (.ai-context)'); scheduleRefresh(); }
+  catch (e) { toast(PERR[e.code] || e.message, true); btn.disabled = false; }
+}
+// templates for recurring work: built in, plus Tarek's own (kept on this computer)
+const BUILTIN_TPL = [
+  { name: 'هيكل قسم', mode: 'team', text: 'ارسم هيكل قسم ___ من آخر SAP sheet: الأقسام، والمسميات، والدرجات، وخطوط التبعية. طلّع ملف Excel وملخص صفحة واحدة للمدير.', acceptance: 'مطابق لآخر SAP sheet؛ المسميات حسب معايير المسميات المعتمدة؛ الدرجات الجديدة F1..X2؛ أي كود قديم يتعلّم عليه' },
+  { name: 'مراجعة سياسة', mode: 'review', text: 'راجع السياسة المرفقة: الثغرات، والتناقضات، والمخاطر، واقترح التعديلات بصيغة سياسة مش إجراءات.', acceptance: 'كل ملحوظة بمرجع البند؛ صياغة سياسة مش إجراءات؛ من غير تصنيفات مخترعة' },
+  { name: 'مسودة إيميل', mode: 'direct', text: 'اكتب إيميل قصير لـ ___ عن ___.', acceptance: 'يبدأ بـ Hello؛ قصير جدًا؛ لينك مش مرفق؛ من غير أي التزام بالنيابة عني' },
+  { name: 'تحديث OKR', mode: 'team', text: 'جهّز تحديث OKR لـ ___ من الملف المرفق: الإنجاز، والمخاطر، والخطوات الجاية.', acceptance: 'الأرقام من الملف بالظبط؛ أسماء الوظائف مش الأشخاص' },
+  { name: 'مراجعة كود', mode: 'review', text: 'راجع التغيير ده في ___: الأخطاء، والأمان، والاختبارات الناقصة. الحكم في سطر، وبعدين الأسباب.', acceptance: 'كل ملحوظة بمكانها في الكود ومثال يفشل' },
+];
+function userTemplates() { try { return JSON.parse(pref('templates') || '[]'); } catch (_) { return []; } }
+function allTemplates() { return [...BUILTIN_TPL.map((t) => ({ ...t, builtin: true })), ...userTemplates()]; }
+function templatesRow() {
+  const all = allTemplates();
+  return `<div class="tpls" role="group" aria-label="قوالب"><span class="sub">قوالب:</span>${all.map((t, i) => `<span class="tpl"><button type="button" data-tpl="${i}" title="${esc(t.text)}">${esc(t.name)}</button>${t.builtin ? '' : `<button type="button" class="x" data-tpl-del="${i - BUILTIN_TPL.length}" aria-label="امسح القالب ${esc(t.name)}">×</button>`}</span>`).join('')}</div>`;
+}
+function useTemplate(i) {
+  const t = allTemplates()[i]; if (!t) return;
+  S.draft = t.text; if ($('box')) $('box').value = t.text; saveDraftValue();
+  S.newOpts = { ...(S.newOpts || defaultOpts()), mode: t.mode || 'auto', acceptance: t.acceptance || '' };
+  renderNewBox(); previewRoute();
+  const b = $('box'); if (b) { b.focus(); const k = b.value.indexOf('___'); if (k >= 0) b.setSelectionRange(k, k + 3); }
+  toast(`القالب «${t.name}»: طريقة الشغل والشروط اتظبطوا، كمّل الفراغات.`);
+}
+function saveTemplate() {
+  keepDraft(); readOpts();
+  if (!S.draft.trim()) { toast('اكتب الطلب الأول، وبعدين احفظه كقالب.', true); return; }
+  modal('احفظ كقالب', `<label class="sr" for="tplName">اسم القالب</label><input id="tplName" type="text" dir="auto" maxlength="40" placeholder="اسم قصير" style="width:100%;padding:8px;border:1px solid var(--line);border-radius:8px">
+    <p class="sub">هيتحفظ الطلب وطريقة الشغل وشروط الإجابة. حط ___ مكان أي حاجة بتتغير كل مرة.</p>`,
+    '<button class="tbtn" data-act="close-modal" type="button">إلغاء</button><button class="tbtn pri" data-act="savetpl-yes" type="button">احفظ</button>');
+  setTimeout(() => $('tplName') && $('tplName').focus(), 30);
+}
+function confirmSaveTemplate() {
+  const name = (($('tplName') || {}).value || '').trim(); if (!name) { toast('اكتب اسم للقالب', true); return; }
+  const o = S.newOpts || defaultOpts();
+  const list = userTemplates(); list.push({ name, text: S.draft, mode: o.mode, acceptance: o.acceptance || '' });
+  pref('templates', JSON.stringify(list.slice(-30))); closeModal(); renderNewBox(); toast('القالب اتحفظ');
+}
+function deleteTemplate(i) { const list = userTemplates(); list.splice(i, 1); pref('templates', JSON.stringify(list)); renderNewBox(); }
+// projects: a name and the criteria every answer in it must meet (kept in Settings)
+function newProject() {
+  modal('مشروع جديد', `<label style="display:block;margin-bottom:8px">اسم المشروع<input id="projName" type="text" dir="auto" maxlength="60" style="width:100%;padding:8px;border:1px solid var(--line);border-radius:8px"></label>
+    <label style="display:block">شروط ثابتة لأي إجابة في المشروع ده (اختياري)<textarea id="projCrit" rows="4" dir="auto" style="width:100%;padding:8px;border:1px solid var(--line);border-radius:8px" placeholder="مثلًا: مطابق لآخر SAP sheet؛ المسميات حسب المعايير؛ الدرجات الجديدة"></textarea></label>
+    <p class="sub">الـ agent اللي بيراجع الإجابة النهائية بيستخدم الشروط دي في كل محادثة جوه المشروع.</p>`,
+    '<button class="tbtn" data-act="close-modal" type="button">إلغاء</button><button class="tbtn pri" data-act="newproj-yes" type="button">احفظ</button>');
+  setTimeout(() => $('projName') && $('projName').focus(), 30);
+}
+async function saveProjects(list) { await api('/api/settings', { method: 'PUT', body: JSON.stringify({ projects: list }) }); S.appSt = await api('/api/settings'); }
+async function confirmNewProject() {
+  const name = (($('projName') || {}).value || '').trim(); if (!name) { toast('اكتب اسم المشروع', true); return; }
+  try { await saveProjects([...projects(), { name, criteria: ($('projCrit') || {}).value || '' }]); closeModal(); S.proj = name; pref('proj', name); renderSessList(); toast('المشروع اتعمل'); }
+  catch (e) { toast(e.message, true); }
+}
+function moveToProject(sid) {
+  const s = S.sessions.find((x) => x.id === sid) || (S.sess && S.sess.id === sid ? S.sess : {});
+  modal('انقل لمشروع', `<label style="display:block">المشروع${selHtml('moveProj', s.project || '', [['', 'من غير مشروع'], ...projects().map((x) => [x.name, x.name])])}</label>
+    <label style="display:block;margin-top:8px">أو مشروع جديد<input id="moveProjNew" type="text" dir="auto" maxlength="60" style="width:100%;padding:8px;border:1px solid var(--line);border-radius:8px"></label>`,
+    `<button class="tbtn" data-act="close-modal" type="button">إلغاء</button><button class="tbtn pri" data-act="moveproj-yes" data-for="${esc(sid)}" type="button">انقل</button>`);
+}
+async function confirmMoveProject(sid) {
+  const fresh = (($('moveProjNew') || {}).value || '').trim();
+  const name = fresh || ($('moveProj') || {}).value || '';
+  try {
+    if (fresh && !projects().some((x) => x.name.toLowerCase() === fresh.toLowerCase())) await saveProjects([...projects(), { name: fresh, criteria: '' }]);
+    await api(`/api/sessions/${sid}`, { method: 'PATCH', body: JSON.stringify({ project: name }) });
+    closeModal(); if (S.sess && S.sess.id === sid) S.sess.project = name; await loadSessions(); renderWs(true); toast(name ? `اتنقلت لـ «${name}»` : 'اتشالت من المشروع');
+  } catch (e) { toast(e.message, true); }
+}
+// continue in a new conversation that starts with this one's context
+async function continueInNew(sid) {
+  let s = S.sess && S.sess.id === sid ? S.sess : null, evs = s ? S.events : null;
+  try { if (!s) { s = await api(`/api/sessions/${sid}`); evs = await api(`/api/sessions/${sid}/events`); } } catch (e) { toast(e.message, true); return; }
+  const fin = [...evs].reverse().find((e) => e.type === 'final.result') || [...evs].reverse().find((e) => e.type === 'agent.message' && e.body && e.body.text);
+  const req = (s.original_brief && s.original_brief.request) || '';
+  const files = (s.artifacts || []).slice(-12).map((a) => a.name).join('، ');
+  const draft = `كمّل على محادثة «${s.title || ''}».\n\nالطلب الأصلي:\n${req.slice(0, 800)}\n\nآخر نتيجة:\n${stripContract((fin && fin.body && fin.body.text) || '').slice(0, 1500)}${files ? `\n\nالملفات: ${files}` : ''}\n\nالمطلوب دلوقتي: `;
+  pref('draft.new', draft);
+  S.newOpts = { ...defaultOpts(), project: s.project || '', acceptance: (projects().find((x) => x.name === s.project) || {}).criteria || '' };
+  newConversation();
+  setTimeout(() => { const b = $('box'); if (b) { b.focus(); b.setSelectionRange(b.value.length, b.value.length); b.scrollTop = b.scrollHeight; } }, 60);
+}
+// notifications (this computer; Electron shows them as Windows notifications)
+S.notify = pref('notify') === '1';
+async function toggleNotify() {
+  if (S.notify) { S.notify = false; pref('notify', '0'); toast('الإشعارات اتقفلت'); renderInbox(); return; }
+  if (!('Notification' in window)) { toast('الإشعارات مش متاحة هنا', true); return; }
+  const p = Notification.permission === 'granted' ? 'granted' : await Notification.requestPermission();
+  if (p !== 'granted') { toast('الإشعارات ماتسمحتش', true); return; }
+  S.notify = true; pref('notify', '1'); toast('الإشعارات شغالة'); renderInbox();
+}
+function notify(title, body, sid) {
+  if (!S.notify || !('Notification' in window) || Notification.permission !== 'granted') return;
+  if (!document.hidden && sid && S.sid === sid && S.view === 'session') return;
+  try { const n = new Notification(title, { body, tag: (sid || 'studio') + title }); n.onclick = () => { window.focus(); if (sid) openSession(sid); n.close(); }; } catch (_) {}
+}
+function statusNotice(x, was) {
+  const t = x.title || 'محادثة';
+  if (ACTIVE.includes(was) && !ACTIVE.includes(x.status)) notify(`خلصت: ${t}`, statusWord(x)[0], x.id);
+  else if (x.status === 'awaiting_confirmation') notify(`مستنية تأكيدك: ${t}`, 'الخطة محتاجة موافقتك قبل ما تبدأ', x.id);
+}
+// everything waiting on Tarek, across all conversations
+async function loadInbox() {
+  const prev = S.inbox ? S.inbox.count : null;
+  try { S.inbox = await api('/api/inbox'); } catch (_) { return; }
+  if (prev != null && S.inbox.count > prev) notify('حاجة جديدة مستنياك', `${S.inbox.count} حاجة مستنية قرارك في Agent Studio`, '');
+  renderInbox(); renderRailState();
+  if (S.view === 'home' && $('homeKpis')) renderHomeLists();
+}
+function renderInbox() {
+  const box = $('homeInbox'); if (!box || S.view !== 'home') return;
+  const ib = S.inbox || { waiting: [], proposals: [], failed: [], count: 0 };
+  const nbtn = `<button class="tbtn" data-act="notify" type="button" aria-pressed="${S.notify}">${S.notify ? 'الإشعارات شغالة' : 'شغّل الإشعارات'}</button>`;
+  if (!ib.count) { box.innerHTML = `<div class="sec-h"><h3>مستنياك</h3><span class="sub">مفيش حاجة مستنياك دلوقتي.</span>${nbtn}</div>`; return; }
+  const WS = { awaiting_confirmation: 'مستنية تأكيدك قبل ما تبدأ', paused: 'متوقفة مؤقتًا', interrupted: 'اتقطعت لما البرنامج اتقفل' };
+  const rows = [
+    ...ib.waiting.map((w) => `<button class="ibx w" type="button" data-inbox-open="${esc(w.session_id)}|props"><b dir="auto">${esc(w.title || 'محادثة')}</b><span>${esc(WS[w.status] || w.status)}</span></button>`),
+    ...ib.proposals.map((p) => `<button class="ibx w" type="button" data-inbox-open="${esc(p.session_id)}|props"><b dir="auto">${esc(p.title || 'اقتراح')}</b><span>اقتراح من ${esc(LABEL[p.author] || p.author || '')} · ${esc(p.session_title || '')}</span></button>`),
+    ...ib.failed.map((f) => `<button class="ibx bad" type="button" data-inbox-open="${esc(f.session_id)}|"><b>${esc(LABEL[f.agent] || f.agent)} ${esc(TASK_WORD[f.status] || f.status)}</b><span dir="auto">${esc(f.session_title || '')} · ${esc(when(f.ended || 0))}</span></button>`),
+  ];
+  box.innerHTML = `<div class="sec-h"><h3>مستنياك (${ib.count})</h3>${nbtn}</div><div class="inbox">${rows.join('')}</div>`;
+}
+// usage per agent: today and the last 7 days
+async function loadUsage() { try { S.usage = await api('/api/usage'); } catch (_) { return; } renderUsage(); }
+setInterval(() => { if (S.view === 'home') loadUsage(); }, 60000);
+function renderUsage() {
+  const box = $('homeUsage'); if (!box || S.view !== 'home') return;
+  if (!S.usage) { box.innerHTML = ''; loadUsage(); return; }
+  const u = S.usage, lim = S.limits || {};
+  const cell = (x) => x ? `${x.calls} مكالمة · ${dur(x.seconds)}${x.tokens ? ` · ${Math.round(x.tokens / 1000).toLocaleString('en')}K tokens` : ''}` : '–';
+  box.innerHTML = `<div class="sec-h"><h3>الاستهلاك</h3><span class="sub">من سجل المكالمات على الجهاز ده؛ الـ tokens زي ما كل agent قال.</span></div>
+    <div class="usage"><table class="plain"><tr><th>Agent</th><th>النهارده</th><th>آخر 7 أيام</th><th>الحد</th></tr>${AGENTS.map((a) => `<tr><td><b>${LABEL[a]}</b></td><td>${cell(u.today[a])}</td><td>${cell(u.week[a])}</td><td>${lim[a] ? `<span class="badge warn">خلص لحد ${esc(new Date(lim[a].until * 1000).toLocaleString('ar-EG', { weekday: 'short', hour: '2-digit', minute: '2-digit' }))}</span>` : '<span class="badge ok">متاح</span>'}</td></tr>`).join('')}</table></div>`;
+}
+
 // ---------------------------------------------------------------- events
 document.addEventListener('click', async (ev) => {
   const t = ev.target.closest('button, a');
@@ -1242,6 +1539,14 @@ document.addEventListener('click', async (ev) => {
   if (!t || t.closest('.rich')) return;     // inside rendered agent text only ordinary link navigation happens
   const d = t.dataset;
   if (d.pal != null) return runPal(Number(d.pal));
+  if (d.speed) return setSpeed(d.speed);
+  if (d.view) return viewFile(d.view);
+  if (d.diff) { const [n, o] = d.diff.split('|'); return diffFiles(n, o); }
+  if (d.remember) return rememberProposal(d.remember, t);
+  if (d.tpl != null) return useTemplate(Number(d.tpl));
+  if (d.tplDel != null) { deleteTemplate(Number(d.tplDel)); return; }
+  if (d.projFilter != null) { S.proj = d.projFilter; pref('proj', S.proj || null); renderSessList(); return; }
+  if (d.inboxOpen) { const [sid, tab] = d.inboxOpen.split('|'); await openSession(sid); if (tab) setWs(true, tab); return; }
   if (d.mention) return pickMention(d.mention);
   if (d.kpi != null) { S.kpi = S.kpi === d.kpi || d.kpi === 'all' ? '' : d.kpi; renderSessList(); return; }
   if (d.sessMenu) { S.menuFor = S.menuFor === d.sessMenu ? null : d.sessMenu; renderSessList(); return; }
@@ -1251,6 +1556,8 @@ document.addEventListener('click', async (ev) => {
     if (d.sessAct === 'pin') { try { await api(`/api/sessions/${sid}`, { method: 'PATCH', body: JSON.stringify({ pinned: !s.pinned }) }); loadSessions(); } catch (e) { toast(e.message, true); } return; }
     if (d.sessAct === 'rename') return renameSession(sid);
     if (d.sessAct === 'delete') return deleteSessions([sid]);
+    if (d.sessAct === 'project') return moveToProject(sid);
+    if (d.sessAct === 'continue') return continueInNew(sid);
   }
   if (t.id === 'btnSelect') { S.selecting = !S.selecting; S.selected = new Set(); S.menuFor = null; renderSessList(); return; }
   if (t.id === 'btnSelAll') { S.selected = S.selected.size === S.sessions.length ? new Set() : new Set(S.sessions.map((s) => s.id)); renderSessList(); return; }
@@ -1331,6 +1638,13 @@ document.addEventListener('click', async (ev) => {
     case 'copy-final': { const f = model().final; copyText(stripContract((f && f.body && f.body.text) || ''), 'الإجابة النهائية اتنسخت'); return; }
     case 'save-settings': return saveSettings();
     case 'pin-yes': return confirmPin();
+    case 'aswork': return asWork();
+    case 'savetpl': return saveTemplate();
+    case 'savetpl-yes': return confirmSaveTemplate();
+    case 'newproj': return newProject();
+    case 'newproj-yes': return confirmNewProject();
+    case 'moveproj-yes': return confirmMoveProject(d.for);
+    case 'notify': return toggleNotify();
     case 'delete':
       modal('تمسح المحادثة دي؟', '<p>هتتشال من Agent Studio. الملفات اللي اتحفظت بتفضل في فولدر الملفات، ونسخة كل agent بتفضل في التاريخ بتاعه.</p>',
         '<button class="tbtn" data-act="close-modal" type="button">سيبها</button><button class="tbtn stop" data-act="delete-yes" type="button">امسح</button>');
@@ -1357,7 +1671,7 @@ document.addEventListener('input', (ev) => {
     el.style.height = 'auto'; el.style.height = Math.min(el.scrollHeight, 220) + 'px';
     el.setAttribute('dir', dirOf(el.value) === 'rtl' ? 'rtl' : 'auto');
     updateMentionPop();
-    if ($('msgHint')) $('msgHint').textContent = composerHint();
+    if ($('msgHint')) $('msgHint').textContent = composerHint(); if ($('sendBtn') && !S.hold) $('sendBtn').textContent = sendLabel();
     clearTimeout(dT); dT = setTimeout(saveDraft, 300);
     if (!S.sid) previewRoute();
   }
