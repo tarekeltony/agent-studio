@@ -444,7 +444,7 @@ def test_pin_and_rename_do_not_count_as_activity():
     wait_any(sid)
     before = next(x for x in c.get("/api/sessions", headers=H).json() if x["id"] == sid)["updated"]
     r = c.patch(f"/api/sessions/{sid}", json={"pinned": True, "title": "  My   renamed chat "}, headers=H)
-    assert r.status_code == 200 and r.json() == {"id": sid, "title": "My renamed chat", "pinned": True}
+    assert r.status_code == 200 and r.json() == {"id": sid, "title": "My renamed chat", "pinned": True, "project": ""}
     s = next(x for x in c.get("/api/sessions", headers=H).json() if x["id"] == sid)
     assert s["pinned"] == 1 and s["title"] == "My renamed chat" and s["updated"] == before
     assert c.patch(f"/api/sessions/{sid}", json={"title": "   "}, headers=H).status_code == 400
