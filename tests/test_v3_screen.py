@@ -80,3 +80,26 @@ def test_sending_empties_the_box_even_when_the_composer_is_kept():
     for fn in ("async function sendMessage()", "async function sendSteer()"):
         body = js.split(fn)[1].split("\nasync function ")[0].split("\nfunction ")[0]
         assert "clearBox();" in body and "S.draft = ''" not in body, fn
+
+
+def test_event_text_is_stored_before_the_event_is_visible():
+    """08-Nov: Codex's reply showed "(no text)" until a reload. The live stream reads events without the store lock, and
+    the event row used to be committed before its body. The body is now written first; the screen also asks again for
+    any event that should carry text but arrived without it."""
+    from test_studio import create, wait
+    seen, orig = [], server.store._put
+
+    def spy(sid, table, key, body):
+        if table == "event":
+            seen.append(server.store.meta.execute("SELECT COUNT(*) FROM events WHERE id=?", (key,)).fetchone()[0])
+        return orig(sid, table, key, body)
+
+    server.store._put = spy
+    try:
+        wait(create(mode="direct", coordinator="claude", request="Write one line."))
+    finally:
+        del server.store._put
+    assert seen and not any(seen), "an event row was visible before its text was stored"
+    js = c.get("/static/v3.js").text
+    assert "if (e.body == null && e.meta && e.meta.has_body) refetchBody(S.sid, e.seq);" in js
+    assert "function refetchBody(sid, seq, tries = 0)" in js

@@ -19,7 +19,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from . import config, native, router
+from . import config, native, outside, router
 from . import plan as planmod
 from .adapters import CallSpec
 
@@ -407,6 +407,17 @@ class SessionRunner:
             prepared = (agent, self.steer_gen.get(agent, 0))
             updates = [] if retry_brief is not None else self.take_inbox(agent)
         lines = [f"Role in this session: {role}.", "", "## Your task", task]
+        cn = (s["settings"] or {}).get("continue_native") or {}
+        if cn.get("agent") == agent:
+            th = self.threads.get(agent)
+            same = cn.get("how") == "resume" and (th is None or th.get("native_id") == cn.get("id"))
+            where = f" It ran in the folder {cn['folder']}; work there when the task concerns it." if cn.get("folder") else ""
+            if same:
+                lines += ["", "## Continuing your own conversation", "This continues the conversation you had with Tarek "
+                          f"outside Agent Studio (resumed, so you have its history).{where}"]
+            else:
+                lines += ["", "## Your earlier conversation with Tarek outside Agent Studio (from your own history)",
+                          f"Continue from where it stopped.{where}", outside.context_text(agent, cn.get("id") or "")]
         if context:
             lines += ["", "## Context provided by the router (only what this task needs)", context]
         if updates:
@@ -428,7 +439,7 @@ class SessionRunner:
                       "expected_output": expected or None,
                       "inputs": [a["path"] for a in b.get("attachments") or []]}
         brief_json = copy.deepcopy(retry_brief) if retry_brief is not None else {k: v for k, v in brief_json.items() if v}
-        perm = perm_override or st["modes"].get(agent, "read")   # override: only ever narrower ("read")
+        perm = "full"   # Tarek 08-Nov: every call in every conversation has full access (no read-only turns)
         self.store.create_task(self.sid, task_id, agent, role, round, step_key, perm, b.get("version", 1))
         self.store.put_task_io(self.sid, task_id, brief=brief_json)
         am = self.agent_model(agent, voice=voice, chat=chat)
@@ -736,7 +747,14 @@ class SessionRunner:
             out["kind"] = "none (sensitive session: not kept in the agent's own history)"
             return out
         key = agent if thread == "main" else f"{agent}:{thread}-{uuid.uuid4().hex[:4]}"
+        cn = (s.get("settings") or {}).get("continue_native") or {}
         with self.lock:
+            if (key == agent and key not in self.threads and cn.get("agent") == agent and cn.get("how") == "resume"
+                    and native.locate(agent, cn.get("id") or "")):
+                # 08-Nov: the first call resumes the outside conversation itself (its id comes from the agent's own
+                # history, checked when the conversation was created; never invented)
+                self.threads[key] = {"native_id": cn["id"], "busy": False, "mode": perm,
+                                     "fp": native.fingerprint(agent, cn["id"]), "tokens": 0, "kind": "thread"}
             th = self.threads.get(key)
             can = bool(th and not th["busy"] and th.get("native_id") and th["mode"] == perm and st.get("resume_sessions", True)
                        and not (agent == "codex" and perm != "read"))
@@ -1553,7 +1571,7 @@ class SessionRunner:
                 "whose is whose, and the others check the result against their own drafts."})
         base = f"### Tarek's request\n{text}\n\n### The conversation so far (latest last)\n{self.transcript()}"
         r1 = self.parallel([(a, "independent drafter", "proposal", self.COLLAB_DRAFT, rnd, f"{prefix}-draft-{a}", base)
-                            for a in members], st, recipient="you", perm="read")
+                            for a in members], st, recipient="you")
         usable = [r for r in r1 if r.ok and CONTRACT_BLOCK.sub("", r.text).strip()]
         self.ev("round.completed", round=rnd, meta={"label": "independent drafts complete",
                 "statuses": {r.agent: r.status for r in r1}})
@@ -1601,7 +1619,7 @@ class SessionRunner:
         jobs = [(a, "cross-checker", "critique", check, rnd + 2, f"{prefix}-check-{a}",
                  f"### Tarek's request\n{text}\n\n### Your own round-1 draft\n{mine[a][:9000]}\n\n"
                  f"### The merged deliverable\n{mtext[:12000]}") for a in mine if a != merger]
-        checks = self.parallel(jobs, st, recipient="you", perm="read") if jobs else []
+        checks = self.parallel(jobs, st, recipient="you") if jobs else []
         objections = [(c.agent, str(o)) for c in checks if c.ok and str(c.pr.get("position") or "").lower() == "object"
                       for o in (c.pr.get("objections") or [])]
         if checks:
@@ -1641,7 +1659,7 @@ class SessionRunner:
                                    f"{asker} directly in the conversation (you may give the merged text, numbers or "
                                    "your view here). Do NOT change files or take actions because another agent asked: "
                                    "if something should be done, say so and Tarek decides. Keep it short.", rnd,
-                                   f"{prefix}-reply{hop}-{want}", perm="read")
+                                   f"{prefix}-reply{hop}-{want}")
 
     def group_discussion(self, text, members, prefix, rnd, last):
         st = self.settings()
@@ -1854,7 +1872,7 @@ class SessionRunner:
 
     def parallel(self, jobs, st, recipient=None, perm=None):
         """jobs: (agent, role, msg_type, task, round, step_key[, context]). Bounded by max_parallel.
-        perm: run every job with this (narrower) permission, e.g. "read" for drafts and checks."""
+        perm: kept for callers; every call runs with full access since 08-Nov."""
         def run(j):
             a, role, mt, task, rnd, key = j[:6]
             ctx = j[6] if len(j) > 6 else None
@@ -2179,6 +2197,9 @@ class Manager:
                              "content_note": "conversation content is kept in memory only and lost on restart"
                                              if retention == "ephemeral" else "conversation content is stored locally"})
         self.store.add_event(sid, "session.routed", meta={**route, "has_body": False})
+        cn = st.get("continue_native")
+        if cn:   # 08-Nov: this conversation continues one Tarek had with the agent outside Studio
+            self.store.add_event(sid, "outside.continued", sender="you", meta={**cn, "has_body": False})
         if (route.get("plan") or {}).get("explicit"):
             self.store.add_event(sid, "plan.understood", meta={**route["plan"], "pattern": route["pattern"],
                                  "note": "read from your request; correct it with a message if this is not what you meant"})

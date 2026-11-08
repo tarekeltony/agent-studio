@@ -115,7 +115,7 @@ async function loadHealth() {
   renderHomeLists();
   if (!S.models) loadModels().then(() => { if (S.sess) scheduleRender(); });
 }
-function fullStanding() { return !S.appSt || S.appSt.full_access_standing !== false; }
+function fullStanding() { return true; }   // Tarek 08-Nov: full access in every conversation, no read-only option
 function draftKey() { return 'draft.' + (S.view === 'session' && S.sid ? S.sid : 'new'); }
 function saveDraft() { const b = $('box'); if (!b) return; S.draft = b.value; pref(draftKey(), S.draft || null); const n = $('draftNote'); if (n) n.textContent = S.draft ? 'المسودة محفوظة' : ''; }
 // After a send: empty the box itself. renderComposer keeps the existing textarea while nothing around it changed
@@ -160,10 +160,58 @@ function connect() {
     const e = JSON.parse(m.data);
     if (e.seq <= S.lastSeq) return;
     S.lastSeq = e.seq; S.events.push(e);
-    if (VM.on && e.type === 'agent.message' && e.sender !== 'agy' && ['response', 'decision'].includes(e.msg_type || 'response') && e.seq > VM.fromSeq && e.body && e.body.text) VM.enqueue(e.sender, e.body.text, e.task_id);
+    speakIfDue(e);
+    if (e.body == null && e.meta && e.meta.has_body) refetchBody(S.sid, e.seq);
     if (e.type !== 'output.chunk') scheduleRefresh();
     scheduleRender();
   });
+}
+const VM_STREAM = new Map();
+function cleanSpoken(t) {
+  return String(t || '').replace(/`[\s\S]*?`/g, ' ').replace(/[^]+/g, ' ').replace(/[#*_~>\[\]()]/g, ' ').trim();
+}
+function speakIfDue(e) {
+  if (!VM.on || e.sender === 'agy') return;
+  if (e.type === 'output.chunk' && e.task_id && e.body && e.body.text) {
+    if (e.seq <= VM.fromSeq) return;
+    let st = VM_STREAM.get(e.task_id);
+    if (!st) { st = { buf: '', spokenCount: 0, sender: e.sender }; VM_STREAM.set(e.task_id, st); }
+    st.buf += e.body.text;
+    const clean = cleanSpoken(st.buf);
+    const m = clean.match(/^([\s\S]+?[.!?؟\n])\s+/);
+    if (m && st.spokenCount === 0) {
+      const firstSentence = m[1].trim();
+      if (firstSentence.length >= 8) {
+        st.spokenCount++;
+        VM.enqueue(e.sender || st.sender, firstSentence, e.task_id);
+      }
+    }
+  } else if (e.type === 'agent.message' && ['response', 'decision'].includes(e.msg_type || 'response') && e.seq > VM.fromSeq && e.body && e.body.text) {
+    const st = VM_STREAM.get(e.task_id);
+    if (st && st.spokenCount > 0) {
+      VM_STREAM.delete(e.task_id);
+      const clean = cleanSpoken(e.body.text);
+      const m = clean.match(/^[\s\S]+?[.!?؟\n]\s+([\s\S]+)$/);
+      const remainder = m ? m[1].trim() : '';
+      if (remainder) VM.enqueue(e.sender, remainder, e.task_id);
+    } else {
+      if (st) VM_STREAM.delete(e.task_id);
+      VM.enqueue(e.sender, e.body.text, e.task_id);
+    }
+  }
+}
+// Safeguard (08-Nov): an event that should carry text but reached the screen without it is fetched again, so a reply
+// never stays on screen as "(من غير نص)" until a reload, and the voice reader does not skip it.
+function refetchBody(sid, seq, tries = 0) {
+  setTimeout(async () => {
+    const e = S.sid === sid && S.events.find((x) => x.seq === seq);
+    if (!e || e.body) return;
+    try {
+      const fresh = (await api(`/api/sessions/${sid}/events?after=${seq - 1}`)).find((x) => x.seq === seq);
+      if (fresh && fresh.body) { e.body = fresh.body; e.content_retained = true; MODEL.k = ''; speakIfDue(e); scheduleRender(); return; }
+    } catch (_) {}
+    if (tries < 3) refetchBody(sid, seq, tries + 1);
+  }, [600, 1500, 4000, 10000][tries]);
 }
 let rT = null, fT = null;
 function scheduleRender() { if (rT) return; rT = requestAnimationFrame(() => { rT = null; renderConv(); renderHeader(); renderWs(); tickElapsed(); }); }
@@ -222,9 +270,10 @@ function noteFor(e) {
     case 'session.interrupted': return ['warn', 'البرنامج اتقفل وهي شغالة. مفيش حاجة هتتعاد لوحدها، والخطوات اللي خلصت محفوظة.'];
     case 'session.error': return ['bad', 'خطأ: ' + (m.error || '')];
     case 'limit.reached': return ['warn', m.note];
-    case 'native.user_continued': return ['warn', `محادثة ${LABEL[m.agent]} الأصلية اتكملت برّه Agent Studio، فبدأنا محادثة جديدة مربوطة.`];
+    case 'outside.continued': return ['', `${LABEL[m.agent]}: ده استكمال لمحادثتك معاه برّه البرنامج «${m.title || ''}»${m.how === 'resume' ? '، بنفس المحادثة وتاريخها' : '، ومعاه نص المحادثة اللي فاتت'}.`];
+    case 'native.user_continued': return ['warn', `${LABEL[m.agent]}: محادثته الأصلية اتكملت برّه Agent Studio، فبدأنا محادثة جديدة مربوطة.`];
     case 'native.mismatch': return ['warn', `${LABEL[m.agent]} رجّع رقم محادثة مختلف، واتسجّل لوحده.`];
-    case 'native.rollover': return ['', `محادثة ${LABEL[m.agent]} كبرت، فبدأنا محادثة جديدة مربوطة.`];
+    case 'native.rollover': return ['', `${LABEL[m.agent]}: محادثته كبرت، فبدأنا محادثة جديدة مربوطة بيها.`];
     case 'independence.at_risk': return ['warn', `${LABEL[m.agent]} لمس مكان فيه شغل agents تانيين في الجولة المستقلة، فاستقلالها مش مضمون.`];
     case 'consult.routed': return ['', `${LABEL[m.from]} سأل ${LABEL[e.recipient]} سؤال، والبرنامج وصّله.`];
     case 'consult.refused': return ['', 'طلب استشارة agent تاني ماتوصلش: ' + (m.reason || '')];
@@ -312,12 +361,12 @@ function setView(v) {
   S.draft = pref(draftKey()) || '';
   // only one message box on the page at a time: the home one or the conversation one
   if (v === 'home') { $('composer').innerHTML = ''; $('composer').dataset.key = ''; } else if ($('newBox')) { $('newBox').innerHTML = ''; }
-  $('vHome').hidden = v !== 'home'; $('vSession').hidden = v !== 'session'; $('vSettings').hidden = v !== 'settings';
+  $('vHome').hidden = v !== 'home'; $('vSession').hidden = v !== 'session'; $('vSettings').hidden = v !== 'settings'; $('vOutside').hidden = v !== 'outside';
   $('btnInsp').hidden = v !== 'session'; $('btnMore').hidden = v !== 'session';
   $('app').classList.toggle('insp-open', !!S.wsOpen && v === 'session');
   if (SMALL.matches) $('app').classList.remove('side-open');
   renderHeader(); renderSessList();
-  if (v === 'home') renderHome(); else if (S.sess) renderComposer();
+  if (v === 'home') renderHome(); else if (v === 'outside') renderOutside(); else if (S.sess) renderComposer();
 }
 function renderRailState() {
   const n = Math.max((S.inbox && S.inbox.count) || 0, pendingProposals().length + (S.sess && S.sess.status === 'awaiting_confirmation' ? 1 : 0));
@@ -385,6 +434,81 @@ function renderHomeBody() {
   $('homeRecent').innerHTML = recent.length ? `<h3>كمّل من مكانك</h3><div class="rows">${recent.map((s) => `<button class="row" type="button" data-sid="${esc(s.id)}"><span class="dot ${statusCls(s)}"></span><span class="t" dir="auto">${esc(cleanTitle(s.title))}</span><span class="s hide-sm">${s.project ? `<span class="projtag" dir="auto">${esc(s.project)}</span> ` : ''}${esc(statusWord(s)[0])}</span><span class="s">${esc(when(s.updated || s.created))}</span></button>`).join('')}</div>` : '';
   const a = (S.health && S.health.agents) || {}, lim = S.limits || {};
   $('homeAgents').innerHTML = AGENTS.map((x) => `<span><span class="dot ${!S.health ? 'mute' : a[x] && a[x].cli_found ? (lim[x] ? 'warn' : 'ok') : 'bad'}"></span>${LABEL[x]} <span dir="ltr">${esc(mtagText(agentModel(x).model, agentModel(x).effort))}</span>${lim[x] ? ' · خلص حده' : ''}</span>`).join('');
+}
+// ---------------------------------------------------------------- conversations held outside Agent Studio (08-Nov)
+// Read from each agent's own history (read-only). Continuing one starts a conversation here: Claude and agy resume
+// the same conversation; Codex starts a new session that is given the earlier conversation's text.
+S.out = { agent: '', q: '', auto: false, data: null, loading: false, open: '', detail: {}, draft: '' };
+const HOW_OUT = { resume: 'بيكمّل نفس المحادثة', context: 'جلسة جديدة ومعاها نص المحادثة' };
+function folderName(f) { const p = String(f || '').replace(/[\\/]+$/, '').split(/[\\/]/); return p[p.length - 1] || ''; }
+function openOutside() { setView('outside'); if (SMALL.matches) setSide(false); loadOutside(); }
+async function loadOutside() {
+  S.out.loading = true; renderOutside();
+  try { S.out.data = await api(`/api/outside?agent=${encodeURIComponent(S.out.agent)}&q=${encodeURIComponent(S.out.q)}&automated=${S.out.auto ? 1 : 0}`); }
+  catch (e) { S.out.data = { items: [], total: 0, automated_hidden: 0, error: e.message }; }
+  S.out.loading = false; renderOutside();
+}
+function outRow(it) {
+  const key = it.agent + '|' + it.id, open = S.out.open === key;
+  const sub = [folderName(it.folder), it.updated ? when(it.updated) : '', HOW_OUT[it.how]].filter(Boolean).join(' · ');
+  return `<div class="orow${open ? ' open' : ''}"><button class="row" type="button" data-oopen="${esc(key)}" aria-expanded="${open}">${av(it.agent)}<span class="t" dir="auto">${esc(it.title)}</span>${it.active ? '<span class="badge warn">مفتوحة دلوقتي برّه</span>' : '<span></span>'}<span class="s">${esc(sub)}</span></button>${open ? outDetail(it, S.out.detail[key]) : ''}</div>`;
+}
+function outDetail(it, det) {
+  const turns = det && det.turns ? det.turns.slice(-6) : [];
+  const body = !det ? '<p class="sub">بيحمّل…</p>' : det.error ? `<p class="sub">${esc(det.error)}</p>`
+    : turns.length ? turns.map((t) => `<div class="oturn ${t.role}"><b>${t.role === 'you' ? 'إنت' : esc(LABEL[it.agent])}</b><div dir="auto">${esc(t.text.length > 700 ? t.text.slice(0, 700) + '…' : t.text)}</div></div>`).join('')
+    : `<p dir="auto">${esc(it.first || '')}</p><p class="sub">agy بيحتفظ بمحادثاته بصيغته الخاصة، فهنا ملخصه بس؛ لما تكمّلها، agy بيكمّل المحادثة نفسها بتاريخها كله.</p>`;
+  const how = it.how === 'resume' ? `${LABEL[it.agent]} هيكمّل نفس المحادثة بتاريخها كله، بصلاحية كاملة.` : 'Codex مايقدرش يكمّل نفس الجلسة هنا، فهيبدأ جلسة جديدة ومعاه نص المحادثة اللي فاتت.';
+  return `<div class="odet">${it.folder ? `<div class="sub" dir="ltr">${esc(it.folder)}</div>` : ''}<div class="oturns">${body}</div>
+    ${it.active ? '<p class="warnline">المحادثة دي اتغيرت من شوية؛ لو لسه مفتوحة عند الـ agent، اقفلها هناك الأول.</p>' : ''}
+    <p class="sub">${esc(how)}</p>
+    <label class="sr" for="outText">اللي عايز تكمّل بيه</label><textarea id="outText" rows="3" dir="auto" placeholder="اكتب اللي عايز تكمّل بيه…">${esc(S.out.draft)}</textarea>
+    <div class="obar"><button class="btn primary" type="button" data-ocont="${esc(it.agent + '|' + it.id)}">كمّلها هنا</button></div></div>`;
+}
+function renderOutside() {
+  const v = $('vOutside'); if (!v || S.view !== 'outside') return;
+  const o = S.out, d = o.data;
+  const chips = [['', 'الكل'], ...AGENTS.map((a) => [a, LABEL[a]])].map(([k, l]) => `<button type="button" class="${o.agent === k ? 'on' : ''}" data-oagent="${k}" aria-pressed="${o.agent === k}">${esc(l)}</button>`).join('');
+  const hidden = d && d.automated_hidden ? d.automated_hidden : 0;
+  const list = !d ? '' : d.error ? `<p class="sub">${esc(d.error)}</p>` : d.items.length ? `<div class="rows">${d.items.map(outRow).join('')}</div>`
+    : `<p class="sub">${o.q ? 'مفيش محادثة فيها الكلام ده.' : 'مفيش محادثات من برّه البرنامج.'}</p>`;
+  const qFocus = document.activeElement && document.activeElement.id === 'outQ';
+  v.innerHTML = `<div class="out-wrap"><p class="lead">محادثاتك مع Claude وCodex وagy اللي اتعملت برّه Agent Studio، من تاريخ كل agent نفسه. البرنامج بيقرا التاريخ ده بس، ومابيغيّرش فيه حاجة. افتح واحدة وكمّلها هنا.</p>
+    <div class="out-bar"><span class="filters" role="group" aria-label="الـ agent">${chips}</span><input id="outQ" type="search" dir="auto" placeholder="دوّر في العناوين والفولدرات" value="${esc(o.q)}">
+      <label class="out-auto"><input id="outAuto" type="checkbox"${o.auto ? ' checked' : ''}> اعرض الجلسات الآلية كمان${!o.auto && hidden ? ` (${hidden})` : ''}</label></div>
+    ${o.loading && !d ? '<p class="sub">بيدوّر في تاريخ الـ agents…</p>' : ''}${list}</div>`;
+  if (qFocus) { const q = $('outQ'); q.focus(); q.setSelectionRange(q.value.length, q.value.length); }
+}
+async function loadOutDetail(k) {
+  const [a, id] = k.split('|');
+  try { S.out.detail[k] = await api(`/api/outside/${a}/${id}`); } catch (e) { S.out.detail[k] = { error: e.message }; }
+  renderOutside();
+  const t = $('outText'); if (t) t.focus();
+}
+async function continueOutside(k, btn) {
+  const [a, id] = k.split('|');
+  const text = (($('outText') && $('outText').value) || '').trim();
+  if (!text) { toast('اكتب الأول اللي عايز تكمّل بيه.', true); if ($('outText')) $('outText').focus(); return; }
+  btn.disabled = true;
+  try {
+    const r = await post('/api/sessions', { request: text, continue_native: { agent: a, native_id: id }, unenforced_ack: true });
+    S.out.draft = ''; await loadSessions(); openSession(r.id);
+  } catch (e) { toast(e.message, true); btn.disabled = false; }
+}
+let oT = null;
+function outsideEvents() {
+  const v = $('vOutside');
+  v.addEventListener('click', (e) => {
+    const t = e.target.closest('[data-oagent],[data-oopen],[data-ocont]'); if (!t) return;
+    if (t.dataset.oagent != null) { S.out.agent = t.dataset.oagent; S.out.open = ''; loadOutside(); return; }
+    if (t.dataset.oopen) { const k = t.dataset.oopen; S.out.open = S.out.open === k ? '' : k; renderOutside(); if (S.out.open && !S.out.detail[k]) loadOutDetail(k); return; }
+    if (t.dataset.ocont) continueOutside(t.dataset.ocont, t);
+  });
+  v.addEventListener('input', (e) => {
+    if (e.target.id === 'outText') S.out.draft = e.target.value;
+    if (e.target.id === 'outQ') { clearTimeout(oT); oT = setTimeout(() => { S.out.q = e.target.value.trim(); S.out.open = ''; loadOutside(); }, 300); }
+  });
+  v.addEventListener('change', (e) => { if (e.target.id === 'outAuto') { S.out.auto = e.target.checked; loadOutside(); } });
 }
 function renderHomeLists() { renderSessList(); if (S.view === 'home') renderHomeBody(); }
 // ---------------------------------------------------------------- sidebar: needs you, running, pinned, projects, recent
@@ -495,10 +619,8 @@ function renderNewPop(force) {
   p.innerHTML = `<h4>خيارات المحادثة الجديدة</h4>${optionsHtml()}`;
   if (!S.models && !S.modelsAsked) { S.modelsAsked = true; loadModels().then(() => renderNewPop(true)); }
 }
-function defaultOpts() { return { mode: 'auto', coordinator: 'auto', rounds: '', modes: Object.assign({ claude: 'full', codex: 'full', agy: 'full' }, (S.appSt && S.appSt.modes) || {}), web: S.appSt ? !!S.appSt.web : true, sensitive: false, sensAuth: '', nativeAuth: '', ack: false, acceptance: '',
+function defaultOpts() { return { mode: 'auto', coordinator: 'auto', rounds: '', modes: { claude: 'full', codex: 'full', agy: 'full' }, web: S.appSt ? !!S.appSt.web : true, sensitive: false, sensAuth: '', nativeAuth: '', ack: false, acceptance: '',
   models: { claude: { model: '', effort: '' }, codex: { model: '', effort: '' }, agy: { model: '', effort: '' } } }; }
-const ACCESS_OPTS = [['read', 'قراءة بس (مضمونة)'], ['work', 'يعمل ملفات في فولدره بس'], ['full', 'صلاحية كاملة (مش مضمونة)']];
-const ACCESS_WORD = { read: 'قراءة بس (مضمونة)', work: 'فولدره بس', full: 'صلاحية كاملة (مش مضمونة)' };
 const HOW_WORD = { group: 'دردشة جماعية: كل واحد يرد', direct: 'agent واحد يرد', handoff: 'واحد يعمل وواحد يراجع', review: 'مراجعة مستقلة', discussion: 'نقاش', team: 'تقسيم لمسارات شغل', auto: 'Auto' };
 function selHtml(id, val, opts) { return `<select id="${id}">${opts.map(([v, l]) => `<option value="${esc(v)}"${v === val ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select>`; }
 function modelPickers(prefix, values, defaultLabel) {
@@ -521,7 +643,6 @@ function readPickers(prefix) {
 async function loadModels() { try { S.models = await api('/api/models'); } catch (_) {} return S.models; }
 function optionsHtml() {
   const o = S.newOpts || (S.newOpts = defaultOpts());
-  const unenforced = fullStanding() ? [] : Object.entries(o.modes).filter(([a, m]) => m === 'full' || (a === 'codex' && m === 'work'));
   return `<div class="options" id="optsPanel">
     <label>طريقة شغلهم مع بعض${selHtml('optMode', o.mode, [['auto', 'Auto (المقترح)'], ['group', 'دردشة جماعية: كل واحد يرد'], ['direct', 'agent واحد يرد'], ['discussion', 'نقاش'], ['review', 'مراجعة مستقلة'], ['team', 'تقسيم لمسارات شغل']])}</label>
     <label>مين يكتب الإجابة النهائية${selHtml('optCoord', o.coordinator, [['auto', 'Auto'], ['claude', 'Claude'], ['codex', 'Codex'], ['agy', 'agy']])}</label>
@@ -529,8 +650,7 @@ function optionsHtml() {
     <label>المشروع${selHtml('optProject', o.project || '', [['', 'من غير مشروع'], ...projects().map((x) => [x.name, x.name])])}</label>
     <label>أقصى عدد مكالمات للمحادثة<input id="optCap" type="number" min="1" max="80" placeholder="${esc((S.appSt && S.appSt.max_calls_hard) || 40)}" value="${esc(o.cap || '')}"></label>
     <label class="full">الإجابة الكويسة لازم يكون فيها (اختياري)<input id="optAcc" type="text" dir="auto" value="${esc(o.acceptance)}" placeholder="الـ agent اللي بيراجع الإجابة النهائية بيستخدم ده"></label>
-    ${AGENTS.map((a) => `<label>${LABEL[a]} يقدر${selHtml('optMode_' + a, o.modes[a], ACCESS_OPTS)}</label>`).join('')}
-    ${unenforced.length ? `<label class="row full warnline ack" id="optAckRow"><input id="optAck" type="checkbox"${o.ack ? ' checked' : ''}> فاهم إن ${esc(unenforced.map(([a, m]) => LABEL[a] + ' ' + ACCESS_WORD[m]).join('، '))} مالوش حد كتابة مضمون في المحادثة دي.</label>` : ''}
+    <div class="full sub">كل الـ agents عندهم صلاحية تنفيذ كاملة في كل محادثة، من أول رسالة.</div>
     <div class="full sub">الموديل والـ effort للمحادثة دي (سيبها "زي الإعدادات" عشان تمشي على الإعدادات):</div>
     ${modelPickers('opt', o.models, () => 'زي الإعدادات')}
     <label class="row"><input id="optWeb" type="checkbox"${o.web ? ' checked' : ''}> مسموح بالبحث على النت</label>
@@ -545,10 +665,8 @@ function readOpts() {
   o.mode = $('optMode').value; o.coordinator = $('optCoord').value; o.rounds = $('optRounds').value; o.acceptance = $('optAcc').value;
   const pj = $('optProject') ? $('optProject').value : ''; if (pj !== (o.project || '')) { const c = (projects().find((x) => x.name === pj) || {}).criteria; if (c && !o.acceptance) { o.acceptance = c; $('optAcc').value = c; } }
   o.project = pj; o.cap = $('optCap') ? $('optCap').value : '';
-  AGENTS.forEach((a) => (o.modes[a] = $('optMode_' + a).value));
   o.web = $('optWeb').checked; o.sensitive = $('optSens').checked;
   o.models = readPickers('opt');
-  if ($('optAck')) o.ack = $('optAck').checked;
   if ($('optSensAuth')) o.sensAuth = $('optSensAuth').value;
   if ($('optNativeAuth')) o.nativeAuth = $('optNativeAuth').value;
 }
@@ -577,38 +695,35 @@ function sessionSetupHtml(s) {
     ['الإجابة النهائية', LABEL[s.coordinator] || 'Auto'],
     ['أقصى جولات', st.max_rounds ? String(st.max_rounds) : (r.rounds ? String(r.rounds) : 'Auto')],
     ['الـ agents', who.length ? who.map((a) => LABEL[a]).join('، ') : 'لسه ماتحددش'],
+    ['الصلاحيات', 'كاملة لكل الـ agents'],
     ['حساسة', s.sensitive ? 'أيوه، في الذاكرة بس' : 'لأ']];
   const d = sessDraft(s);
-  const unenforced = fullStanding() ? [] : Object.entries(d.modes).filter(([a, m]) => m === 'full' || (a === 'codex' && m === 'work'));
   return `<h4>خيارات المحادثة دي</h4><dl class="kv">${fixed.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>
     <h3 class="opts-sub">غيّر وهي شغالة</h3>
     <p class="lead">بيطبّق من المكالمة الجاية؛ الرد اللي بيتكتب دلوقتي بيكمّل بإعداداته.</p>
     <div class="options" id="sessOptsForm">
-      ${AGENTS.map((a) => `<label>${LABEL[a]} يقدر${selHtml('soMode_' + a, d.modes[a] || 'read', ACCESS_OPTS)}</label>`).join('')}
       ${modelPickers('so', d.models, () => 'زي الإعدادات')}
       <label class="row"><input id="soWeb" type="checkbox"${d.web ? ' checked' : ''}> مسموح بالبحث على النت</label>
       <label>أقصى عدد مكالمات للمحادثة دي<input id="soCap" type="number" min="1" max="80" value="${esc(d.cap)}"></label>
-      ${unenforced.length ? `<label class="row warnline"><input id="soAck" type="checkbox"${d.ack ? ' checked' : ''}> فاهم إن ${esc(unenforced.map(([a, m]) => LABEL[a] + ' ' + ACCESS_WORD[m]).join('، '))} مالوش حد كتابة مضمون.</label>` : ''}
       <div class="row"><button class="btn primary" data-act="applySessOpts" type="button">طبّق</button><button class="btn" data-act="newconv" type="button">محادثة جديدة</button></div>
     </div>`;
 }
 function sessDraft(s) {
   if (!S.soDraft || S.soDraft.sid !== s.id) {
     const st = s.settings || {};
-    S.soDraft = { sid: s.id, modes: { claude: 'read', codex: 'read', agy: 'read', ...(st.modes || {}) },
+    S.soDraft = { sid: s.id, modes: { claude: 'full', codex: 'full', agy: 'full' },
       models: JSON.parse(JSON.stringify(st.agent_models || {})), web: !!st.web, ack: false, cap: st.max_calls_hard || (S.appSt && S.appSt.max_calls_hard) || 40 };
   }
   return S.soDraft;
 }
 function readSessDraft() {
   const d = S.soDraft; if (!d || !$('sessOptsForm')) return;
-  AGENTS.forEach((a) => { if ($('soMode_' + a)) d.modes[a] = $('soMode_' + a).value; });
-  d.models = readPickers('so'); d.web = $('soWeb').checked; d.ack = $('soAck') ? $('soAck').checked : false; d.cap = $('soCap') ? $('soCap').value : d.cap;
+  d.models = readPickers('so'); d.web = $('soWeb').checked; d.cap = $('soCap') ? $('soCap').value : d.cap;
 }
 async function applySessOpts() {
   readSessDraft(); const d = S.soDraft; if (!d || d.sid !== S.sid) return;
   try {
-    const r = await api(`/api/sessions/${S.sid}/settings`, { method: 'PATCH', body: JSON.stringify({ modes: d.modes, agent_models: d.models, web: d.web, unenforced_ack: d.ack, max_calls_hard: d.cap ? Number(d.cap) : null }) });
+    const r = await api(`/api/sessions/${S.sid}/settings`, { method: 'PATCH', body: JSON.stringify({ agent_models: d.models, web: d.web, max_calls_hard: d.cap ? Number(d.cap) : null }) });
     toast(r.changed.length ? 'تمام: هيطبّق من المكالمة الجاية.' : 'مفيش حاجة اتغيرت.');
     S.sess = await api(`/api/sessions/${S.sid}`); S.soDraft = null; renderSessPop(true); scheduleRefresh();
   } catch (e) { toast(e.message, true); }
@@ -625,6 +740,7 @@ function renderHeader() {
   const s = S.sess;
   renderRailState();
   if (S.view === 'settings') { $('title').textContent = 'الإعدادات'; $('title').setAttribute('dir', document.documentElement.dir); $('status').innerHTML = '<span>بتتطبّق على كل المحادثات على الجهاز ده</span>'; $('actions').innerHTML = ''; $('actions').dataset.html = ''; return; }
+  if (S.view === 'outside') { $('title').textContent = 'محادثات من برّه البرنامج'; $('title').setAttribute('dir', document.documentElement.dir); $('status').innerHTML = '<span>من تاريخ كل agent نفسه</span>'; $('actions').innerHTML = ''; $('actions').dataset.html = ''; return; }
   const home = S.view === 'home' || !s;
   if (home) { $('title').textContent = 'مهمة جديدة'; $('title').setAttribute('dir', document.documentElement.dir); $('status').innerHTML = ''; $('actions').innerHTML = ''; $('actions').dataset.html = ''; return; }
   $('title').textContent = cleanTitle(s.title); $('title').title = cleanTitle(s.title); $('title').setAttribute('dir', dirOf(cleanTitle(s.title)));
@@ -1342,7 +1458,7 @@ async function startSession() {
   if (o.rounds) settings.max_rounds = Number(o.rounds);
   if (o.cap) settings.max_calls_hard = Number(o.cap);
   const body = { request: text, mode: o.mode, coordinator: o.coordinator, attachments: S.newAtts, settings, acceptance: o.acceptance || '',
-    sensitive: !!o.sensitive, sensitive_authorization: o.sensitive ? o.sensAuth : '', native_history_authorization: o.sensitive ? o.nativeAuth : '', unenforced_ack: !!o.ack,
+    sensitive: !!o.sensitive, sensitive_authorization: o.sensitive ? o.sensAuth : '', native_history_authorization: o.sensitive ? o.nativeAuth : '', unenforced_ack: true,
     spoken: !!S.spokenNext };
   S.spokenNext = false;
   const btn = document.querySelector('[data-act=start]'); if (btn) btn.disabled = true;
@@ -1354,7 +1470,6 @@ async function startSession() {
     openSession(r.id);
   } catch (e) {
     toast(e.message, true); if (btn) btn.disabled = false;
-    if (/acknowledgement/.test(e.message)) { S.newPop = true; renderNewBox(); const row = $('optAckRow'); if (row) { row.scrollIntoView({ block: 'center' }); row.classList.add('flash'); } }
   }
 }
 async function sendMessage() {
@@ -1490,7 +1605,7 @@ function renderSettings() {
     speed: `${sw('voice_fast_replies', d.voice_fast_replies !== false, 'ردود أسرع وإنت بتتكلم', 'في وضع الكلام: Claude على Sonnet وCodex على gpt-6-luna بـ effort منخفض.')}
       ${sw('chat_fast_replies', d.chat_fast_replies !== false, 'ردود أسرع في الدردشة الجماعية', 'agy بـ effort منخفض في الدردشة (قسنا 05-Nov: 120 لـ 161 ثانية للرد على High). مهام الشغل بتفضل بالـ effort بتاعها.')}
       <div class="tip2">تقدر كمان تختار سريع / عادي / عميق لكل محادثة من تحت خانة الكتابة، أو تبعت أي طلب تنفيذ «كشغل متقسم».</div>`,
-    access: `${sw('full_access_standing', d.full_access_standing !== false, 'صلاحية كاملة وبحث على النت لكل الـ agents', 'من غير ما أسألك كل مرة، ومعاها ملفات Excel وWord وPowerPoint وPDF (قرارك 02-Nov). لو قفلته: قراءة بس افتراضيًا، وتأكيد قبل الصلاحية الكاملة.')}
+    access: `<div class="set-row"><div class="set-txt"><b>صلاحية تنفيذ كاملة لكل الـ agents</b><span>في كل محادثة من أول رسالة، ومعاها ملفات Excel وWord وPowerPoint وPDF. مفيش اختيار قراءة بس (قرارك 08-Nov).</span></div><span class="badge ok">دايمًا</span></div>
       ${sw('sensitive_check', !!d.sensitive_check, 'افحص البيانات الحساسة قبل ما تروح لأي agent', 'مقفول بقرارك 02-Nov. لو اتفتح: المحادثة اللي فيها مرتبات أو كشوف أو بيانات دخول محتاجة تصريح مكتوب.')}
       <div class="set-row col"><div class="set-txt"><b>فولدرات مسموح نرفق منها بالمسار</b><span>أي ملف جوه الفولدرات دي ينفع يتبعت للـ agents بمساره.</span></div>
         <div class="chips2">${d.approved_roots.map((r, i) => `<span class="chip2" dir="ltr">${esc(r)}<button type="button" data-rootdel="${i}" aria-label="شيل">×</button></span>`).join('') || '<span class="sub">مفيش فولدرات.</span>'}</div>
@@ -1524,9 +1639,8 @@ function renderSaveBar() { const b = $('saveBar'); if (b) b.hidden = !setDirty()
 async function saveSettings() {
   const d = S.set.draft;
   try {
-    const flip = (d.full_access_standing !== false) !== (S.appSt ? S.appSt.full_access_standing !== false : true);
-    const body = { ...(flip ? (d.full_access_standing !== false ? { modes: { claude: 'full', codex: 'full', agy: 'full' }, web: true } : { modes: { claude: 'read', codex: 'read', agy: 'read' }, web: false }) : {}),
-      full_access_standing: d.full_access_standing !== false, sensitive_check: !!d.sensitive_check, voice_fast_replies: d.voice_fast_replies !== false, chat_fast_replies: d.chat_fast_replies !== false,
+    const body = {
+      full_access_standing: true, sensitive_check: !!d.sensitive_check, voice_fast_replies: d.voice_fast_replies !== false, chat_fast_replies: d.chat_fast_replies !== false,
       voice_engine: d.voice_engine, voice_gemini_names: d.voice_gemini_names, voice_egyptian_tashkeel: d.voice_egyptian_tashkeel !== false, agent_models: d.agent_models,
       voices: Object.fromEntries(Object.entries(d.voices || {}).filter(([, x]) => x)), max_rounds: Number(d.max_rounds ?? 3), timeout_s: Math.round(Number(d.timeout_min || 10) * 60),
       confirm_calls: Number(d.confirm_calls ?? 8), max_calls_hard: Number(d.max_calls_hard ?? 40), approved_roots: d.approved_roots, projects: d.projects.filter((p) => (p.name || '').trim()) };
@@ -1602,7 +1716,7 @@ function palItems(q) {
   if (m && S.sid) { const a = MENTION_AGENT[m[1].toLowerCase()]; return [{ g: 'ابعت', ic: '➤', t: `ابعت لـ ${LABEL[a]}: «${m[2]}»`, s: 'Enter', run: () => sendFromPal(a, m[2]) }]; }
   const ql = q.toLowerCase(), hit = (t) => !ql || String(t || '').toLowerCase().includes(ql);
   const cmds = [
-    ['محادثة جديدة', '+', newConversation], ['الرئيسية', '⌂', newConversation], ['الإعدادات', '⚙', openSettings], ['فاتح أو داكن', '◐', toggleTheme],
+    ['محادثة جديدة', '+', newConversation], ['الرئيسية', '⌂', newConversation], ['الإعدادات', '⚙', openSettings], ['محادثات من برّه البرنامج', '↩', openOutside], ['فاتح أو داكن', '◐', toggleTheme],
     ...(S.sid ? [['المحادثة المفتوحة', '💬', () => setView('session')], ['وضع التركيز', '◎', toggleFocus], ['الملفات', '📄', () => setWs(true, 'files')], ['اقتراحات الفريق', '!', () => setWs(true, 'props')],
       ['الخط الزمني', '⋮', () => setWs(true, 'tl')], ['اللوحة', '▦', () => setWs(true, 'board')], ['التفاصيل وتاريخ الـ agents', 'i', () => setWs(true, 'details')], ['خيارات المحادثة', '⚙', () => { setView('session'); S.pop = true; renderSessPop(true); }]] : []),
     ...(S.sess && S.sess.live && S.sess.live.busy ? [['إيقاف الكل', '■', () => control('cancel')]] : []),
@@ -2043,8 +2157,8 @@ document.addEventListener('change', (ev) => {
   const el = ev.target;
   if (el.id === 'homeSort') { S.sort = el.value; pref('sort', S.sort); renderSessList(); return; }
   if (el.dataset && el.dataset.checkSid) { el.checked ? S.selected.add(el.dataset.checkSid) : S.selected.delete(el.dataset.checkSid); renderSessList(); return; }
-  if (el.closest && el.closest('#sessOptsForm')) { readSessDraft(); if (/^soMode_/.test(el.id)) renderSessPop(true); return; }
-  if (el.closest && el.closest('#optsPanel')) { readOpts(); keepDraft(); if (['optSens', 'optMode_codex', 'optMode_claude', 'optMode_agy'].includes(el.id)) renderNewPop(true); previewRoute(); }
+  if (el.closest && el.closest('#sessOptsForm')) { readSessDraft(); return; }
+  if (el.closest && el.closest('#optsPanel')) { readOpts(); keepDraft(); if (el.id === 'optSens') renderNewPop(true); previewRoute(); }
 });
 document.addEventListener('keydown', (ev) => {
   if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === 'k') { ev.preventDefault(); $('pal').hidden ? openPal() : closePal(); return; }
@@ -2124,6 +2238,8 @@ $('goNew').onclick = () => { newConversation(); if (SMALL.matches) setSide(false
 $('goPal').onclick = () => openPal();
 $('goTheme').onclick = toggleTheme;
 $('goSettings').onclick = () => { openSettings(); if (SMALL.matches) setSide(false); };
+$('goOutside').onclick = openOutside;
+outsideEvents();
 $('sideHide').onclick = () => setSide(false);
 $('sideShow').onclick = () => setSide(true);
 $('btnInsp').onclick = () => setWs(!S.wsOpen);

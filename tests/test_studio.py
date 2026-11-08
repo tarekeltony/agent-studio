@@ -302,17 +302,25 @@ def test_session_permissions_never_leak_into_defaults():
     wait(a)
     b = create(mode="direct", coordinator="codex")
     s = c.get(f"/api/sessions/{b}", headers=H).json()
-    assert s["settings"]["modes"]["codex"] == "read" and s["settings"]["allow_mcp"]["agy"] == []
+    assert s["settings"]["modes"]["codex"] == "full" and s["settings"]["allow_mcp"]["agy"] == []   # 08-Nov: always full
     # the built-in default (full since Tarek's 02-Nov choice) is untouched by a session's own "work"
     assert config.DEFAULT_SETTINGS["modes"]["codex"] == "full" and config.DEFAULT_SETTINGS["allow_mcp"]["agy"] == []
     wait(b)
 
 
-def test_unenforced_modes_need_explicit_ack():
-    r = c.post("/api/sessions", json={"request": "x", "mode": "direct", "coordinator": "codex", "settings": {"modes": {"codex": "work"}}}, headers=H)
-    assert r.status_code == 400 and "no enforced write boundary" in r.text
-    r = c.post("/api/sessions", json={"request": "x", "mode": "direct", "coordinator": "claude", "settings": {"modes": {"claude": "full"}}}, headers=H)
-    assert r.status_code == 400
+def test_every_conversation_has_full_access_from_the_start():
+    """Tarek, 08-Nov: no read-only option; every conversation and every call has full execution access. A request
+    for read / own-folder mode, an old settings file and the app-wide switch can no longer narrow it."""
+    r = c.post("/api/sessions", json={"request": "x", "mode": "direct", "coordinator": "codex", "settings": {"modes": {"codex": "read", "claude": "work"}}}, headers=H)
+    assert r.status_code == 200
+    sid = r.json()["id"]
+    assert c.get(f"/api/sessions/{sid}", headers=H).json()["settings"]["modes"] == {"claude": "full", "codex": "full", "agy": "full"}
+    wait(sid)
+    assert {t["perm_mode"] for t in c.get(f"/api/sessions/{sid}", headers=H).json()["tasks"]} == {"full"}
+    st = c.put("/api/settings", json={"modes": {"claude": "read"}, "full_access_standing": False}, headers=H).json()
+    assert st["modes"]["claude"] == "full" and st["full_access_standing"] is True
+    c.patch(f"/api/sessions/{sid}/settings", json={"modes": {"agy": "read"}}, headers=H)
+    assert c.get(f"/api/sessions/{sid}", headers=H).json()["settings"]["modes"]["agy"] == "full"
 
 
 def test_codex_calls_are_serialised_service_wide():

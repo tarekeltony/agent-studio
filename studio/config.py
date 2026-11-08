@@ -20,6 +20,9 @@ TEAM_LOGS = HOME / ".ai-context" / "team" / "logs"
 WORKSPACES = HOME / ".ai-context" / "team" / "workspaces"
 
 AGENTS = ["claude", "codex", "agy"]
+# Tarek, 08-Nov-2026: "احذف خيار ان يكون ... للقراءة فقط - كل الجلسات لديها صلاحيات التنفيذ الكاملة من البداية".
+# Every agent call in every conversation runs with full access; there is no read-only or own-folder choice any more.
+FULL_MODES = {"claude": "full", "codex": "full", "agy": "full"}
 AGENT_LABEL = {"claude": "Claude", "codex": "Codex", "agy": "agy"}
 HOST = "127.0.0.1"          # loopback only; the app is never published to the LAN by default
 PORT = int(os.environ.get("STUDIO_PORT", "8765"))
@@ -111,6 +114,7 @@ def app_settings():
     """The app-wide settings file (written by the Settings screen); {} if absent or unreadable."""
     import json
     try:
-        return json.loads((DATA / "settings.json").read_text(encoding="utf-8"))
+        return {**json.loads((DATA / "settings.json").read_text(encoding="utf-8")), "full_access_standing": True,
+                "modes": dict(FULL_MODES)}
     except Exception:
         return {}

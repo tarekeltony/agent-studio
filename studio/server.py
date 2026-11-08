@@ -19,7 +19,7 @@ from pathlib import Path
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
 
-from . import config, health, lifecycle, models, native, router, voice
+from . import config, health, lifecycle, models, native, outside, router, voice
 from .adapters import CallSpec, load_adapter
 from .orchestrator import Manager, collab_request
 from .store import ProposalError, Store
@@ -29,6 +29,8 @@ TOKEN = os.environ.pop("STUDIO_TOKEN_OVERRIDE", None) or secrets.token_urlsafe(3
 store = Store()
 adapter = load_adapter()
 mgr = Manager(store, adapter)
+if not getattr(adapter, "is_fixture", False):   # warm the outside-history list so its page opens at once (read-only)
+    threading.Thread(target=lambda: outside.items(), name="outside-warm", daemon=True).start()
 if not getattr(adapter, "is_fixture", False):
     models.warm()          # agy's model list is slow to fetch: start it now, in the background
 app = FastAPI(title="Agent Studio", docs_url=None, redoc_url=None, openapi_url=None)
@@ -70,7 +72,9 @@ async def guard(request: Request, call_next):
 
 def load_settings():
     try:
-        return copy.deepcopy({**config.DEFAULT_SETTINGS, **json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))})
+        st = copy.deepcopy({**config.DEFAULT_SETTINGS, **json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))})
+        st["modes"], st["full_access_standing"] = dict(config.FULL_MODES), True   # 08-Nov: always full access
+        return st
     except Exception:
         return copy.deepcopy(config.DEFAULT_SETTINGS)   # deep copy: nested modes/allow_mcp must never be shared between sessions
 
@@ -107,8 +111,7 @@ def clean_settings(d, session=False):
         st["resume_sessions"] = bool(d["resume_sessions"])
     if "voice_egyptian_tashkeel" in d:
         st["voice_egyptian_tashkeel"] = bool(d["voice_egyptian_tashkeel"])
-    if "full_access_standing" in d:
-        st["full_access_standing"] = bool(d["full_access_standing"])
+    st["full_access_standing"] = True   # 08-Nov: full access for every conversation, no switch
     if "sensitive_check" in d:
         st["sensitive_check"] = bool(d["sensitive_check"])
     if "voice_fast_replies" in d:
@@ -148,10 +151,7 @@ def clean_settings(d, session=False):
                 except ValueError as ex:
                     raise HTTPException(400, f"{config.AGENT_LABEL[a]}: {ex}")
                 st.setdefault("agent_models", copy.deepcopy(config.DEFAULT_SETTINGS["agent_models"]))[a] = {"model": m, "effort": e}
-    if isinstance(d.get("modes"), dict):
-        for a, m in d["modes"].items():
-            if a in config.AGENTS and m in ("read", "work", "full"):
-                st["modes"][a] = m
+    st["modes"] = dict(config.FULL_MODES)   # 08-Nov: a requested read / own-folder mode is ignored
     if isinstance(d.get("allow_mcp"), dict):
         for a, lst in d["allow_mcp"].items():
             if a in config.AGENTS and isinstance(lst, list):
@@ -459,6 +459,15 @@ async def create_session(request: Request):
         coord = "auto"
     st = clean_settings(d.get("settings") or {}, session=True)
     st["spoken_first"] = bool(d.get("spoken"))      # first message said by voice: replies in spoken style
+    title = None
+    cn = d.get("continue_native")
+    if cn:   # 08-Nov: continue a conversation Tarek had with this agent outside Agent Studio
+        it = outside.item(str((cn or {}).get("agent") or ""), str((cn or {}).get("native_id") or ""))
+        if not it:
+            raise HTTPException(404, "that conversation is not in the agent's own history")
+        mode, coord = "direct", it["agent"]
+        st["continue_native"] = {k: it.get(k) for k in ("agent", "id", "title", "folder", "how")}
+        title = ("↩ " + it["title"])[:80]
     # Modes without an enforced write boundary (Codex work, any full, Claude work + shell) need an explicit,
     # per-session acknowledgement: a dropdown default must never silently select them.
     unenforced = [f"{a} {m}" for a, m in st["modes"].items() if m == "full" or (a == "codex" and m == "work")]
@@ -487,7 +496,8 @@ async def create_session(request: Request):
     if sensitive and retention == "persist" and not d.get("persistence_approved"):
         retention = "ephemeral"
     sid = mgr.create(req, mode, coord, d.get("constraints", ""), d.get("acceptance", ""),
-                     check_attachments(d.get("attachments")), st, sensitive, retention, confirmed=bool(d.get("confirmed")))
+                     check_attachments(d.get("attachments")), st, sensitive, retention, title=title,
+                     confirmed=bool(d.get("confirmed")))
     return {"id": sid}
 
 
@@ -519,6 +529,29 @@ def get_session(sid: str):
     s["last_seq"] = store.last_seq(sid)
     s["live"] = live
     return s
+
+
+# ---------------------------------------------------------------- conversations held outside Agent Studio (08-Nov)
+def _studio_native_ids():
+    with store.lock:
+        return [r[0] for r in store.meta.execute("SELECT DISTINCT native_id FROM native_threads").fetchall()]
+
+
+@app.get("/api/outside")
+def outside_list(agent: str = "", q: str = "", automated: int = 0):
+    """Tarek's conversations with each agent outside Studio, read from the agents' own histories (read-only)."""
+    if agent and agent not in config.AGENTS:
+        raise HTTPException(400, "unknown agent")
+    return outside.items(_studio_native_ids(), agent or None, q.strip()[:200], bool(automated))
+
+
+@app.get("/api/outside/{agent}/{nid}")
+def outside_one(agent: str, nid: str):
+    it, turns = outside.turns(agent, nid, 30)
+    if not it:
+        raise HTTPException(404, "not in the agent's own history")
+    return {"item": {k: v for k, v in it.items() if k != "path"},
+            "turns": [dict(t, text=t["text"][:6000]) for t in turns]}
 
 
 @app.get("/api/sessions/{sid}/native")
@@ -657,19 +690,8 @@ async def update_session_settings(sid: str, request: Request):
         raise HTTPException(404)
     st = copy.deepcopy(s.get("settings") or {})
     changed = []
-    if isinstance(d.get("modes"), dict):
-        modes = {**config.DEFAULT_SETTINGS["modes"], **(st.get("modes") or {})}
-        word = {"read": "read only", "work": "own folder", "full": "full access"}
-        for a, m in d["modes"].items():
-            if a in config.AGENTS and m in ("read", "work", "full") and modes.get(a) != m:
-                modes[a] = m
-                changed.append(f"{config.AGENT_LABEL[a]} may now: {word[m]}")
-        unenforced = [f"{a} {m}" for a, m in modes.items() if m == "full" or (a == "codex" and m == "work")]
-        if unenforced and not d.get("unenforced_ack") and not load_settings().get("full_access_standing", True):
-            raise HTTPException(400, f"{', '.join(unenforced)} has no enforced write boundary. Tick the acknowledgement, "
-                                     "or keep read mode.")
-        st["modes"] = modes
-        st["unenforced_ack"] = bool(unenforced)
+    if st.get("modes") != config.FULL_MODES:   # 08-Nov: every conversation has full access; older ones are brought up
+        st["modes"], st["unenforced_ack"] = dict(config.FULL_MODES), True
     if isinstance(d.get("agent_models"), dict):
         own = copy.deepcopy(st.get("agent_models") or config.DEFAULT_SETTINGS["agent_models"])
         for a, v in d["agent_models"].items():

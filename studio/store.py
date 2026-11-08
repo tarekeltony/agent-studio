@@ -258,12 +258,14 @@ class Store:
             r = self.meta.execute("SELECT COALESCE(MAX(seq),0) FROM events WHERE session_id=?", (sid,)).fetchone()
             seq = r[0] + 1
             eid = uuid.uuid4().hex
+            # body FIRST (08-Nov): the live stream reads events without this lock, so a row committed before its body
+            # reached the screen as a reply with no text ("(من غير نص)") that only a reload fixed.
+            if body is not None:
+                self._put(sid, "event", eid, body)
             self.meta.execute("INSERT INTO events VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                               (eid, sid, seq, time.time(), type, kind, sender, recipient, round, task_id, msg_type,
                                int(bool(observed)), json.dumps(meta or {})))
             self.meta.commit()
-            if body is not None:
-                self._put(sid, "event", eid, body)
             self.diag("event", s=sid, seq=seq, type=type, sender=sender, task=task_id or "")
         for fn in list(self.listeners):
             try:

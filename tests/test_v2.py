@@ -108,7 +108,10 @@ def test_one_native_conversation_per_agent_and_a_separate_verifier():
         r1 = next(t for t in s["tasks"] if t["step_key"] == f"d1-{agent}")
         r2 = next(t for t in s["tasks"] if t["step_key"] == f"d2-{agent}")
         assert not sp[r1["id"]]["resume"]
-        assert sp[r2["id"]]["resume"] == r1["runtime_session"], f"{agent} round 2 did not continue its own conversation"
+        if agent == "codex":   # 08-Nov: Codex only continued in read mode; with full access every call is a fresh session
+            assert not sp[r2["id"]]["resume"]
+        else:
+            assert sp[r2["id"]]["resume"] == r1["runtime_session"], f"{agent} round 2 did not continue its own conversation"
         assert sp[r1["id"]]["title"].startswith("Agent Studio · ")
         assert sp[r1["id"]]["workspace"].replace("\\", "/").endswith(f"native/{sid}/{agent}")
     ver = next(t for t in s["tasks"] if t["step_key"].startswith("verify-"))
@@ -265,11 +268,12 @@ def test_message_to_everyone_reaches_all_members_even_in_a_one_agent_conversatio
     assert set(c.get(f"/api/sessions/{sid}", headers=H).json()["routing"]["members"]) == {"claude", "codex", "agy"}
 
 
-def test_sensitive_group_chat_leaves_agy_out_without_authorization():
+def test_sensitive_group_chat_keeps_agy_under_the_standing_authorization():
+    # 08-Nov: full access is always on, so Tarek's 02-Nov standing authorization for agy's history always applies
     sid = create(request="hello team", sensitive=True)
     s = wait_any(sid)
-    assert "agy" not in s["routing"]["members"]
-    assert {t["agent"] for t in s["tasks"]} == {"claude", "codex"}
+    assert "agy" in s["routing"]["members"]
+    assert {t["agent"] for t in s["tasks"]} == {"claude", "codex", "agy"}
 
 
 def test_workspace_check_is_lexical_and_still_strict():
@@ -662,13 +666,12 @@ def test_egyptian_pause_on_final_consonant():
 def test_settings_changed_mid_conversation_apply_to_the_next_call():
     sid = create(mode="direct", coordinator="claude", request="Write one line.")
     wait_any(sid)
-    assert specs_for(sid)[-1]["perm"] == "read"
+    assert specs_for(sid)[-1]["perm"] == "full"     # 08-Nov: every call has full access
     url = f"/api/sessions/{sid}/settings"
-    assert c.patch(url, json={"modes": {"claude": "full"}}, headers=H).status_code == 400      # no acknowledgement
-    r = c.patch(url, json={"modes": {"claude": "work"}, "web": True,
+    r = c.patch(url, json={"modes": {"claude": "work"}, "web": True,                          # 08-Nov: modes ignored
                            "agent_models": {"claude": {"model": "", "effort": "high"}}}, headers=H)
-    assert r.status_code == 200 and len(r.json()["changed"]) == 3
-    assert c.patch(url, json={"modes": {"claude": "work"}}, headers=H).json()["changed"] == []   # no-op
+    assert r.status_code == 200 and len(r.json()["changed"]) == 2
+    assert c.patch(url, json={"modes": {"claude": "read"}}, headers=H).json()["changed"] == []   # no-op
     assert c.patch(url, json={"agent_models": {"codex": {"model": "", "effort": "ultra"}}}, headers=H).status_code == 400
     n = len(specs_for(sid))
     c.post(f"/api/sessions/{sid}/messages", json={"text": "Now save it.", "target": "claude", "kind": "message"}, headers=H)
@@ -677,7 +680,7 @@ def test_settings_changed_mid_conversation_apply_to_the_next_call():
         time.sleep(0.1)
     wait_idle(sid)
     nxt = specs_for(sid)[n]
-    assert nxt["perm"] == "work" and nxt["web"] is True and nxt["effort"] == "high"
+    assert nxt["perm"] == "full" and nxt["web"] is True and nxt["effort"] == "high"
     assert any(e["type"] == "settings.changed" for e in events(sid))
     assert c.patch("/api/sessions/nope/settings", json={"web": True}, headers=H).status_code == 404
 
@@ -722,7 +725,7 @@ def test_answer_to_another_agent_is_read_only_whatever_its_access():
     seq = max(e["seq"] for e in events(sid) if e["type"] == "user.message")
     perm = {t["step_key"].split(f"follow-{seq}-")[-1]: t["perm_mode"] for t in s["tasks"] if t["step_key"].startswith(f"follow-{seq}-")}
     assert perm.get("claude") == "full"            # Claude's own turn for Tarek keeps the access Tarek gave it
-    assert perm.get("reply1-claude") == "read"     # answering agy is conversation only
+    assert perm.get("reply1-claude") == "full"     # 08-Nov: no read-only turns any more
 
 
 
@@ -775,7 +778,7 @@ def test_together_request_runs_blind_drafts_then_anonymous_merge_then_checks():
     checks = [t for t in tasks if step(t).startswith("check-")]
     assert sorted(t["agent"] for t in drafts) == ["agy", "claude", "codex"]
     assert len(merge) == 1 and len(checks) == 2 and merge[0]["agent"] not in [t["agent"] for t in checks]
-    assert all(t["perm_mode"] == "read" for t in drafts + checks)
+    assert all(t["perm_mode"] == "full" for t in drafts + checks)   # 08-Nov: full access everywhere
     # drafts run side by side and the merge waits for all of them (agy is 3 s late)
     agy = next(t for t in drafts if t["agent"] == "agy")
     assert all(t["ended"] < agy["ended"] for t in drafts if t["agent"] != "agy")
@@ -804,14 +807,11 @@ def test_together_objection_gets_one_revision():
     assert s["outcome"]["objections_raised"]
 
 
-def test_together_merger_is_whoever_can_write():
-    def codex_writes(sid):
-        assert c.patch(f"/api/sessions/{sid}/settings", json={"modes": {"codex": "work"}, "unenforced_ack": True},
-                       headers=H).status_code == 200
-    sid, s, seq, tasks = _collab(COLLAB_MSG, codex_writes)
+def test_together_everyone_can_write_so_any_member_may_merge():
+    sid, s, seq, tasks = _collab(COLLAB_MSG)   # 08-Nov: every agent has full access
     merge = next(t for t in tasks if "merge-" in t["step_key"])
-    assert merge["agent"] == "codex" and merge["perm_mode"] == "work"
-    assert all(t["perm_mode"] == "read" for t in tasks if "draft-" in t["step_key"])
+    assert merge["agent"] in ("claude", "codex", "agy") and merge["perm_mode"] == "full"
+    assert all(t["perm_mode"] == "full" for t in tasks if "draft-" in t["step_key"])
 
 
 def test_route_preview_flags_together_requests():
@@ -901,18 +901,16 @@ def test_sensitive_check_on_stops_at_the_first_refusal(monkeypatch):
     assert len(halted) == 1 and "Settings" in halted[0]["meta"]["note"]
 
 
-def test_office_file_with_full_access_is_explained_before_anything_runs():
+def test_office_file_goes_to_full_access_agents_under_the_standing_authorization():
     up = c.post("/api/uploads", files={"file": ("request.xlsx", b"PK fixture")}, headers=H).json()
     n = len(server.adapter.calls)
     full = {"claude": "full", "codex": "full", "agy": "full"}
     r = c.post("/api/sessions", json={"request": "read it", "attachments": [up], "unenforced_ack": True,
                                       "settings": {"modes": full}}, headers=H)
-    assert r.status_code == 400 and "request.xlsx cannot go to Claude, Codex, agy with full access" in r.text
-    r = c.post("/api/sessions", json={"request": "read it", "attachments": [up], "settings": {"web": True}}, headers=H)
-    assert r.status_code == 400 and "web search on" in r.text
-    r = c.post("/api/sessions", json={"request": "hello", "settings": {"modes": full}}, headers=H)
-    assert r.status_code == 400 and "acknowledgement" in r.text      # no office file: the usual acknowledgement
-    assert len(server.adapter.calls) == n                             # nothing was dispatched
+    # 08-Nov: full access is always on with Tarek's standing authorization, so office files go to every agent
+    assert r.status_code == 200, r.text
+    wait(r.json()["id"])
+    assert len(server.adapter.calls) > n
     sid = create(mode="direct", coordinator="claude", request="read it", attachments=[up])   # read only: fine
     assert wait(sid)["tasks"][0]["status"] == "completed"
 
@@ -1109,7 +1107,7 @@ def test_standing_mandate_turns_into_work_turns_until_everyone_is_done():
     s = wait_idle(sid)
     work = [t for t in s["tasks"] if "-work" in t["step_key"]]
     assert {t["agent"] for t in work} == {"claude", "codex", "agy"} and len(work) == 3
-    assert all(t["perm_mode"] == "work" for t in work), "work turns run with each agent's own permission"
+    assert all(t["perm_mode"] == "full" for t in work), "08-Nov: work turns run with full access"
     ev = [e for e in events(sid) if e["type"].startswith("mandate.")]
     assert ev[0]["type"] == "mandate.granted" and ev[-1]["type"] == "mandate.ended"
     assert ev[-1]["meta"]["reason"] == "all_finished" and ev[-1]["meta"]["rounds"] == 1
