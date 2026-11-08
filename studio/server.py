@@ -175,12 +175,13 @@ def static(name: str):
 @app.get("/static/vendor/{name}")
 def static_vendor(name: str):
     """Vendored libraries (marked, DOMPurify): served locally, never from a CDN."""
-    if not re.fullmatch(r"[\w.\-]+\.(js|mjs)", name):
+    if not re.fullmatch(r"[\w.\-]+\.(js|mjs|woff2)", name):
         raise HTTPException(404)
     p = config.WEB / "vendor" / name
     if not p.is_file():
         raise HTTPException(404)
-    return FileResponse(p, media_type="text/javascript", headers={"Cache-Control": "no-cache"})
+    kind = "font/woff2" if name.endswith(".woff2") else "text/javascript"   # fonts (Noto Sans Arabic, OFL) are local too
+    return FileResponse(p, media_type=kind, headers={"Cache-Control": "max-age=86400" if kind == "font/woff2" else "no-cache"})
 
 
 # ---------------------------------------------------------------- health and settings

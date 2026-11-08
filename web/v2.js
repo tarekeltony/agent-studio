@@ -328,7 +328,7 @@ function toggleFocus() {
 const NARROW = window.matchMedia('(max-width: 1180px)');
 
 // ---------------------------------------------------------------- home
-function greet() { const h = new Date().getHours(); return h < 12 ? 'صباح الخير يا طارق' : h < 18 ? 'أهلًا يا طارق' : 'مساء الخير يا طارق'; }
+function greet() { const h = new Date().getHours(); return (h < 12 ? 'صباح الخير يا ' : h < 18 ? 'أهلًا يا ' : 'مساء الخير يا ') + '<mark>طارق</mark>'; }
 function renderHome() {
   const h = $('vHome');
   if (!h.dataset.built) {
@@ -346,8 +346,9 @@ function renderHomeLists() {
   const running = all.filter((s) => ['created', 'running'].includes(s.status));
   const waiting = all.filter((s) => ['awaiting_confirmation', 'paused', 'interrupted'].includes(s.status));
   const doneToday = all.filter((s) => !ACTIVE.includes(s.status) && new Date((s.updated || s.created) * 1000).toDateString() === today);
-  $('homeHello').innerHTML = `<h2>${esc(greet())}</h2><p>${running.length ? `${running.length} محادثة شغالة دلوقتي` : 'مفيش محادثة شغالة دلوقتي'}${waiting.length ? `، و${waiting.length} مستنياك` : ''}.</p>`;
-  const kpi = (l, v, s, act, w) => `<button class="kpi${w ? ' w' : ''}" type="button" data-kpi="${act}"><span class="l">${l}</span><span class="v">${v}</span><span class="s">${s}</span></button>`;
+  $('homeHello').innerHTML = `<h2>${greet()}،<br>الفريق مستني شغلك النهارده</h2><p>Claude وCodex وagy في محادثة واحدة. ${running.length ? `${running.length} محادثة شغالة دلوقتي` : 'مفيش محادثة شغالة دلوقتي'}${waiting.length ? `، و${waiting.length} مستنياك` : ''}.</p>`;
+  const IC = { running: '<path d="M5 12h3l2-6 4 12 2-6h3"/>', waiting: '<circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/>', today: '<path d="M5 12l4 4 10-10"/>', all: '<path d="M4 5h16v11H8l-4 4z"/>' };
+  const kpi = (l, v, s, act, w) => `<button class="kpi${w ? ' w' : ''}${act === 'today' ? ' g' : ''}" type="button" data-kpi="${act}"><span class="ic" aria-hidden="true"><svg viewBox="0 0 24 24">${IC[act]}</svg></span><span class="l">${l}</span><span class="v">${v}</span><span class="s">${s}</span></button>`;
   $('homeKpis').innerHTML = kpi('شغالة دلوقتي', running.length, running[0] ? esc(running[0].title || '') : 'كله هادي', 'running')
     + kpi('مستنياك', waiting.length, waiting.length ? 'تأكيد أو تكملة' : 'مفيش حاجة', 'waiting', waiting.length > 0)
     + kpi('خلصت النهارده', doneToday.length, 'محادثات', 'today')
@@ -447,10 +448,10 @@ function renderNewBox() {
   const b = $('newBox'); if (!b || S.view !== 'home') return;
   if ($('box') && S.view === 'home' && b.contains($('box'))) keepDraft();
   const atts = S.newAtts;
-  b.innerHTML = `<h3>ابدأ محادثة جديدة</h3>
+  b.innerHTML = `<h3>اطلب من الفريق</h3>
     <div class="box"><div class="mention-pop" id="mentionPop" role="listbox" hidden></div><label class="sr" for="box">طلبك</label>
       <textarea id="box" rows="3" dir="${dirOf(S.draft) === 'rtl' ? 'rtl' : 'auto'}" placeholder="اطلب أي حاجة من Claude وCodex وagy. Enter للإرسال، وShift+Enter لسطر جديد.">${esc(S.draft)}</textarea>
-      <button class="btn primary" data-act="start" type="button">ابدأ</button></div>
+      <button class="btn primary go" data-act="start" type="button">ابدأ</button></div>
     ${atts.length ? `<div class="atts">${atts.map((a, i) => `<span class="att">${esc(a.name)}<button type="button" data-unatt="${i}" aria-label="شيل ${esc(a.name)}">×</button></span>`).join('')}</div>` : ''}
     <div class="crow"><button class="tbtn talk${VM.on ? ' on' : ''}" data-act="voice" type="button">${VM.on ? 'وقّف الكلام' : 'اتكلم'}</button>
       <button class="tbtn" data-act="attach" type="button">إرفاق</button>
@@ -1065,7 +1066,7 @@ async function startSession() {
   const btn = document.querySelector('[data-act=start]'); if (btn) btn.disabled = true;
   try {
     const r = await post('/api/sessions', body);
-    S.draft = ''; pref('draft.new', null); S.newAtts = []; S.routeText = ''; S.newPop = false;
+    clearTimeout(dT); if ($('box')) $('box').value = ''; S.draft = ''; pref('draft.new', null); S.newAtts = []; S.routeText = ''; S.newPop = false;
     await loadSessions();
     openSession(r.id);
   } catch (e) {
@@ -1080,7 +1081,7 @@ async function sendMessage() {
     if (!text) { toast('الملفات بتطلع مع رسالة حقيقية: دوس «ردّوا دلوقتي» عشان تبعتها.', true); return; }
     try {
       await post(`/api/sessions/${S.sid}/messages`, { text, kind: 'note', target: 'all', spoken: !!S.spokenNext });
-      S.spokenNext = false; S.lastNote = text; S.draft = ''; pref('draft.' + S.sid, null); S.nearBottom = true;
+      clearTimeout(dT); S.spokenNext = false; S.lastNote = text; S.draft = ''; pref('draft.' + S.sid, null); S.nearBottom = true;
       renderComposer(); scheduleRefresh(); setTimeout(scrollBottom, 60);
     } catch (e) { toast(e.message, true); }
     return;
@@ -1088,7 +1089,7 @@ async function sendMessage() {
   try {
     await post(`/api/sessions/${S.sid}/messages`, { text, target: S.target, kind: /[?؟]\s*$/.test(text) ? 'question' : 'message', attachments: S.msgAtts, spoken: !!S.spokenNext, reply_to: S.replyTo || null });
     S.spokenNext = false; S.replyTo = null;
-    S.draft = ''; pref('draft.' + S.sid, null); S.msgAtts = []; S.nearBottom = true;
+    clearTimeout(dT); S.draft = ''; pref('draft.' + S.sid, null); S.msgAtts = []; S.nearBottom = true;
     renderComposer(); scheduleRefresh();
     setTimeout(scrollBottom, 60);
   } catch (e) { toast(e.message, true); }
@@ -1117,7 +1118,7 @@ async function sendSteer() {
   if (!text) { toast('اكتب الاتجاه الجديد الأول، وبعدين دوس «وجّه».', true); return; }
   try {
     await post(`/api/sessions/${S.sid}/steer`, { text, target: S.target === 'coordinator' ? 'all' : S.target });
-    S.draft = ''; pref('draft.' + S.sid, null); S.nearBottom = true; renderComposer(); scheduleRefresh(); setTimeout(scrollBottom, 60);
+    clearTimeout(dT); S.draft = ''; pref('draft.' + S.sid, null); S.nearBottom = true; renderComposer(); scheduleRefresh(); setTimeout(scrollBottom, 60);
   } catch (e) { toast(e.message, true); }
 }
 async function control(action) { try { await post(`/api/sessions/${S.sid}/control`, { action }); scheduleRefresh(); } catch (e) { toast(e.message, true); } }
