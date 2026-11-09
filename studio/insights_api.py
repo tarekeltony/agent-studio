@@ -48,6 +48,10 @@ def make_router(store, mgr=None) -> APIRouter:
             raise HTTPException(404, "not found")
         return FileResponse(p, filename=name, media_type="application/zip", headers={"X-Content-Type-Options": "nosniff"})
 
+    @r.get("/api/timing")
+    def timing():
+        return insights.task_timing(store)
+
     @r.get("/api/projects/{project}/outside-report")
     def outside_report(project: str):
         return insights.outside_report(store, project)

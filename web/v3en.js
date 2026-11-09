@@ -300,12 +300,14 @@ function modelRaw() {
       case 'plan.understood': plan = m; break;
       case 'confirmation.required': confirm = m; break;
       case 'confirmation.given': confirm = null; break;
-      case 'assignment.dispatched': { const it = { kind: 'task', task: e.task_id, agent: e.recipient, role: m.role, step: m.step, seq: e.seq, ts: e.ts, chunks: '', tool: null, activity: 'thinking', waiting: null, msg: null, model: m.model || '', effort: m.effort || '', retryOf: m.retry_of || null }; byTask.set(e.task_id, it); items.push(it); break; }
+      case 'assignment.dispatched': { const it = { kind: 'task', task: e.task_id, agent: e.recipient, role: m.role, step: m.step, seq: e.seq, ts: e.ts, chunks: '', blocks: [], brk: false, tool: null, activity: 'thinking', waiting: null, msg: null, model: m.model || '', effort: m.effort || '', retryOf: m.retry_of || null }; byTask.set(e.task_id, it); items.push(it); break; }
       case 'dispatch.waiting': { const it = byTask.get(e.task_id); if (it) it.waiting = m.note; break; }
       case 'agent.started': { const it = byTask.get(e.task_id); if (it) it.activity = 'thinking'; break; }
-      case 'output.chunk': { const it = byTask.get(e.task_id); if (it && e.body && e.body.text) { it.chunks += e.body.text; it.activity = 'writing'; } break; }
-      case 'tool.started': { const it = byTask.get(e.task_id); if (it) { it.tool = m.tool || 'tool'; it.activity = 'tool'; } break; }
-      case 'tool.completed': { const it = byTask.get(e.task_id); if (it) { it.tool = null; it.activity = 'thinking'; } break; }
+      case 'output.chunk': { const it = byTask.get(e.task_id); if (it && e.body && e.body.text) {   // 09-Nov: a tool call between two texts starts a new block
+        if (it.brk || !it.blocks.length) it.blocks.push(e.body.text); else it.blocks[it.blocks.length - 1] += e.body.text;
+        it.brk = false; it.chunks = it.blocks.join('\n\n'); it.activity = 'writing'; } break; }
+      case 'tool.started': { const it = byTask.get(e.task_id); if (it) { it.tool = m.tool || 'tool'; it.activity = 'tool'; it.brk = true; } break; }
+      case 'tool.completed': { const it = byTask.get(e.task_id); if (it) { it.tool = null; it.activity = 'thinking'; it.brk = true; } break; }
       case 'agent.message': { const it = byTask.get(e.task_id); if (it) it.msg = e; break; }
       case 'retry.requested': { const it = byTask.get(e.task_id); if (it) it.retried = true; items.push({ kind: 'note', cls: '', text: m.note, seq: e.seq }); break; }
       case 'agent.unavailable': { const it = byTask.get(e.task_id); if (it && m.to) it.handedTo = m.to; items.push({ kind: 'note', cls: 'warn', text: m.note, seq: e.seq }); break; }
@@ -1023,11 +1025,16 @@ function contrib(it) {
   }
   if (status === 'running' || status === 'queued') {
     S.liveRendered.add(it.task);
-    const liveText = it.chunks.replace(/```peer-result[\s\S]*$/g, '').trim();
+    const blocks = it.blocks.map((b) => b.replace(/```peer-result[\s\S]*$/g, '').trim()).filter(Boolean);
+    const liveText = blocks.length ? blocks[blocks.length - 1] : '';
+    const earlier = blocks.slice(0, -1);
+    const steps = earlier.length ? `<details class="livesteps"><summary>${esc(nAr(earlier.length, '1 earlier step', '2 earlier steps', 'earlier steps', '1 earlier step'))}</summary><ol>${earlier.map((b) => `<li dir="auto">${esc(b.replace(/\s+/g, ' ').slice(0, 260))}${b.length > 260 ? '…' : ''}</li>`).join('')}</ol></details>` : '';
     const what = status === 'queued' ? (it.waiting ? 'Waiting for: ' + esc(it.waiting) : 'Waiting for its turn') : it.activity === 'tool' ? `using a tool (${esc(it.tool)})` : it.activity === 'writing' ? 'writing' : 'thinking';
     const idle = status === 'running' ? idleFor(it.task, t.started) : 0;
     const stuck = idle >= STUCK_AFTER ? `<div class="stuck">No activity for ${Math.round(idle / 60)} minutes. It may be stuck: stop it, then use “Hand it to” another agent.</div>` : '';
-    return `<article class="${cls} live">${head}<div class="livebar"><span class="spin"></span>${what}…${status === 'running' ? ' ' + since(t.started) : ''}</div>${stuck}${liveText ? `<div class="cb">${rich(liveText.slice(-6000))}</div>` : ''}${status === 'running' ? `<div class="ct"><button class="lnk retry" data-stop-reply="${esc(it.task)}" type="button">Stop this reply</button></div>` : ''}</article>`;
+    const usual = status === 'running' ? usualFor(it) : 0;
+    const hint = status === 'running' ? `${usual ? ` <span class="sub">· usually about ${esc(approx(usual))}</span>` : ''}${idle >= 60 && idle < STUCK_AFTER ? ` <span class="sub">· idle for ${esc(approx(idle))}</span>` : ''}` : '';
+    return `<article class="${cls} live">${head}<div class="livebar"><span class="spin"></span>${what}…${status === 'running' ? ' ' + since(t.started) : ''}${hint}</div>${stuck}${steps}${liveText ? `<div class="cb">${rich(liveText.slice(-6000))}</div>` : ''}${status === 'running' ? `<div class="ct"><button class="lnk retry" data-stop-reply="${esc(it.task)}" type="button">Stop this reply</button></div>` : ''}</article>`;
   }
   const err = (t.outcome && t.outcome.error) || '';
   const lim = Math.round(((S.sess && S.sess.settings && S.sess.settings.timeout_s) || 600) / 60);
@@ -2080,6 +2087,15 @@ async function asWork() {
 }
 // a call with no activity for a while
 const STUCK_AFTER = 600;
+// 09-Nov: the usual time of this kind of step for this agent, measured from finished calls (none under 5 runs)
+function roleKind(r) { return String(r || '').trim().toLowerCase().replace(/^round \d+:\s*/, '').replace(/\s*\([^)]*\)\s*$/, '').trim(); }
+function usualFor(it) {
+  const tm = S.timing;
+  if (!tm || Date.now() - (S.timingAt || 0) > 600000) { if (!S.timingBusy) { S.timingBusy = true; api('/api/timing').then((r) => { S.timing = r; S.timingAt = Date.now(); }).catch(() => {}).finally(() => { S.timingBusy = false; }); } }
+  if (!tm) return 0;
+  const k = (tm.by_kind || []).find((x) => x.agent === it.agent && x.kind === roleKind(it.role));
+  return k ? k.median_s : 0;
+}
 function idleFor(taskId, started) {
   let last = started || 0;
   for (let i = S.events.length - 1; i >= 0; i--) { const e = S.events[i]; if (e.task_id === taskId) { last = Math.max(last, e.ts); break; } }

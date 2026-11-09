@@ -86,6 +86,15 @@ class FakeHandle:
                            "error": "FIXTURE: sensitive input authorized for transfer, but this mode has no enforced write boundary"}
             return
         token = f"FIXTURE-ANSWER-{s.agent.upper()}-{s.task_id[-4:]}"
+        if "[fixture:steps]" in obj:      # 09-Nov: progress updates separated by tool calls, then keeps running until stopped
+            for i, step in enumerate(("Checked the inputs.", "Built the draft.", "Now reviewing the screenshots.")):
+                if i:
+                    self.on_event({"type": "tool.started", "tool": "Bash", "tool_id": f"s{i}", "summary": "step"})
+                    self.on_event({"type": "tool.completed", "tool": "Bash", "tool_id": f"s{i}", "status": "ok", "summary": "ok"})
+                self.on_event({"type": "output.chunk", "text": step})
+            if not self.cancelled.wait(30):
+                self.result = {"transport": "timeout", "task_status": "timeout_partial", "result_text": "", "duration_s": 30}
+            return
         self.on_event({"type": "tool.started", "tool": "fixture_tool", "tool_id": "t1", "summary": "fixture computation"})
         time.sleep(0.15)
         if self.cancelled.is_set():

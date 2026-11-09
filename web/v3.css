@@ -692,3 +692,7 @@ label.chk { display: flex; gap: 6px; align-items: center; }
 .utbl th, .utbl td { padding: 8px 10px; border-bottom: 1px solid var(--line); text-align: start; vertical-align: top; }
 .utbl thead th { color: var(--ink-3); font-weight: 600; }
 .utbl tr.tot th, .utbl tr.tot td { font-weight: 600; }
+/* 09-Nov: live progress: earlier steps as a short list, the latest update below */
+.livesteps { margin: 6px 0 2px; font-size: var(--fs-sm); color: var(--ink-3); }
+.livesteps summary { cursor: pointer; }
+.livesteps ol { margin: 6px 0 0; padding-inline-start: 20px; display: grid; gap: 4px; }

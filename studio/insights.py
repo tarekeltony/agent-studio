@@ -609,3 +609,32 @@ def outside_report(store, project):
             "sensitive": {"events": sens_events, "conversations": len(sens_sessions),
                           "note": "counted only; paths in sensitive conversations are not shown"},
             "note": "observed after the fact, not blocked: a tool call touched a path outside the project's folders"}
+
+
+# ---------------------------------------------------------------- 5. usual step times (09-Nov-2026)
+def role_kind(role):
+    """'round 2: critique and revision' -> 'critique and revision'; 'workstream owner (w2)' -> 'workstream owner'."""
+    r = re.sub(r"^round \d+:\s*", "", str(role or "").strip().lower())
+    return re.sub(r"\s*\([^)]*\)\s*$", "", r).strip()
+
+
+def task_timing(store, days=30, min_runs=5, now=None):
+    """Median wall time of finished calls per agent and kind of step, from the last `days` days. Measured only: a kind
+    with fewer than `min_runs` finished calls gives no figure. Test (fixture) conversations are left out."""
+    since = (now or time.time()) - days * 86400
+    rows = store.meta.execute(
+        "SELECT t.agent, t.role, t.ended - t.started FROM tasks t JOIN sessions s ON s.id = t.session_id "
+        "WHERE COALESCE(s.fixture, 0) = 0 AND t.status = 'completed' AND t.started IS NOT NULL AND t.ended IS NOT NULL "
+        "AND t.ended > t.started AND t.started >= ?", (since,)).fetchall()
+    groups, per_agent = {}, {}
+    for agent, role, secs in rows:
+        groups.setdefault((agent, role_kind(role)), []).append(secs)
+        per_agent.setdefault(agent, []).append(secs)
+
+    def med(v):
+        v = sorted(v)
+        return round(v[len(v) // 2], 1)
+    return {"days": days, "min_runs": min_runs, "label": "measured",
+            "by_kind": [{"agent": a, "kind": k, "median_s": med(v), "n": len(v)}
+                        for (a, k), v in sorted(groups.items()) if len(v) >= min_runs],
+            "by_agent": {a: {"median_s": med(v), "n": len(v)} for a, v in sorted(per_agent.items()) if len(v) >= min_runs}}

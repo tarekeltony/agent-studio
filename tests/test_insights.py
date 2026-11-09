@@ -266,3 +266,22 @@ def test_private_conversations_never_show_a_project_name_or_paths():
     st.add_event(mem, "scope.outside", sender="codex", meta={"agent": "codex", "paths": [r"C:\Memory\only.txt"]})
     o = ok(c.get(f"/api/projects/{secret}/outside-report", headers=H))
     assert "Memory" not in str(o) and o["agents"][0]["sensitive_events"] == 1
+
+
+def test_usual_step_times_are_measured_medians_with_a_minimum():
+    """09-Nov: the live card shows the usual time of a kind of step only from at least 5 finished calls."""
+    u = uuid.uuid4().hex[:6]
+    sid = mk("timing " + u)
+    ag = "tm-" + u
+    now = time.time()
+    for i, secs in enumerate((10, 20, 30, 40, 50)):
+        tid = uuid.uuid4().hex
+        st.create_task(sid, tid, ag, f"round {i + 1}: independent assessor", 1, "s", "full", 1)
+        st.update_task(tid, status="completed", started=now - 500, ended=now - 500 + secs)
+    tid = uuid.uuid4().hex
+    st.create_task(sid, tid, ag, "comparison reviewer", 1, "s", "full", 1)
+    st.update_task(tid, status="completed", started=now - 100, ended=now - 90)
+    r = ok(c.get("/api/timing", headers=H))
+    k = [x for x in r["by_kind"] if x["agent"] == ag]
+    assert k == [{"agent": ag, "kind": "independent assessor", "median_s": 30, "n": 5}]
+    assert r["by_agent"][ag]["n"] == 6 and insights.role_kind("workstream owner (w2)") == "workstream owner"
