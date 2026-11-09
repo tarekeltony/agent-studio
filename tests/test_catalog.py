@@ -91,14 +91,22 @@ def test_agent_text_is_fenced_and_token_shaped_secrets_make_it_restricted(tmp_pa
     key = finished(f"Key {u}", "Use this to call the API: sk-" + "a1B2c3D4e5F6g7H8i9J0kLmN")
     jwt = finished(f"Jwt {u}", "token eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghijklmnop")
     pii = finished(f"Pii {u}", "Clean the file")
-    st.add_artifact(pii, None, "claude", "list.xlsx", 1, tmp_path / "list.xlsx", "sha", 1, "", True, "agent file")
+    (tmp_path / "list.csv").write_text("run 20261109-091613-cb3b03 finished\n", encoding="utf-8")
+    st.add_artifact(pii, None, "claude", "list.csv", 1, tmp_path / "list.csv", "sha", 1, "", True, "agent file")
+    real = finished(f"Real {u}", "Clean the contacts")
+    (tmp_path / "contacts.csv").write_text("name,mail\nSara,sara@example.com\n", encoding="utf-8")
+    st.add_artifact(real, None, "claude", "contacts.csv", 1, tmp_path / "contacts.csv", "sha", 1, "", True, "agent file")
+    gone = finished(f"Gone {u}", "Clean the file")
+    st.add_artifact(gone, None, "claude", "x.csv", 1, tmp_path / "missing.csv", "sha", 1, "", True, "agent file")
     catalog.sync(st, tmp_path)
     for x in (key, jwt):
         txt = (tmp_path / "summaries" / f"{x}.md").read_text(encoding="utf-8")
         assert "Restricted Agent Studio conversation" in txt and "sk-a1B2" not in txt and "eyJhbGci" not in txt
-    # the coarse pii flag alone does not restrict (it trips on dates in names); only the file name is written, never content
+    # a flagged file is checked again: dates in it do not restrict; a real e-mail or an unreadable file does
     txt = (tmp_path / "summaries" / f"{pii}.md").read_text(encoding="utf-8")
-    assert "Restricted" not in txt and "list.xlsx" in txt
+    assert "Restricted" not in txt and "list.csv" in txt
+    for x in (real, gone):
+        assert "Restricted Agent Studio conversation" in (tmp_path / "summaries" / f"{x}.md").read_text(encoding="utf-8")
 
 
 def test_a_sensitive_word_late_in_a_long_answer_still_makes_it_restricted(tmp_path):
