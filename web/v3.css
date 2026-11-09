@@ -650,3 +650,17 @@ table.plain th { color: var(--ink-3); font-weight: 600; }
 .obar { display: flex; justify-content: flex-end; }
 .side-out { margin-top: 6px; }
 @media (max-width: 760px) { .orow .row { grid-template-columns: auto minmax(0, 1fr); } .orow .row .s, .orow .row .badge { grid-column: 2; white-space: normal; } }
+
+/* 09-Nov: what the team knows, version-bound reviews, branches, continuity labels */
+.klist { list-style: none; margin: 6px 0 12px; padding: 0; display: grid; gap: 6px; }
+.klist li { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--card, transparent); }
+.klist li .x { flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere; }
+.klist li .a { display: flex; gap: 8px; flex-wrap: wrap; }
+.klist li.superseded .x, .klist li.withdrawn .x { text-decoration: line-through; opacity: .65; }
+.rv { margin: 6px 0; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.rv details { flex-basis: 100%; }
+.cont { font-size: 11px; padding: 1px 6px; border-radius: 6px; border: 1px solid var(--line); opacity: .8; }
+.cont.new { border-style: dashed; }
+.mode.more { opacity: .85; border-style: dashed; }
+.badge.mute { opacity: .75; }
+label.chk { display: flex; gap: 6px; align-items: center; }
