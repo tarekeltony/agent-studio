@@ -664,3 +664,12 @@ table.plain th { color: var(--ink-3); font-weight: 600; }
 .mode.more { opacity: .85; border-style: dashed; }
 .badge.mute { opacity: .75; }
 label.chk { display: flex; gap: 6px; align-items: center; }
+/* 09-Nov: settings privacy list, references, project scope, native diffs, team run box */
+.privlist, .reflist, .ndiff { list-style: none; margin: 8px 0; padding: 0; display: grid; gap: 8px; }
+.privlist li, .reflist li, .ndiff li { padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; }
+.ndiff .del { text-decoration: line-through; opacity: .75; }
+.ndiff .add { font-weight: 600; }
+.pscope { margin: 6px 0 4px; }
+.pscope summary { cursor: pointer; color: var(--muted, inherit); }
+.refform { border: 1px solid var(--line); border-radius: 10px; padding: 10px; display: grid; gap: 8px; margin-top: 10px; }
+.teamrun-box { min-height: 120px; }

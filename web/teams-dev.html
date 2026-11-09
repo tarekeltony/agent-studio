@@ -1,0 +1,157 @@
+<!doctype html>
+<!-- Development page for the Teams module only: loads web/teams.js with a MOCK ctx.api (fixture data in memory), or with
+     ?real=1 a plain fetch to the same origin (a scratch harness that mounts studio/teams_api.py). Not served by the app
+     (its static route serves css/js only). Query: ?dir=ltr&lang=en  ?theme=dark  ?view=run  ?missing=1  ?real=1 -->
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Teams dev</title>
+<link rel="stylesheet" href="v3.css">
+<link rel="stylesheet" href="teams.css">
+<style>
+  body { overflow: auto; }
+  #root { height: 100vh; overflow: auto; }
+  #runRoot { max-width: 420px; padding: 16px; margin: 0 auto; }
+  .devbar { position: fixed; bottom: 8px; inset-inline-start: 8px; z-index: 90; font: 12px monospace; background: var(--ink); color: var(--bg); padding: 4px 8px; border-radius: 6px; opacity: .7; }
+</style>
+</head>
+<body>
+<section id="root" aria-label="الفرق"></section>
+<div id="runRoot" hidden></div>
+<div class="toast" id="toast" role="status"></div>
+<div class="devbar" id="devbar">mock</div>
+<script type="module">
+import { openTeams, renderTeamRun } from './teams.js';
+const Q = new URLSearchParams(location.search);
+if (Q.get('dir')) document.documentElement.dir = Q.get('dir');
+if (Q.get('lang')) document.documentElement.lang = Q.get('lang');
+document.documentElement.setAttribute('data-theme', Q.get('theme') || 'light');
+const MISSING = Q.get('missing') === '1';
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const clone = (o) => JSON.parse(JSON.stringify(o));
+window.__calls = [];
+
+const sup = (o = {}) => ({ model: true, effort: true, mcp_allowlist: true, web: true, skills: false, budget_usd: false, ...o });
+const notes = { skills: 'not supported: the adapter has no way to load or restrict skills for a call.' };
+const providers = {
+  claude: { id: 'claude', label: 'Claude', models: [{ id: 'fable', label: 'Fable (latest)' }, { id: 'opus', label: 'Opus (latest)' }, { id: 'sonnet', label: 'Sonnet (latest)' }], efforts: ['low', 'medium', 'high', 'xhigh', 'max'], default_model: 'opus', default_effort: 'high', supports: sup({ budget_usd: true }), notes, permissions: { modes: ['full'] }, concurrency: 'Calls run on your one Claude subscription.' },
+  codex: { id: 'codex', label: 'Codex', models: [{ id: 'gpt-5.5', label: 'GPT-5.5', efforts: ['low', 'medium', 'high', 'xhigh'] }, { id: 'gpt-5.5-mini', label: 'GPT-5.5 mini', efforts: ['low', 'medium'] }], efforts: ['low', 'medium', 'high', 'xhigh', 'max'], default_model: 'gpt-5.5', supports: sup(), notes, concurrency: 'One Codex call at a time.' },
+  agy: { id: 'agy', label: 'agy', models: [{ id: 'gemini-4-argon', label: 'Gemini 4 Argon' }], models_loading: false, efforts: ['low', 'medium', 'high'], supports: sup({ mcp_allowlist: 'agy مابيقبلش قايمة MCP من بره' }), notes, concurrency: 'Calls run on your one agy subscription.' },
+};
+const DB = {
+  profiles: [
+    { id: 'p1', name: 'باحث السوق', provider: 'claude', model: 'opus', effort: 'high', specialization: 'بحث وتحليل بيانات السوق في الخليج', responsibilities: ['يجمع مصادر', 'يلخص'], instructions: 'اذكر المصدر لكل رقم.', tools: { mcp: ['brave-search'], web: true, skills: [] }, references: [{ name: 'دليل البراند', path: 'C:\\refs\\brand.md' }] },
+    { id: 'p2', name: 'Senior Reviewer', provider: 'codex', model: 'gpt-5.5', effort: 'xhigh', specialization: 'مراجعة مستقلة ونقد', tools: { mcp: [], web: null, skills: [] } },
+    { id: 'p3', name: 'كاتب المسودات', provider: 'codex', model: '', effort: '', specialization: 'كتابة واضحة ومختصرة' },
+    { id: 'p4', name: 'Designer', provider: 'agy', model: 'gemini-4-argon', effort: 'medium', specialization: 'تصميم', archived: true },
+  ],
+  teams: {},
+  workflows: [{ id: 'w1', name: 'بحث ثم مراجعة', spec: { steps: [{ id: 'a', name: 'بحث', kind: 'task', assignee: 'role:باحث' }, { id: 'b', name: 'مراجعة', kind: 'review', assignee: 'role:مراجع خارجي', after: ['a'], inputs: ['a'], on: { fail: 'a' } }], layout: {} } }],
+  programs: [], arena: {},
+};
+const T1 = { id: 't1', name: 'فريق تقرير السوق', version: 2, versions: [{ version: 1, note: 'أول نسخة', at: Date.now() / 1000 - 86400 }, { version: 2, note: 'ضفت مراجع', at: Date.now() / 1000 - 3600 }],
+  data: { members: [{ id: 'm1', profile_id: 'p1', role: 'باحث', overrides: {} }, { id: 'm2', profile_id: 'p3', role: 'كاتب', overrides: { effort: 'high' } }, { id: 'm3', profile_id: 'p2', role: 'مراجع', overrides: {} }],
+    leader: 'm1', reports_to: { m2: 'm1', m3: 'm1' }, subteams: [{ id: 'st1', name: 'الكتابة', lead: 'm2', members: ['m2', 'm3'], deliverables: ['المسودة'] }],
+    reviews: [{ reviewer: 'm3', of: ['m2'] }], decisions_to_me: ['أي صرف فلوس'], communication: { mode: 'leader', rules: [] }, temp_specialists: { policy: 'ask' }, workflow: { steps: [], layout: {} } }, last_run: Date.now() / 1000 - 7200 };
+DB.teams.t1 = T1;
+let nextId = 10;
+function err(status, detail) { const e = new Error(typeof detail === 'string' ? detail : JSON.stringify(detail)); e.status = status; if (typeof detail !== 'string') e.detail = detail; return e; }
+function validate(data) {   // the service's shape: relations on members, coded errors
+  const errors = [], ms = data.members || [], ids = ms.map((m) => m.id), rt = (id) => (ms.find((m) => m.id === id) || {}).reports_to;
+  const hier = ms.some((m) => m.reports_to) || (data.subteams || []).length;
+  if (hier && !data.leader) errors.push({ code: 'leader_required', message: 'a team with reporting lines or subteams needs a leader' });
+  for (const id of ids) { const seen = new Set(); let p = rt(id); while (p) { if (p === id) { errors.push({ code: 'circular_reporting', member: id, message: 'circular reporting' }); break; } if (seen.has(p)) break; seen.add(p); p = rt(p); } }
+  return { ok: !errors.length, errors, warnings: ms.length > 4 ? [{ code: 'flat_team_large', message: 'big team' }] : [] };
+}
+const PARALLEL = /^\/api\/(teams\/[^/]+\/run|programs|arena|sessions\/[^/]+\/team|workflows)/;
+async function api(path, opts = {}) {
+  await sleep(60);
+  const method = (opts.method || 'GET').toUpperCase();
+  const body = opts.body && typeof opts.body === 'string' ? JSON.parse(opts.body) : opts.body;
+  window.__calls.push({ method, path, body: body instanceof FormData ? '[form]' : body });
+  document.getElementById('devbar').textContent = `${method} ${path}`;
+  if (MISSING && PARALLEL.test(path)) throw err(404, 'Not Found');
+  const u = new URL(path, 'http://x'); const p = u.pathname; let m;
+  if (p === '/api/providers') return clone(providers);
+  if (p === '/api/profiles' && method === 'GET') return { profiles: clone(DB.profiles) };
+  if (p === '/api/profiles' && method === 'POST') { if (/bad/i.test(body.name)) throw err(422, { errors: [{ field: 'name', message: 'الاسم ده مش مسموح (من الخدمة).' }] }); const x = { ...body, id: 'p' + nextId++ }; DB.profiles.push(x); return x; }
+  if ((m = p.match(/^\/api\/profiles\/(\w+)$/)) && method === 'PUT') { const i = DB.profiles.findIndex((x) => x.id === m[1]); DB.profiles[i] = { ...body, id: m[1] }; return DB.profiles[i]; }
+  if ((m = p.match(/^\/api\/profiles\/(\w+)\/duplicate$/))) { const s = DB.profiles.find((x) => x.id === m[1]); const x = { ...clone(s), id: 'p' + nextId++, name: s.name + ' (نسخة)' }; DB.profiles.push(x); return x; }
+  if ((m = p.match(/^\/api\/profiles\/(\w+)\/archive$/))) { const s = DB.profiles.find((x) => x.id === m[1]); s.archived = body.archived; return s; }
+  if (p === '/api/teams' && method === 'GET') return { teams: Object.values(DB.teams).map((t) => ({ id: t.id, name: t.name, version: t.version, members_count: t.data.members.length, last_run: t.last_run })) };
+  if (p === '/api/teams' && method === 'POST') { const id = 't' + nextId++; DB.teams[id] = { id, name: body.name, version: 1, versions: [{ version: 1, note: body.note, at: Date.now() / 1000 }], data: body.data }; return { id, version: 1 }; }
+  if (p === '/api/teams/import') { if (body.dry_run) return { summary: 'الفريق فيه 3 أعضاء.', missing_providers: [], ok: !!(body.model_map && body.model_map['gpt-4-old']), unavailable_models: body.model_map && body.model_map['gpt-4-old'] ? [] : [{ provider: 'codex', model: 'gpt-4-old', used_by: ['Senior Reviewer'], mapped_to: null }], missing_tools: [{ name: 'notion-mcp', status: 'not configured on this machine' }], missing_reference_files: ['C:/x/guide.md'], conflicts: [{ kind: 'profile', name: 'باحث السوق', will_be_named: 'باحث السوق (2)' }], team_name: 'فريق مستورد' }; const id = 't' + nextId++; DB.teams[id] = { ...clone(T1), id, name: 'فريق مستورد', version: 1, versions: [{ version: 1, note: 'استيراد' }] }; return { created: { team_id: id, version: 1 } }; }
+  if ((m = p.match(/^\/api\/teams\/(\w+)$/))) {
+    const t = DB.teams[m[1]]; if (!t) throw err(404, 'team not found');
+    if (method === 'GET') return clone(t);
+    t.version += 1; t.name = body.name; t.data = body.data; t.versions.push({ version: t.version, note: body.note, at: Date.now() / 1000 }); return { id: t.id, version: t.version };
+  }
+  if ((m = p.match(/^\/api\/teams\/(\w+)\/validate$/))) { const t = DB.teams[m[1]]; return validate(body.data || t.data); }
+  if (p === '/api/teams/validate') return validate(body.data);
+  if ((m = p.match(/^\/api\/teams\/(\w+)\/compare$/))) return { changes: [{ path: 'members.كاتب.overrides.effort', before: null, after: 'high', op: 'added' }, { path: 'decisions_to_me', before: [], after: ['أي صرف فلوس'] }, { path: 'name', before: 'فريق السوق', after: 'فريق تقرير السوق' }] };
+  if ((m = p.match(/^\/api\/teams\/(\w+)\/restore\/(\d+)$/))) { const t = DB.teams[m[1]]; t.version += 1; t.versions.push({ version: t.version, note: `رجوع للنسخة ${m[2]}` }); return { version: t.version }; }
+  if ((m = p.match(/^\/api\/teams\/(\w+)\/export$/))) return { format: 'agent-studio-team/1', include_refs: u.searchParams.get('include_refs') === '1', team: DB.teams[m[1]] };
+  if ((m = p.match(/^\/api\/teams\/(\w+)\/run$/))) return { id: 'sess-' + nextId++ };
+  if (p === '/api/workflows/validate') {
+    const steps = body.spec.steps || [], errors = [];
+    steps.forEach((s) => { if ((s.on || {}).fail === s.id) errors.push({ step: s.id, edge: { from: s.id, to: s.id, kind: 'fail' }, message: 'الخطوة بترجع لنفسها من غير حد (من الخدمة).' }); });
+    const roles = new Set(((body.team && (body.team.members || (body.team.data || {}).members)) || []).map((x) => x.role));
+    const unmapped = [...new Set(steps.map((s) => s.assignee).filter((a) => a && a.startsWith('role:') && !roles.has(a.slice(5))).map((a) => a.slice(5)))];
+    return { ok: !errors.length, errors, unmapped_roles: unmapped };
+  }
+  if (p === '/api/workflows' && method === 'GET') return { workflows: clone(DB.workflows) };
+  if (p === '/api/workflows' && method === 'POST') { const w = { id: 'w' + nextId++, ...body }; DB.workflows.push(w); return w; }
+  if (p === '/api/uploads') return { path: 'C:\\data\\uploads\\x\\file' + nextId++ + '.pdf', name: 'brief.pdf' };
+  if (p === '/api/programs' && method === 'GET') return { programs: DB.programs.map((x) => ({ id: x.id, name: x.name, status: x.status })) };
+  if (p === '/api/programs' && method === 'POST') { const id = 'pg' + nextId++; DB.programs.push({ id, name: body.name, request: body.request, status: 'running', teams: body.teams.map((t, i) => ({ ...t, team_name: (DB.teams[t.team_id] || {}).name, state: i === 0 ? 'running' : 'waiting', session_id: i === 0 ? 'sess-a' : null, deliveries: i === 0 ? [{ at: Date.now() / 1000, accepted: false, reason: 'ناقص قسم المصادر', missing: ['المصادر'] }] : [] })), escalations: [{ team_name: 'فريق تقرير السوق', message: 'محتاجين توضيح: السوق السعودي بس ولا الخليج كله؟', at: Date.now() / 1000 }] }); return { id }; }
+  if ((m = p.match(/^\/api\/programs\/(\w+)$/))) return clone(DB.programs.find((x) => x.id === m[1]));
+  if (p === '/api/arena' && method === 'GET') return { arenas: Object.values(DB.arena).map((a) => ({ id: a.id, request: a.request })) };
+  if (p === '/api/arena' && method === 'POST') { const id = 'ar' + nextId++; DB.arena[id] = { id, request: body.request, criteria: body.criteria, blind: body.blind, revealed: false, preferred: null, status: 'running', entries: body.entries.map((e, i) => ({ key: 'ABC'[i], team_name: (DB.teams[e.team_id] || {}).name, version: e.version || 2, status: i ? 'running' : 'done', deliverable: { text: i ? '' : 'ملخص: السوق بيكبر 12% سنويًا (المصدر: تقرير 2026).', files: i ? [] : ['report.md'] }, time: { seconds: 312 + i * 40, kind: 'measured' }, usage: i ? { kind: 'unavailable' } : { text: '84K tokens', kind: 'estimated' }, session_id: 'sess-x' + i })) }; return { id }; }
+  if ((m = p.match(/^\/api\/arena\/(\w+)$/))) { const a = clone(DB.arena[m[1]]); if (a.blind && !a.revealed) a.entries.forEach((e) => { delete e.team_name; delete e.version; }); return a; }
+  if ((m = p.match(/^\/api\/arena\/(\w+)\/rate$/))) { const a = DB.arena[m[1]]; const e = a.entries.find((x) => x.key === body.entry); e.scores = body.scores; e.note = body.note; return { ok: true }; }
+  if ((m = p.match(/^\/api\/arena\/(\w+)\/prefer$/))) { const a = DB.arena[m[1]]; a.preferred = body.entry; a.revealed = true; return { ok: true }; }
+  if ((m = p.match(/^\/api\/sessions\/[\w-]+\/team\/replace$/))) { if (body.profile_id === 'p4') throw err(409, 'الملف ده على agy، والخطوة محتاجة أدوات MCP مش متاحة عليه.'); return { ok: true }; }
+  if (/\/team\/(decision|specialists)/.test(p)) return { ok: true };
+  throw err(404, 'Not Found');
+}
+async function realApi(path, opts = {}) {
+  const json = opts.body && !(opts.body instanceof FormData);
+  const r = await fetch(path, { ...opts, headers: { ...(json ? { 'Content-Type': 'application/json' } : {}), ...(opts.headers || {}) } });
+  window.__calls.push({ method: opts.method || 'GET', path, status: r.status, body: json ? JSON.parse(opts.body) : null });
+  document.getElementById('devbar').textContent = `${opts.method || 'GET'} ${path} ${r.status}`;
+  if (!r.ok) {
+    let j = {}; try { j = await r.json(); } catch (_) { /* not json */ }
+    const d = j.detail, e = new Error((d && typeof d === 'object' ? d.message : d) || j.error || r.statusText);
+    e.status = r.status; e.detail = d; e.code = (d && d.code) || j.error || ''; throw e;
+  }
+  return (r.headers.get('content-type') || '').includes('json') ? r.json() : r.text();
+}
+function toast(msg, isErr) { const t = document.getElementById('toast'); t.textContent = msg; t.className = 'toast show' + (isErr ? ' err' : ''); clearTimeout(t._h); t._h = setTimeout(() => (t.className = 'toast'), 2500); }
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const ctx = { api: Q.get('real') === '1' ? realApi : api, toast, esc, openSession: (sid) => { window.__opened = sid; toast('openSession ' + sid); }, lang: document.documentElement.lang === 'en' ? 'en' : 'ar' };
+window.__ctx = ctx; window.__DB = DB;
+
+if (Q.get('view') === 'run') {
+  document.getElementById('root').hidden = true; const el = document.getElementById('runRoot'); el.hidden = false;
+  const run = { session_id: 'sess-1', team: { name: 'فريق تقرير السوق', version: 2 },
+    members: [{ id: 'm1', name: 'باحث السوق', role: 'باحث', provider: 'claude', model_actual: 'opus', model_configured: 'opus', state: 'done' },
+      { id: 'm2', name: 'كاتب المسودات', role: 'كاتب', provider: 'codex', model_actual: 'gpt-5.5', model_configured: 'gpt-5.5-mini', state: 'working', current_step: 'dr' },
+      { id: 'm3', name: 'Senior Reviewer', role: 'مراجع', provider: 'codex', model_actual: 'gpt-5.5', state: 'queued' }],
+    hierarchy: { leader: 'm1', reports_to: { m2: 'm1', m3: 'm1' }, subteams: [{ name: 'الكتابة', lead: 'm2', members: ['m2', 'm3'] }] },
+    workflow: { spec: { steps: [{ id: 'r', name: 'بحث', kind: 'task', assignee: 'm1' }, { id: 'a', name: 'تحليل', after: ['r'], assignee: 'm1' }, { id: 'dr', name: 'مسودة', after: ['a'], assignee: 'm2' }, { id: 're', name: 'مراجعة', kind: 'review', after: ['dr'], assignee: 'm3', on: { pass: 'dl', fail: 'dr', insufficient: 'r' } }, { id: 'dl', name: 'تسليم', kind: 'deliver', after: ['re'], assignee: 'm1' }], layout: {} },
+      steps: { r: { status: 'done' }, a: { status: 'done' }, dr: { status: 'running', iterations: 2, member: 'm2' }, re: { status: 'waiting' }, dl: { status: 'pending' } }, current: ['dr'] },
+    queue: [{ member: 'm3', reason: 'مستني Codex يخلص مع الكاتب' }],
+    decisions: [{ id: 'd1', step: 're', question: 'المراجع شايف إن البيانات ناقصة. نرجع للبحث ولا نكمّل؟', options: [{ id: 'back', label: 'ارجعوا للبحث' }, { id: 'go', label: 'كمّلوا' }] }],
+    specialists: [{ id: 'sp1', profile: 'Designer', assignment: 'يعمل رسم بياني', state: 'pending', requested_by: 'm1', reason: 'التقرير محتاج رسم' }],
+    handoffs: [{ from: 'm1', to: 'm2', step: 'a', at: Date.now() / 1000 - 600, note: 'التحليل جاهز' }], events_tail: [{ at: Date.now() / 1000 - 30, text: 'الكاتب بدأ اللفة التانية' }] };
+  window.__run = run;
+  window.__rerun = () => renderTeamRun(el, window.__run, ctx);
+  renderTeamRun(el, run, ctx);
+  let n = 0; window.__tick = setInterval(() => { n++; run.events_tail.push({ at: Date.now() / 1000, text: 'تحديث ' + n }); renderTeamRun(el, run, ctx); }, 1500);
+} else {
+  openTeams(document.getElementById('root'), ctx);
+}
+</script>
+</body>
+</html>

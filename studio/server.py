@@ -114,6 +114,14 @@ def clean_settings(d, session=False):
         st["web"] = bool(d["web"])
     if "resume_sessions" in d:
         st["resume_sessions"] = bool(d["resume_sessions"])
+    for k in ("auto_join", "chat_parallel_open"):        # 09-Nov: shown in Settings > Advanced
+        if k in d:
+            st[k] = bool(d[k])
+    if "chat_reaction_turns" in d:
+        try:
+            st["chat_reaction_turns"] = max(0, min(int(d["chat_reaction_turns"]), 6))
+        except (TypeError, ValueError):
+            raise HTTPException(400, "chat_reaction_turns must be a whole number")
     if isinstance(d.get("roles"), dict):   # 09-Nov: which agent fills each role (writer, analyst, designer, reviewer)
         st["roles"] = {**router.DEFAULT_ROLES, **{k: v for k, v in d["roles"].items()
                                                    if k in router.DEFAULT_ROLES and v in config.AGENTS}}
@@ -1103,6 +1111,8 @@ async def edit_session(sid: str, request: Request):
     project = d.get("project")
     if project is not None:
         project = " ".join(str(project).split())[:60]
+        if project and ((store.session(sid) or {}).get("settings") or {}).get("arena"):
+            raise HTTPException(409, "an arena comparison stays outside projects; run the chosen team in a project instead")
     store.set_session_meta(sid, title=title, pinned=None if pinned is None else bool(pinned), project=project)
     s = store.session(sid)
     return {"id": sid, "title": s["title"], "pinned": bool(s.get("pinned")), "project": s.get("project") or ""}
@@ -1338,8 +1348,10 @@ def inbox():
     for sid in {x["session_id"] for x in failed} | {x["id"] for x in store.sessions(None, "all") if x["updated"] >= since}:
         evs = store.events(sid)
         last_user = max([e["seq"] for e in evs if e["type"] == "user.message"] or [0])
+        taken = {(x.get("meta") or {}).get("decision_id") for x in evs     # team decisions already answered
+                 if x["type"] in ("team.decision.taken", "team.specialist.auto", "team.specialist.refused")}
         for e in evs:
-            if e["type"] == "decision.needed" and e["seq"] > last_user:
+            if e["type"] == "decision.needed" and e["seq"] > last_user and (e.get("meta") or {}).get("decision_id") not in taken:
                 decisions.append({"kind": "agent_needs_decision", "session_id": sid, "title": title(sid),
                                   "agent": (e.get("meta") or {}).get("agent"), "why": (e.get("meta") or {}).get("text"),
                                   "next": "answer in the conversation", "seq": e["seq"]})
@@ -1409,6 +1421,9 @@ async def remember_proposal(sid: str, pid: str, request: Request):
     p = store.proposal(sid, pid)
     if not s or not p:
         raise HTTPException(404)
+    if (s.get("settings") or {}).get("arena"):     # 09-Nov: an exploratory arena run never writes shared decisions
+        return JSONResponse({"error": "arena_run", "detail": "an arena comparison cannot change approved decisions; "
+                             "run the chosen team in a normal conversation first"}, status_code=409)
     if p["status"] != "approved":
         return JSONResponse({"error": "not_approved", "detail": "only an approved proposal can be remembered"}, status_code=409)
     if s.get("sensitive"):
@@ -1458,3 +1473,17 @@ def open_folder(aid: str):
     a, p = artifact_or_404(aid)
     os.startfile(str(p.parent))  # opens Explorer on the deliverables folder only (never executes the file)
     return {"opened": str(p.parent)}
+
+
+# ---------------------------------------------------------------- 09-Nov modules: teams, workflows, programs, arena,
+# backups, targeted artifact edits, evaluation. Each module's routes run behind the same guard middleware.
+from . import artifact_diff_api, backup_api, evaluation_api, teamrun_api, teams_api  # noqa: E402
+
+_teams_router = teams_api.make_router(store, mgr)
+mgr.teams_registry = _teams_router.teams
+_run_router = teamrun_api.make_router(store, mgr, mgr.teams_registry)
+for _r in (_run_router, _teams_router, backup_api.make_router(store, mgr), artifact_diff_api.make_router(store),
+           evaluation_api.make_router(store, mgr)):
+    app.include_router(_r)
+if not getattr(adapter, "is_fixture", False):
+    _run_router.programs.resume_all()

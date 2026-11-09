@@ -457,6 +457,11 @@ class SessionRunner:
         if getattr(self, "halted", None):
             raise Halted()
         lim = None if force else self.mgr.limited(agent)
+        if lim and member:   # 09-Nov: a team member's step never moves to another provider behind its name
+            self.ev("agent.unavailable", round=round, meta={"agent": agent, "until": lim["until"], "to": None,
+                    "member_id": member.get("id"), "note": f"{config.AGENT_LABEL[agent]} is out of quota for about "
+                    f"{until_text(lim['until'])}; replace this member or wait. Nobody runs the step under its name."})
+            return Result(None, agent, "blocked", "", {}, {"error": f"out of quota: {lim['note']}"})
         if lim:   # known to be out of quota: do not spend a call finding that out again
             sub = self.substitute(agent, role, avoid)
             self.ev("agent.unavailable", round=round, meta={"agent": agent, "until": lim["until"], "to": sub,
@@ -554,6 +559,8 @@ class SessionRunner:
         else:
             brief_json = {k: v for k, v in brief_json.items() if v}
         perm = "full"   # Tarek 08-Nov: every call in every conversation has full access (no read-only turns)
+        if perm_override == "work":   # 09-Nov: arena comparison runs only: an isolated workspace, never shared files
+            perm = "work"
         self.store.create_task(self.sid, task_id, agent, role, round, step_key, perm, b.get("version", 1),
                                state_rev=tstate["revision"])
         self.store.put_task_io(self.sid, task_id, brief=brief_json)
@@ -1395,6 +1402,11 @@ class SessionRunner:
         self.ev("recheck.started", sender="you", meta={"verifier": verifier, "final_task": final.task_id,
                 "note": f"{config.AGENT_LABEL.get(verifier, verifier)} checks the current final version"})
         self.verify(verifier, final, 95)
+
+    def run_teamrun(self, route):
+        """09-Nov: a saved team version runs its workflow; every step is a real call (studio/teamrun.py)."""
+        from . import teamrun
+        teamrun.run(self, route)
 
     def run_pattern(self):
         route = self.s["routing"]
@@ -2384,6 +2396,8 @@ class Manager:
     def __init__(self, store, adapter):
         self.store, self.adapter = store, adapter
         self.runners = {}
+        self.team_runs = {}          # 09-Nov: session id -> live teamrun.TeamRun
+        self.teams_registry = None   # set by the server (teams.Teams)
         self.slots = {"codex": threading.Semaphore(1)}   # service-wide: see the Codex sandbox note in SessionRunner.call
         self.limits_lock = threading.Lock()
         self.limits_file = config.DATA / "agent_limits.json"

@@ -27,10 +27,14 @@ def test_english_page_is_served_ltr_with_its_own_script():
 
 
 def test_generated_english_files_match_a_fresh_build():
-    en_js, en_html, missing, _ = build_en.build()
+    (en_js, en_teams), en_html, missing, _ = build_en.build()
     assert not missing, missing[:10]
     assert (ROOT / "web" / "v3en.js").read_text(encoding="utf-8") == en_js
     assert (ROOT / "web" / "v3en.html").read_text(encoding="utf-8") == en_html
+    assert (ROOT / "web" / "teamsen.js").read_text(encoding="utf-8") == en_teams     # 09-Nov: the Teams area
+    assert "from './teamsen.js'" in en_js and "from './teams.js'" not in en_js
+    left = {k for _, _, k in build_en.runs(en_teams, build_en.text_spans(en_teams))}
+    assert not left, sorted(left)[:10]
 
 
 def test_no_arabic_left_in_english_texts_except_the_kept_aliases():

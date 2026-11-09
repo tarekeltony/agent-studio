@@ -11,6 +11,7 @@ Behaviour is driven by markers in the brief objective:
 Each answer echoes a unique token per agent so blind-review leak tests can search later briefs for it.
 """
 import json
+import re
 import threading
 import time
 import uuid
@@ -99,6 +100,17 @@ class FakeHandle:
             self.on_event({"type": "output.chunk", "text": text[i:i + 20]})
         pr = {"status": "done", "summary": "fixture answer", "artifacts": [], "evidence": "fixture", "checks": [],
               "unresolved": []}
+        # team workflow steps (09-Nov): a review verdict, a message to another member, a specialist request
+        if "This is a REVIEW step" in obj:
+            pr["outcome"] = "fail" if ("[fixture:review-fail-once]" in obj and ", round 1" in obj) else "pass"
+        if f"[fixture:assign-{s.agent}]" in obj and "Workflow step:" in obj:
+            pr["messages"] = [{"to": "role:writer", "type": "assign", "text": "write the summary for me"},
+                              {"to": "tarek", "type": "question", "text": "is the 2026 baseline right?"}]
+        if f"[fixture:want-specialist-{s.agent}]" in obj and "specialist_request" in obj:
+            m = re.search(r"^- (p_[0-9a-f]+): ", obj, re.M)
+            if m:
+                pr["specialist_request"] = {"profile_id": m.group(1), "assignment": "check the totals",
+                                            "reason": "needs a finance check"}
         if getattr(self, "_next", None):
             pr["next"] = self._next
         if "[fixture:partial]" in obj:             # standing mandate: chat turns leave the work open, a WORK turn

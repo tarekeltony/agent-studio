@@ -4,6 +4,7 @@
 // Every contribution is one real agent call and every badge comes from a recorded event; nothing here is sample data.
 import { marked } from '/static/vendor/marked.esm.js';
 import DOMPurify from '/static/vendor/purify.es.mjs';
+import { openTeams, renderTeamRun } from './teamsen.js';
 
 const TOKEN = document.querySelector('meta[name=studio-token]').content;
 const FIXTURE = document.querySelector('meta[name=studio-fixture]').content === '1';
@@ -55,8 +56,10 @@ async function api(path, opts = {}) {
   const r = await fetch(path, { ...opts, headers: { 'X-Studio-Token': TOKEN, ...(json ? { 'Content-Type': 'application/json' } : {}), ...(opts.headers || {}) } });
   if (!r.ok) {
     let m = r.statusText, code = '';
-    try { const j = await r.json(); code = j.error || ''; m = (typeof j.detail === 'string' ? j.detail : '') || j.error || m; } catch (_) {}
-    const e = new Error(m); e.code = code; throw e;
+    let det = null;
+    try { const j = await r.json(); code = j.error || ''; det = j.detail && typeof j.detail === 'object' ? j.detail : null;
+      m = (typeof j.detail === 'string' ? j.detail : '') || (det && det.message) || j.error || m; code = code || (det && det.code) || ''; } catch (_) {}
+    const e = new Error(m); e.code = code; e.status = r.status; e.detail = det; throw e;   // 09-Nov: keep field errors
   }
   return (r.headers.get('content-type') || '').includes('json') ? r.json() : r.text();
 }
@@ -363,6 +366,7 @@ function setView(v) {
   // only one message box on the page at a time: the home one or the conversation one
   if (v === 'home') { $('composer').innerHTML = ''; $('composer').dataset.key = ''; } else if ($('newBox')) { $('newBox').innerHTML = ''; }
   $('vHome').hidden = v !== 'home'; $('vSession').hidden = v !== 'session'; $('vSettings').hidden = v !== 'settings'; $('vOutside').hidden = v !== 'outside';
+  if ($('vTeams')) $('vTeams').hidden = v !== 'teams';
   $('btnInsp').hidden = v !== 'session'; $('btnMore').hidden = v !== 'session';
   $('app').classList.toggle('insp-open', !!S.wsOpen && v === 'session');
   if (SMALL.matches) $('app').classList.remove('side-open');
@@ -631,7 +635,7 @@ function renderNewPop(force) {
 }
 function defaultOpts() { return { mode: 'auto', coordinator: 'auto', rounds: '', modes: { claude: 'full', codex: 'full', agy: 'full' }, web: S.appSt ? !!S.appSt.web : true, sensitive: false, sensAuth: '', nativeAuth: '', ack: false, acceptance: '',
   models: { claude: { model: '', effort: '' }, codex: { model: '', effort: '' }, agy: { model: '', effort: '' } } }; }
-const HOW_WORD = { group: 'Group chat: everyone replies', direct: 'One agent replies', handoff: 'One does the work, one reviews', review: 'Independent review', discussion: 'Discussion', team: 'Split into workstreams', auto: 'Auto' };
+const HOW_WORD = { group: 'Group chat: everyone replies', direct: 'One agent replies', handoff: 'One does the work, one reviews', review: 'Independent review', discussion: 'Discussion', team: 'Split into workstreams', teamrun: 'A saved team with its workflow steps', auto: 'Auto' };
 function selHtml(id, val, opts) { return `<select id="${id}">${opts.map(([v, l]) => `<option value="${esc(v)}"${v === val ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select>`; }
 function modelPickers(prefix, values, defaultLabel) {
   const cat = S.models || {};
@@ -750,6 +754,7 @@ function renderHeader() {
   const s = S.sess;
   renderRailState();
   if (S.view === 'settings') { $('title').textContent = 'Settings'; $('title').setAttribute('dir', document.documentElement.dir); $('status').innerHTML = '<span>Applies to all conversations on this device</span>'; $('actions').innerHTML = ''; $('actions').dataset.html = ''; return; }
+  if (S.view === 'teams') { $('title').textContent = 'Teams'; $('title').setAttribute('dir', document.documentElement.dir); $('status').innerHTML = '<span>Teams of real agents: every step is an actual call</span>'; $('actions').innerHTML = ''; $('actions').dataset.html = ''; return; }
   if (S.view === 'outside') { $('title').textContent = 'Outside conversations'; $('title').setAttribute('dir', document.documentElement.dir); $('status').innerHTML = '<span>From each agent’s own history</span>'; $('actions').innerHTML = ''; $('actions').dataset.html = ''; return; }
   const home = S.view === 'home' || !s;
   if (home) { $('title').textContent = 'New task'; $('title').setAttribute('dir', document.documentElement.dir); $('status').innerHTML = ''; $('actions').innerHTML = ''; $('actions').dataset.html = ''; return; }
@@ -1245,7 +1250,8 @@ function wsTabs() {
   const s = S.sess, arts = (s && s.artifacts) || [];
   const names = new Set(arts.map((a) => a.name.toLowerCase()));
   const pend = pendingProposals().length;
-  return [['know', 'What the team knows', 0, false], ['agents', 'Agents', 0, false], ['props', 'Decisions', pend, pend > 0], ['files', 'Files', names.size, false], ['tl', 'Log', 0, false], ['details', 'Details', 0, false]];
+  const tr = s && (s.routing || {}).pattern === 'teamrun';
+  return [...(tr ? [['team', 'How the team works', 0, false]] : []), ['know', 'What the team knows', 0, false], ['agents', 'Agents', 0, false], ['props', 'Decisions', pend, pend > 0], ['files', 'Files', names.size, false], ['tl', 'Log', 0, false], ['details', 'Details', 0, false]];
 }
 function renderWs(force) {
   if (!S.wsOpen) return;
@@ -1255,8 +1261,11 @@ function renderWs(force) {
   const b = $('wsBody'), s = S.sess;
   let html;
   if (!s) html = '<p class="sub">Open a conversation to see its details.</p>';
-  else html = S.wsTab === 'know' ? knowTab(s) : S.wsTab === 'files' ? filesTab(s) : S.wsTab === 'props' ? propsTab() + `<h3>From agents’ reports</h3>${boardTab()}` : S.wsTab === 'tl' ? timelineTab() : S.wsTab === 'agents' ? agentsTab(s) : detailsTab(s);
+  else if (S.wsTab === 'team' && (s.routing || {}).pattern !== 'teamrun') S.wsTab = 'know';
+  if (s && S.wsTab === 'team') html = '<div id="teamRunBox" class="teamrun-box"><p class="sub">Loading team state…</p></div>';
+  else if (s) html = S.wsTab === 'know' ? knowTab(s) : S.wsTab === 'files' ? filesTab(s) : S.wsTab === 'props' ? propsTab() + `<h3>From agents’ reports</h3>${boardTab()}` : S.wsTab === 'tl' ? timelineTab() : S.wsTab === 'agents' ? agentsTab(s) : detailsTab(s);
   if (force || b.dataset.html !== html) { b.dataset.html = html; b.innerHTML = html; }
+  if (s && S.wsTab === 'team') loadTeamRun();
 }
 // what each agent is doing, on what, with which model, how much it has done, and where its own history is
 function agentsTab(s) {
@@ -1276,7 +1285,8 @@ function agentsTab(s) {
     return `<section class="acard2${S.focusAgent === a ? ' on' : ''}" id="ag-${a}"><header>${av(a)}<b>${LABEL[a]}</b><span class="badge${t0 ? ' run' : ''}">${esc(word)}${t0 ? ' ' + since(t0, 'short') : ''}</span></header>
       ${n && n.state !== 'done' ? `<div class="now" dir="auto"><b>Working on${n.role ? ` (${esc(n.role)})` : ''}:</b> ${esc(n.what || n.step || 'Task')}${n.state === 'tool' && n.tool ? ` · using <span dir="ltr">${esc(n.tool)}</span>` : ''}</div>` : ''}
       <dl><dt>Next model</dt><dd dir="ltr">${esc(mtagText(am.model, am.effort) || 'Default')}</dd>
-        ${last.model ? `<dt>Latest call</dt><dd dir="ltr">${esc(last.model)}</dd>` : ''}
+        ${last.model ? `<dt>Last call ran on</dt><dd><span dir="ltr">${esc(last.model)}</span>${(() => { const asked = askedModel(last.id); return asked && !sameModel(asked, last.model) ? ` <span class="badge warn">${esc(`you chose ${asked}`)}</span>` : ''; })()}</dd>` : ''}
+        ${a === 'codex' && ts.some((t) => t.status === 'queued') ? '<dt>Queue</dt><dd>Waiting its turn: Codex runs one call at a time across the whole app, so this call starts as soon as the one before it ends.</dd>' : ''}
         <dt>Calls</dt><dd><bdi>${esc(nAr(ts.length, '1 call', '2 calls', 'calls', 'calls'))}</bdi> · <bdi>${esc(dur(time) || '0 s')}</bdi>${u.tokens ? ` · <bdi dir="ltr">${u.tokens.toLocaleString('en')} tokens</bdi>` : ''}</dd>
         ${l ? `<dt>Latest report</dt><dd dir="auto">${esc(STATUS_AR[l.status] || l.status || '')}${l.summary ? ': ' + esc(String(l.summary).slice(0, 160)) : ''}</dd>` : ''}
         ${failed ? `<dt>Latest failure</dt><dd dir="auto">${esc(TASK_WORD[failed.status] || failed.status)}${failed.outcome && failed.outcome.error ? ': ' + esc(String(failed.outcome.error).slice(0, 160)) : ''}</dd>` : ''}
@@ -1294,8 +1304,8 @@ function filesTab(s) {
   const byName = new Map();
   for (const a of arts) { const k = a.name.toLowerCase(); if (!byName.has(k)) byName.set(k, []); byName.get(k).push(a); }
   const one = (a, latest) => `<div class="art"><div class="t"><span class="nm" dir="ltr">${esc(a.name)}</span><span class="ty">${esc(ext(a.name))}</span></div>
-      ${latest ? reviewBlock(a.name) : ''}<div class="d"><span>${esc(LABEL[a.owner] || a.owner || '')} · v${esc(a.version)} · ${esc(when(a.created))}</span>${a.pii ? '<span class="badge warn">Contains personal data</span>' : ''}${latest && proposals().some((p) => p.artifact_id === a.id && p.status === 'approved') ? '<span class="badge ok">✓ Approved</span>' : ''}</div>
-      <div class="a">${VIEWABLE_RX.test(a.name) ? `<button type="button" data-view="${esc(a.id)}">View it here</button>` : `<button type="button" data-preview="${esc(a.id)}">Preview</button>`}<a href="${withToken(`/api/artifacts/${a.id}/download`)}" download>Download</a>${latest && prevOf(a) ? `<button type="button" data-diff="${esc(a.id)}|${esc(prevOf(a).id)}">Compare with the previous version</button>` : ''}</div></div>`;
+      ${latest ? reviewBlock(a.name) + editCheckHtml(a) : ''}<div class="d"><span>${esc(LABEL[a.owner] || a.owner || '')} · v${esc(a.version)} · ${esc(when(a.created))}</span>${a.pii ? '<span class="badge warn">Contains personal data</span>' : ''}${latest && proposals().some((p) => p.artifact_id === a.id && p.status === 'approved') ? '<span class="badge ok">✓ Approved</span>' : ''}</div>
+      <div class="a">${VIEWABLE_RX.test(a.name) ? `<button type="button" data-view="${esc(a.id)}">View it here</button>` : `<button type="button" data-preview="${esc(a.id)}">Preview</button>`}<a href="${withToken(`/api/artifacts/${a.id}/download`)}" download>Download</a>${latest && prevOf(a) ? `<button type="button" data-diff="${esc(a.id)}|${esc(prevOf(a).id)}">Compare with the previous version</button>` : ''}${latest && TEDIT_RX.test(a.name) ? `<button type="button" data-tedit="${esc(a.id)}">Change only this part</button>` : ''}</div></div>`;
   return `<div class="wsnote">Each file shows its latest version; older versions are below it.</div>${[...byName.values()].map((list) => one(list[0], true)
     + (list.length > 1 ? `<details class="more older"><summary>${esc(nAr(list.length - 1, '1 older version', '2 older versions', 'older versions', '1 older version'))}</summary>${list.slice(1).map((a) => one(a, false)).join('')}</details>` : '')).join('')}
     <p><button class="tbtn" data-openfolder="${esc(arts[0].id)}" type="button">Open files folder</button></p>`;
@@ -1703,8 +1713,9 @@ async function previewFile(id) {
 }
 // ---------------------------------------------------------------- settings page (08-Nov redesign: a page, not a modal)
 // One draft of every setting; controls write into it; a save bar appears only when something changed.
-const SET_SECTIONS = [['agents', 'Agents'], ['speed', 'Speed'], ['access', 'Permissions and security'], ['voice', 'Voice'],
-  ['projects', 'Projects and templates'], ['limits', 'Conversation limits'], ['look', 'Appearance and notifications'], ['about', 'About']];
+const SET_SECTIONS = [['agents', 'Agents'], ['roles', 'Who does what'], ['speed', 'Speed'], ['access', 'Permissions and security'], ['voice', 'Voice'],
+  ['projects', 'Projects and templates'], ['limits', 'Conversation limits'], ['advanced', 'Advanced settings'], ['eval', 'Evaluation'], ['privacy', 'Privacy and backup'],
+  ['look', 'Appearance and notifications'], ['about', 'About']];
 const EFFORT_AR = { '': 'Default', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Very high', max: 'Max' };
 async function openSettings(section) {
   if (S.view !== 'settings') S.prevView = S.view;
@@ -1719,6 +1730,10 @@ async function openSettings(section) {
   draft.voice_gemini_names = draft.voice_gemini_names || (vs && vs.gemini_names) || {};
   draft.voice_engine = draft.voice_engine || (vs && vs.engine) || 'gemini';
   draft.projects = draft.projects || []; draft.approved_roots = draft.approved_roots || [];
+  draft.roles = { writer: 'claude', analyst: 'codex', designer: 'agy', reviewer: 'codex', ...(draft.roles || {}) };
+  draft.allow_mcp = draft.allow_mcp || {}; AGENTS.forEach((a) => (draft.allow_mcp[a] = draft.allow_mcp[a] || []));
+  draft.projects.forEach((p) => { const sc = p.scope || {}; p.scope = { folders: (sc.folders || []).join('\n'), web: sc.web == null ? '' : String(sc.web),
+    mcp_all: mcpAll(sc), external: sc.external || '', decide: sc.decide || '' }; });
   S.set = { orig: JSON.stringify(draft), draft, vs, usage: u, section: section || (S.set && S.set.section) || 'agents' };
   renderSettings();
   if (section) setTimeout(() => goSection(section), 30);
@@ -1776,7 +1791,15 @@ function renderSettings() {
         <div class="addrow"><input id="rootNew" type="text" dir="ltr" placeholder="C:\\Users\\…\\Folder"><button class="tbtn" type="button" data-act="rootadd">Add</button></div></div>`,
     voice: voiceBlock,
     projects: `<div class="set-row col"><div class="set-txt"><b>Projects</b><span>Each project has standing requirements; they are added automatically as “A good answer must include” in any new conversation inside it.</span></div>
-        ${d.projects.map((p, i) => `<div class="projrow"><input type="text" dir="auto" value="${esc(p.name)}" data-set="projects.${i}.name" aria-label="Project name"><textarea rows="2" dir="auto" data-set="projects.${i}.criteria" placeholder="Standing conditions (optional)">${esc(p.criteria || '')}</textarea><button class="tbtn stop" type="button" data-projdel="${i}">Delete</button></div>`).join('') || '<p class="sub">No projects yet.</p>'}
+        ${d.projects.map((p, i) => { const sc = p.scope || {}; const has = sc.folders || sc.web !== '' || sc.mcp_all || sc.external || sc.decide;
+          return `<div class="projrow"><input type="text" dir="auto" value="${esc(p.name)}" data-set="projects.${i}.name" aria-label="Project name"><textarea rows="2" dir="auto" data-set="projects.${i}.criteria" placeholder="Standing conditions (optional)">${esc(p.criteria || '')}</textarea><button class="tbtn stop" type="button" data-projdel="${i}">Delete</button>
+          <details class="pscope"${has ? ' open' : ''}><summary>Execution limits for this project</summary>
+            <div class="fld">Web search <small>Actually applied to every call in the project</small>${seg(`projects.${i}.scope.web`, sc.web, [['', 'Same as the general settings'], ['true', 'Allowed'], ['false', 'Forbidden']])}</div>
+            <label class="fld">Allowed MCP tools <small>Comma separated names; enforced: other tools will not work</small><input type="text" dir="ltr" data-set="projects.${i}.scope.mcp_all" value="${esc(sc.mcp_all)}"></label>
+            <label class="fld">Actions outside the machine are allowed <small>Sent to the tool as a written permission from you, like sending an email</small><input type="text" dir="auto" data-set="projects.${i}.scope.external" value="${esc(sc.external)}"></label>
+            <label class="fld">Folders the work is in <small>One folder per line. Not a technical block: the app reviews every step afterward and tells you if an agent worked outside them</small><textarea rows="2" dir="ltr" data-set="projects.${i}.scope.folders">${esc(sc.folders)}</textarea></label>
+            <label class="fld">Decisions you must be asked about <small>Not a technical block: the agent stops and tells you, and the request shows in decisions</small><textarea rows="2" dir="auto" data-set="projects.${i}.scope.decide">${esc(sc.decide)}</textarea></label>
+          </details><button class="tbtn" type="button" data-refs="${esc(p.name)}"${p.name ? '' : ' disabled'}>Approved references for the project</button></div>`; }).join('') || '<p class="sub">No projects yet.</p>'}
         <button class="tbtn" type="button" data-act="projadd">+ Project</button></div>
       <div class="set-row col"><div class="set-txt"><b>Your templates</b><span>Saved from “Save as template” on the home screen, and kept on this device. There are also ${BUILTIN_TPL.length} built-in templates.</span></div>
         ${tpls.map((t, i) => `<div class="tplrow"><b dir="auto">${esc(t.name)}</b><span dir="auto">${esc(t.text.slice(0, 90))}</span><button class="tbtn stop" type="button" data-tpldel2="${i}">Delete</button></div>`).join('') || '<p class="sub">You haven’t saved any templates yet.</p>'}</div>`,
@@ -1788,6 +1811,24 @@ function renderSettings() {
       <div class="set-row"><div class="set-txt"><b>Appearance</b><span>Saved on this device.</span></div>${seg('_theme', document.documentElement.getAttribute('data-theme'), [['light', 'Light'], ['dark', 'Dark']])}</div>
       <div class="set-row"><div class="set-txt"><b>Screen the app opens on</b><span>You can switch at any time with the “Classic screen” button.</span></div>${seg('_ui', (() => { try { return localStorage.getItem('as.ui') === 'classic' ? 'classic' : 'v2'; } catch (_) { return 'v2'; } })(), [['v2', 'New'], ['classic', 'Classic']])}</div>
       <div class="set-row"><div class="set-txt"><b>Desktop notifications</b><span>When the work finishes, needs your decision, or an agent gets stuck.</span></div><button type="button" class="switch" role="switch" aria-checked="${!!S.notify}" data-act="notify" aria-label="Notifications"><i></i></button></div>`,
+    roles: `<p class="lead2">Automatic assignment asks for a role, and here you decide who fills it. If this agent is not available, the app picks another and tells you why.</p>
+      ${[['writer', 'Writing and drafting'], ['analyst', 'Numbers, analysis and code'], ['designer', 'Design and images'], ['reviewer', 'Independent review']].map(([r, l]) => `<div class="set-row"><div class="set-txt"><b>${l}</b></div>${seg(`roles.${r}`, d.roles[r], AGENTS.map((a) => [a, LABEL[a]]))}</div>`).join('')}
+      <div class="set-row"><div class="set-txt"><b>Teams you build yourself</b><span>Agent profiles with roles, models and tools, and teams with a structure and workflow steps that actually run.</span></div><button class="tbtn" type="button" data-act="openteams">Open teams</button></div>`,
+    advanced: `${sw('web', d.web !== false, 'Web search for agents', 'The project can close it for its conversations.')}
+      ${sw('resume_sessions', d.resume_sessions !== false, 'The agent continues its same session', 'Claude and agy continue their session in the same conversation when possible; Codex always starts a new session.')}
+      ${sw('auto_join', d.auto_join !== false, 'All three in every conversation', 'Short messages go to the group chat.')}
+      ${sw('chat_parallel_open', d.chat_parallel_open !== false, 'The open question is answered by everyone at once', 'Then a short reply round.')}
+      <div class="set-row"><div class="set-txt"><b>Reply rounds in chat</b></div>${num('chat_reaction_turns', d.chat_reaction_turns ?? 2, 0, 6, 'Round')}</div>
+      <div class="set-row"><div class="set-txt"><b>Simultaneous calls</b><span>Per conversation. Codex runs one call at a time across the whole app.</span></div>${num('max_parallel', d.max_parallel ?? 3, 1, 3, 'calls')}</div>
+      <div class="set-row"><div class="set-txt"><b>Discussion length</b></div>${num('discussion_minutes', d.discussion_minutes ?? 3, 1, 15, 'minutes')}</div>
+      <div class="set-row"><div class="set-txt"><b>Max roles in the discussion</b></div>${num('discussion_max_turns', d.discussion_max_turns ?? 12, 2, 30, 'Role')}</div>
+      <div class="set-row"><div class="set-txt"><b>When you say «continue»: max rounds</b></div>${num('mandate_max_rounds', d.mandate_max_rounds ?? 6, 1, 12, 'Round')}</div>
+      <div class="set-row"><div class="set-txt"><b>and for a maximum duration of</b></div>${num('mandate_minutes', d.mandate_minutes ?? 30, 5, 120, 'minutes')}</div>
+      <div class="set-row"><div class="set-txt"><b>Claude spending cap per call</b><span>Empty means no cap. Only Claude supports this cap.</span></div><span class="stepper"><input type="number" min="0" step="0.5" value="${esc(d.claude_budget_usd ?? '')}" data-set="claude_budget_usd" aria-label="Claude spending cap"><em>Dollar</em></span></div>
+      <div class="set-row col"><div class="set-txt"><b>Allowed MCP tools for each agent</b><span>Comma separated names. The project or the agent profile in the team can set different ones.</span></div>
+        ${AGENTS.map((a) => `<label class="fld">${LABEL[a]}<input type="text" dir="ltr" data-set="allow_mcp.${a}" value="${esc(lineList(d.allow_mcp[a]).join(', '))}"></label>`).join('')}</div>`,
+    eval: '<div id="evalBox"><p class="sub">Loading…</p></div>',
+    privacy: `<div id="privBox"><p class="sub">Loading…</p></div><div id="storeBox"></div>`,
     about: `<dl class="kv2"><dt>Runs on</dt><dd dir="ltr">127.0.0.1 (this device only)</dd><dt>Data folder</dt><dd class="mono" dir="ltr">${esc((S.health && S.health.data) || '')}</dd>
       <dt>Conversations</dt><dd>${S.sessions.length}</dd><dt>Settings are saved in</dt><dd class="mono" dir="ltr">settings.json</dd></dl>`,
   };
@@ -1795,6 +1836,7 @@ function renderSettings() {
     <div class="set-main" id="setMain">${SET_SECTIONS.map(([k, l]) => `<section class="set-sec" id="sec-${k}" data-sec="${k}"><h3>${l}</h3>${sections[k]}</section>`).join('')}<div class="set-end"></div></div></div>
     <div class="savebar" id="saveBar" hidden><span>You have unsaved changes</span><button class="tbtn" type="button" data-act="set-discard">Discard</button><button class="tbtn pri" type="button" data-act="save-settings">Save</button></div>`;
   renderSaveBar();
+  loadPrivacy(); loadEval();
   const main = $('setMain');
   main.onscroll = () => { const top = main.getBoundingClientRect().top + 80; let cur = SET_SECTIONS[0][0]; main.querySelectorAll('.set-sec').forEach((s) => { if (s.getBoundingClientRect().top <= top) cur = s.dataset.sec; }); if (cur !== S.set.section) { S.set.section = cur; document.querySelectorAll('[data-setnav]').forEach((b) => b.classList.toggle('on', b.dataset.setnav === cur)); } };
 }
@@ -1807,7 +1849,13 @@ async function saveSettings() {
       full_access_standing: true, sensitive_check: !!d.sensitive_check, voice_fast_replies: d.voice_fast_replies !== false, chat_fast_replies: d.chat_fast_replies !== false,
       voice_engine: d.voice_engine, voice_gemini_names: d.voice_gemini_names, voice_egyptian_tashkeel: d.voice_egyptian_tashkeel !== false, agent_models: d.agent_models,
       voices: Object.fromEntries(Object.entries(d.voices || {}).filter(([, x]) => x)), max_rounds: Number(d.max_rounds ?? 3), timeout_s: Math.round(Number(d.timeout_min || 10) * 60),
-      confirm_calls: Number(d.confirm_calls ?? 8), max_calls_hard: Number(d.max_calls_hard ?? 40), approved_roots: d.approved_roots, projects: d.projects.filter((p) => (p.name || '').trim()) };
+      confirm_calls: Number(d.confirm_calls ?? 8), max_calls_hard: Number(d.max_calls_hard ?? 40), approved_roots: d.approved_roots, projects: d.projects.filter((p) => (p.name || '').trim()).map(projOut),
+      roles: d.roles, web: d.web !== false, resume_sessions: d.resume_sessions !== false, auto_join: d.auto_join !== false,
+      chat_parallel_open: d.chat_parallel_open !== false, chat_reaction_turns: Number(d.chat_reaction_turns ?? 2), max_parallel: Number(d.max_parallel ?? 3),
+      discussion_minutes: Number(d.discussion_minutes ?? 3), discussion_max_turns: Number(d.discussion_max_turns ?? 12),
+      mandate_max_rounds: Number(d.mandate_max_rounds ?? 6), mandate_minutes: Number(d.mandate_minutes ?? 30),
+      claude_budget_usd: d.claude_budget_usd === '' || d.claude_budget_usd == null ? null : Number(d.claude_budget_usd),
+      allow_mcp: Object.fromEntries(AGENTS.map((a) => [a, lineList(d.allow_mcp[a])])) };
     await api('/api/settings', { method: 'PUT', body: JSON.stringify(body) });
     try { S.appSt = await api('/api/settings'); S.newOpts = null; } catch (_) {}
     toast('Settings saved'); await openSettings(S.set.section);
@@ -1842,6 +1890,12 @@ function settingsClick(t) {
   if (d.tpldel2 != null) { const l = userTemplates(); l.splice(Number(d.tpldel2), 1); pref('templates', JSON.stringify(l)); renderSettings(); goSection('projects'); toast('Template deleted'); return true; }
   if (d.act === 'rootadd') { const v = ($('rootNew').value || '').trim(); if (v) { S.set.draft.approved_roots.push(v); renderSettings(); goSection('access'); } return true; }
   if (d.act === 'projadd') { S.set.draft.projects.push({ name: '', criteria: '' }); renderSettings(); goSection('projects'); const ins = document.querySelectorAll('.projrow input'); if (ins.length) ins[ins.length - 1].focus(); return true; }
+  if (d.act === 'openteams') { openTeamsArea(); return true; }
+  if (d.act === 'backupnow') { t.disabled = true; post('/api/backups', {}).then((r) => { toast(`Copy made: ${r.sessions} conversation, and removed from it ${r.sensitive_sessions_excluded} sensitive`); loadPrivacy(); }).catch((e) => { t.disabled = false; toast(e.message, true); }); return true; }
+  if (d.bkverify) { post(`/api/backups/${encodeURIComponent(d.bkverify)}/verify`).then((r) => toast(r.ok ? 'Version is valid' : `It has problems: ${(r.problems || []).join(', ')}`, !r.ok)).catch((e) => toast(e.message, true)); return true; }
+  if (d.delfiles) { delFilesDialog(d.delfiles); return true; }
+  if (d.refs) { openRefs(d.refs); return true; }
+  if (d.evscore) { const [id, n] = d.evscore.split('|'); post(`/api/eval/results/${encodeURIComponent(id)}/score`, { score: Number(n) }).then(() => { toast('Score saved'); loadEval(); }).catch((e) => toast(e.message, true)); return true; }
   if (d.act === 'set-discard') { S.set.draft = JSON.parse(S.set.orig); renderSettings(); goSection(S.set.section); return true; }
   return false;
 }
@@ -2018,7 +2072,7 @@ function lineDiff(a, b) {
 async function diffFiles(newId, oldId) {
   try {
     const [nw, od] = await Promise.all([api(`/api/artifacts/${newId}/preview`), api(`/api/artifacts/${oldId}/preview`)]);
-    if (nw.kind !== 'text' || od.kind !== 'text') { toast('Comparison works for text files only (md, txt, csv, json, py…).', true); return; }
+    if (nw.kind !== 'text' || od.kind !== 'text') { nativeDiff(newId, oldId); return; }
     const arts = (S.sess && S.sess.artifacts) || [], A = arts.find((x) => x.id === newId) || {}, B = arts.find((x) => x.id === oldId) || {};
     const d = lineDiff(od.text.split('\n'), nw.text.split('\n'));
     const add = d.filter((x) => x[0] === '+').length, del = d.filter((x) => x[0] === '-').length;
@@ -2180,6 +2234,8 @@ document.addEventListener('click', async (ev) => {
   if (d.pal != null) return runPal(Number(d.pal));
   if (d.speed) return setSpeed(d.speed);
   if (d.view) return viewFile(d.view);
+  if (d.tedit) return teditDialog(d.tedit);
+  if (d.tego) return teditGo(d.tego);
   if (d.diff) { const [n, o] = d.diff.split('|'); return diffFiles(n, o); }
   if (d.remember) return rememberProposal(d.remember, t);
   if (d.tpl != null) return useTemplate(Number(d.tpl));
@@ -2229,6 +2285,14 @@ document.addEventListener('click', async (ev) => {
   if (d.unatt != null) { keepDraft(); (S.sid ? S.msgAtts : S.newAtts).splice(Number(d.unatt), 1); S.sid ? renderComposer() : renderNewBox(); return; }
   if (d.ws) { setWs(true, d.ws); return; }
   if (d.know) return editKnow(d.know);
+  if (d.refsave != null) { return saveRef(d.refsave); }
+  if (d.refnew) { return drawRefs(d.refnew); }
+  if (d.refwd) { try { await api(`/api/references/${encodeURIComponent(d.refwd)}`, { method: 'PUT', body: JSON.stringify({ status: 'withdrawn' }) }); toast('Reference withdrawn'); await drawRefs(); } catch (e) { toast(e.message, true); } return; }
+  if (d.delfilesgo) {
+    try { const r = await post(`/api/sessions/${encodeURIComponent(d.delfilesgo)}/delete-files`, { deliverables: !!($('dfDeliv') || {}).checked, uploads: !!($('dfUp') || {}).checked });
+      closeModal(); toast(`Deleted ${fmtBytes(r.bytes_freed ?? r.freed_bytes ?? 0)}`); loadPrivacy(); } catch (e) { toast(e.message, true); }
+    return;
+  }
   if (d.knowsave) { try { await post(`/api/sessions/${S.sid}/state/items`, { seq: Number(d.knowsave), action: 'edit', text: ($('knowText') || {}).value || '' }); closeModal(); await loadKnow(true); toast('New wording saved'); } catch (e) { toast(e.message, true); } return; }
   if (t.dataset.branch !== undefined) return branchDialog(d.branch);
   if (d.brstart !== undefined && t.dataset.brstart !== undefined) return startBranch(d.brstart);
@@ -2415,6 +2479,7 @@ $('goPal').onclick = () => openPal();
 $('goTheme').onclick = toggleTheme;
 $('goSettings').onclick = () => { openSettings(); if (SMALL.matches) setSide(false); };
 $('goOutside').onclick = openOutside;
+if ($('goTeams')) $('goTeams').onclick = openTeamsArea;
 outsideEvents();
 $('sideHide').onclick = () => setSide(false);
 $('sideShow').onclick = () => setSide(true);
@@ -2610,3 +2675,181 @@ function renderAll() { renderHeader(); renderConv(); if (S.view === 'session' &&
   if (sid && S.sessions.some((s) => s.id === sid)) openSession(sid, false);
   setInterval(() => { if (!S.sid || !(S.sess && S.sess.live && S.sess.live.busy)) loadSessions(); }, 15000);
 })();
+
+// ---------------------------------------------------------------- 09-Nov settings: lists, privacy, backups, references
+function lineList(v) { return Array.isArray(v) ? v.map((x) => String(x).trim()).filter(Boolean) : String(v || '').split(/[\n,،]/).map((x) => x.trim()).filter(Boolean); }
+function mcpAll(sc) { const m = (sc && sc.mcp) || {}; return [...new Set(Object.values(m).flat())].join(', '); }
+function projOut(p) {
+  const sc = p.scope || {}, out = { name: p.name, criteria: p.criteria || '' }, s2 = {};
+  const folders = lineList(sc.folders), mcp = lineList(sc.mcp_all);
+  if (folders.length) s2.folders = folders;
+  if (sc.web === 'true' || sc.web === 'false') s2.web = sc.web === 'true';
+  if (mcp.length) s2.mcp = Object.fromEntries(AGENTS.map((a) => [a, mcp]));
+  if (String(sc.external || '').trim()) s2.external = String(sc.external).trim();
+  if (String(sc.decide || '').trim()) s2.decide = String(sc.decide).trim();
+  if (Object.keys(s2).length) out.scope = s2;
+  return out;
+}
+function fmtBytes(n) { n = Number(n || 0); if (n < 1024) return `${n} Bytes`; if (n < 1048576) return `${(n / 1024).toFixed(0)} KB`; if (n < 1073741824) return `${(n / 1048576).toFixed(1)} MB`; return `${(n / 1073741824).toFixed(2)} GB`; }
+const LEVEL_AR = { 'not retained': ['Is not saved', 'ok'], 'processed locally': ['Saved on the machine', 'warn'], 'kept by the agent': ['The agent keeps it', 'warn'], 'sent out': ['Leaves the machine', 'bad'] };
+async function loadPrivacy() {
+  if (!$('privBox')) return;
+  const [g, st, bk] = await Promise.all([api('/api/privacy').catch(() => null), api('/api/storage').catch(() => null), api('/api/backups').catch(() => null)]);
+  const box = $('privBox'), sb = $('storeBox'); if (!box || !sb) return;
+  box.innerHTML = !g ? '<p class="sub">Could not read the privacy guarantees.</p>' : `<div class="set-row col"><div class="set-txt"><b>Exactly what the sensitive conversation guarantees</b><span>Every line was checked against the code. «Is not saved» is one thing, and «Saved on the machine» is another.</span></div>
+    <ul class="privlist">${(g.areas || []).map((x) => { const l = LEVEL_AR[x.level] || [x.level, 'mute']; return `<li><span class="badge ${l[1]}">${esc(l[0])}</span> <b dir="ltr">${esc(x.area)}</b><div class="sub" dir="ltr">${esc(x.detail)}</div></li>`; }).join('')}</ul></div>`;
+  const tot = (st && st.totals) || {};
+  sb.innerHTML = `<div class="set-row col"><div class="set-txt"><b>Backup</b><span>Includes regular conversations only. Sensitive conversations and their files are not copied, and there are no login keys in the copy.</span></div>
+      <div class="addrow"><button class="tbtn pri" type="button" data-act="backupnow">Make a copy now</button>${bk && bk.root ? `<span class="sub mono" dir="ltr">${esc(bk.root)}</span>` : ''}</div>
+      ${((bk && bk.backups) || []).slice(0, 8).map((b) => `<div class="tplrow"><b dir="ltr">${esc(b.name)}</b><span>${esc(`${b.sessions ?? 0} Conversation · ${fmtBytes(b.bytes)}`)}${b.sensitive_sessions_excluded ? esc(` · Without ${b.sensitive_sessions_excluded} sensitive`) : ''}</span><button class="tbtn" type="button" data-bkverify="${esc(b.name)}">Verify them</button></div>`).join('') || '<p class="sub">No versions yet.</p>'}</div>
+    <div class="set-row col"><div class="set-txt"><b>Workspace</b><span>${esc(`Data folder: ${fmtBytes(tot.data_folder_bytes)} · Databases: ${fmtBytes(tot.databases_bytes)}`)}</span></div>
+      ${((st && st.sessions) || []).slice(0, 6).map((x) => `<div class="tplrow"><b dir="auto">${esc(x.title || x.id)}</b><span>${esc(fmtBytes((x.files_bytes || 0) + (x.content_bytes || 0)))}</span>${x.files_bytes ? `<button class="tbtn stop" type="button" data-delfiles="${esc(x.id)}">Delete its files</button>` : ''}</div>`).join('')}</div>`;
+}
+function delFilesDialog(sid) {
+  modal('Delete the files of this conversation', `<p>The conversation itself stays; only the files are deleted. Deletion cannot be undone.</p>
+    <label class="chk"><input type="checkbox" id="dfDeliv" checked> Files the agents created</label>
+    <label class="chk"><input type="checkbox" id="dfUp"> Attachments you uploaded (if not used in another conversation)</label>
+    <p class="sub">The agents keep their own copies of the conversation (like agy history), and the app cannot delete them.</p>`,
+  `<button class="btn primary" type="button" data-delfilesgo="${esc(sid)}">Delete</button><button class="btn" type="button" data-act="closemodal">Cancel</button>`);
+}
+const REF_KIND = { document: 'Document', decision: 'Decision', terminology: 'Terms', template: 'Template', guideline: 'Guidance' };
+const REF_ST = { current: ['Active', 'ok'], superseded: ['Replaced by the latest', 'mute'], withdrawn: ['Withdrawn', 'mute'], needs_review: ['Needs review', 'warn'] };
+async function openRefs(project) {
+  S.refsProj = project;
+  modal(`Approved references: ${project}`, '<p class="sub">Loading…</p>', '<button class="btn" type="button" data-act="closemodal">Close</button>');
+  await drawRefs();
+}
+async function drawRefs(sup) {
+  const p = S.refsProj; let r;
+  try { r = await api(`/api/projects/${encodeURIComponent(p)}/references`); } catch (e) { $('modalBody').innerHTML = `<p class="sub">${esc(e.message)}</p>`; return; }
+  const list = r.references || [];
+  $('modalBody').innerHTML = `<p class="sub">Agents only take the active references. If two active references cover the same topic, the app does not choose between them and tells the agents there is a conflict.</p>
+    ${(r.conflicts || []).map((c) => `<div class="tm-err">${esc(`Conflict that needs your decision: ${c.titles.join(' / ')}`)}</div>`).join('')}
+    <ul class="reflist">${list.map((x) => { const st = REF_ST[x.status] || [x.status, 'mute']; return `<li><span class="badge ${st[1]}">${esc(st[0])}</span> <b dir="auto">${esc(x.title)}</b>${x.version ? ` <span class="sub">${esc(x.version)}</span>` : ''} <span class="sub">${esc(REF_KIND[x.kind] || x.kind)}</span>
+      ${x.status === 'current' ? `<button class="lnk" type="button" data-refnew="${esc(x.id)}">Newer version</button> <button class="lnk" type="button" data-refwd="${esc(x.id)}">Drag it</button>` : ''}</li>`; }).join('') || '<li class="sub">No references yet.</li>'}</ul>
+    <fieldset class="refform"><legend>${sup ? 'A newer version replaces the old one' : 'New reference'}</legend>
+      <label class="fld">Type<select id="refKind">${Object.entries(REF_KIND).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select></label>
+      <label class="fld">Title<input id="refTitle" type="text" dir="auto"></label>
+      <label class="fld">Version or date<input id="refVer" type="text" dir="auto"></label>
+      <label class="fld">Content or summary<textarea id="refBody" rows="4" dir="auto"></textarea></label>
+      <label class="fld">File path (optional)<input id="refPath" type="text" dir="ltr"></label>
+      <button class="btn primary" type="button" data-refsave="${esc(sup || '')}">Save reference</button></fieldset>`;
+  if (sup) { const o = list.find((x) => x.id === sup); if (o) { $('refKind').value = o.kind; $('refTitle').value = o.title; } }
+}
+async function saveRef(sup) {
+  const title = ($('refTitle').value || '').trim();
+  if (!title) { toast('Enter a title for the reference', true); return; }
+  try {
+    await post(`/api/projects/${encodeURIComponent(S.refsProj)}/references`, { kind: $('refKind').value, title, version: $('refVer').value, content: $('refBody').value, path: $('refPath').value, supersedes: sup || null });
+    toast(sup ? 'The new version is now the active one' : 'Reference added'); await drawRefs();
+  } catch (e) { toast(e.message, true); }
+}
+
+// ---------------------------------------------------------------- 09-Nov teams: the Teams area and a running team
+function teamsCtx() {
+  return { api, toast, lang: document.documentElement.lang === 'en' ? 'en' : 'ar',
+    openSession: (sid) => { openSession(sid); } };
+}
+function openTeamsArea() {
+  setView('teams'); if (SMALL.matches) setSide(false);
+  openTeams($('vTeams'), teamsCtx());
+}
+let teamRunAt = 0, teamRunTimer = null;
+async function loadTeamRun() {
+  const now = Date.now();
+  if (now - teamRunAt < 1200) { clearTimeout(teamRunTimer); teamRunTimer = setTimeout(loadTeamRun, 1300); return; }
+  teamRunAt = now;
+  const sid = S.sid, box = $('teamRunBox'); if (!sid || !box) return;
+  try {
+    const run = await api(`/api/sessions/${encodeURIComponent(sid)}/team`);
+    if (S.sid === sid && $('teamRunBox')) renderTeamRun($('teamRunBox'), { ...run, session_id: sid }, teamsCtx());
+    if (run.status === 'running') { clearTimeout(teamRunTimer); teamRunTimer = setTimeout(() => { if (S.wsTab === 'team' && S.sid === sid) loadTeamRun(); }, 2500); }
+  } catch (e) { if ($('teamRunBox')) $('teamRunBox').innerHTML = `<p class="sub">${esc(e.message)}</p>`; }
+}
+// 09-Nov: the model a call was asked to use (dispatch record) next to the model the agent reported running
+function askedModel(tid) { const e = (S.events || []).find((x) => x.type === 'assignment.dispatched' && x.task_id === tid); return ((e && e.meta) || {}).model || ''; }
+function sameModel(asked, actual) { const a = String(asked).toLowerCase().replace(/\s*\(.*\)$/, ''), b = String(actual).toLowerCase(); return !a || b.includes(a) || a.includes(b); }
+
+// ---------------------------------------------------------------- 09-Nov files: change only this part, native diffs
+const TEDIT_RX = /\.(docx|xlsx|md|txt|csv|json|py|html|css|js|png|jpe?g)$/i;
+function clip2(v) { return (v != null && typeof v === 'object' ? JSON.stringify(v) : String(v ?? '')).slice(0, 220); }
+async function nativeDiff(newId, oldId) {
+  try {
+    const r = await api(`/api/artifacts/${encodeURIComponent(newId)}/diff?against=${encodeURIComponent(oldId)}`);
+    const ch = r.changes || [];
+    modal(`${(r.new || {}).name || ''}: v${(r.old || {}).version} ← v${(r.new || {}).version}`,
+      `<p class="sub" dir="ltr">${esc(r.summary || r.error || '')}</p><ul class="ndiff">${ch.map((c) => `<li><b dir="ltr">${esc(c.kind || '')}</b> <span dir="ltr">${esc([c.sheet, c.cell, c.index != null ? '#' + (Number(c.index) + 1) : '', c.property].filter((x) => x != null && x !== '').join(' '))}</span>
+        ${c.old != null || c.new != null ? `<div dir="auto"><span class="del">${esc(clip2(c.old))}</span> ← <span class="add">${esc(clip2(c.new))}</span></div>` : ''}${c.note ? `<div class="sub" dir="ltr">${esc(c.note)}</div>` : ''}</li>`).join('')}</ul>${r.truncated ? '<p class="sub">There are more changes than shown here.</p>' : ''}`);
+    document.querySelector('.modal').classList.add('wide');
+  } catch (e) { toast(e.message, true); }
+}
+async function teditDialog(aid) {
+  const a = ((S.sess && S.sess.artifacts) || []).find((x) => x.id === aid) || {};
+  modal(`Change only this part: ${a.name || ''}`, '<p class="sub">Loading…</p>', '<button class="btn" type="button" data-act="closemodal">Cancel</button>');
+  let o;
+  try { o = await api(`/api/artifacts/${encodeURIComponent(aid)}/outline`); } catch (e) { $('modalBody').innerHTML = `<p class="sub">${esc(e.message)}</p>`; return; }
+  S.tedit = { aid, fmt: o.format };
+  let pick = '';
+  if (o.format === 'docx') pick = `<label class="fld">Paragraph<select id="teLoc">${(o.paragraphs || []).map((p, i) => `<option value="${p.index ?? i}">${esc(`${(p.index ?? i) + 1}. ${String(p.text || '').slice(0, 90)}`)}</option>`).join('')}</select></label>`;
+  else if (o.format === 'xlsx') pick = `<label class="fld">Sheet<select id="teSheet">${(o.sheets || []).map((x) => `<option>${esc(x.name)}</option>`).join('')}</select></label><label class="fld">Cells<input id="teRange" type="text" dir="ltr" placeholder="B2:C4"></label>`;
+  else if (o.format === 'text') pick = `<label class="fld">From line<input id="teFrom" type="number" min="1" value="1"></label><label class="fld">To line<input id="teTo" type="number" min="1" value="1"></label><p class="sub">${esc(`Profile ${o.line_count} lines.`)}</p>`;
+  else if (o.format === 'image') pick = `<p class="sub" dir="ltr">${esc(`${o.width} x ${o.height}`)}</p>` + [['x', 0], ['y', 0], ['w', o.width], ['h', o.height]].map(([k, v]) => `<label class="fld" dir="ltr">${k}<input id="te_${k}" type="number" min="0" value="${v}"></label>`).join('');
+  else { $('modalBody').innerHTML = '<p class="sub">This file type cannot take a partial edit; ask for the change in a normal message.</p>'; return; }
+  $('modalBody').innerHTML = `<p class="sub">The agent is asked to change only this part. When the new version arrives, Agent Studio compares both files and tells you if anything else changed.</p>${pick}<label class="fld">The change you want<textarea id="teReq" rows="3" dir="auto"></textarea></label>`;
+  $('modalFoot').innerHTML = `<button class="btn primary" type="button" data-tego="${esc(aid)}">Send to the agent</button><button class="btn" type="button" data-act="closemodal">Cancel</button>`;
+}
+function teLocator() {
+  const f = S.tedit.fmt, n = (id) => Number(($(id) || {}).value || 0);
+  if (f === 'docx') return { kind: 'paragraph', index: n('teLoc') };
+  if (f === 'xlsx') return { kind: 'cells', sheet: ($('teSheet') || {}).value || '', range: (($('teRange') || {}).value || '').trim() };
+  if (f === 'text') return { kind: 'lines', start: n('teFrom'), end: n('teTo') };
+  return { kind: 'region', x: n('te_x'), y: n('te_y'), w: n('te_w'), h: n('te_h') };
+}
+async function teditGo(aid) {
+  const req = (($('teReq') || {}).value || '').trim();
+  if (!req) { toast('Write the change you want', true); return; }
+  const loc = teLocator();
+  if (loc.kind === 'cells' && !loc.range) { toast('Write the cells, for example B2:C4', true); return; }
+  try {
+    const found = await post(`/api/artifacts/${encodeURIComponent(aid)}/locate`, { locator: loc });
+    if (found.error) { toast(found.error, true); return; }
+    const r = await post(`/api/artifacts/${encodeURIComponent(aid)}/edit-instructions`, { locator: loc, request: req });
+    const a = ((S.sess && S.sess.artifacts) || []).find((x) => x.id === aid) || {};
+    await post(`/api/sessions/${S.sid}/messages`, { text: r.instructions, target: LABEL[a.owner] ? a.owner : 'all' });
+    S.tedits = S.tedits || {};
+    S.tedits[String(a.name).toLowerCase()] = { from: aid, version: a.version, locator: loc, sid: S.sid, result: null, busy: false };
+    closeModal(); toast('Sent. The check result appears under the file when the new version arrives.');
+  } catch (e) { toast(e.message, true); }
+}
+function editCheckHtml(a) {
+  const t = (S.tedits || {})[String(a.name).toLowerCase()];
+  if (!t || t.sid !== S.sid) return '';
+  if (Number(a.version) <= Number(t.version)) return '<div class="rv"><span class="badge mute">Waiting for the new version to check that only this part changed</span></div>';
+  if (!t.result && !t.busy) {
+    t.busy = true;
+    post(`/api/artifacts/${encodeURIComponent(a.id)}/check-edit`, { locator: t.locator, against: t.from })
+      .then((r) => { t.result = r; }).catch((e) => { t.result = { ok: false, error: e.message, unexpected: [] }; })
+      .finally(() => { t.busy = false; renderWs(true); });
+    return '<div class="rv"><span class="badge mute">Comparing the two versions…</span></div>';
+  }
+  if (!t.result) return '';
+  const r = t.result, un = r.unexpected || [];
+  if (r.ok) return '<div class="rv"><span class="badge ok">Only the requested part changed</span></div>';
+  return `<div class="rv"><span class="badge warn">${esc(!r.target_changed ? 'The requested part did not change' : 'Other parts changed too')}</span>
+    ${un.length ? `<ul class="ndiff">${un.slice(0, 8).map((x) => `<li dir="ltr">${esc(clip2(x))}</li>`).join('')}</ul>` : ''}${r.error || r.summary ? `<div class="sub" dir="ltr">${esc(r.error || r.summary)}</div>` : ''}</div>`;
+}
+
+// ---------------------------------------------------------------- 09-Nov evaluation: measured results per task type
+async function loadEval() {
+  if (!$('evalBox')) return;
+  const [sum, res] = await Promise.all([api('/api/eval/summary').catch(() => null), api('/api/eval/results?limit=12').catch(() => [])]);
+  const box = $('evalBox'); if (!box) return;
+  const tts = Object.entries((sum && sum.task_types) || {});
+  const pct = (x) => (x == null ? 'Not available' : `${Math.round(x * 100)}%`);
+  box.innerHTML = `<p class="lead2">Each trial runs the same task in one way of working on real agents and measures time, calls and fixed checks. A recommendation appears only when the evidence is clear, and it never changes automatic routing on its own.</p>
+    ${tts.length ? tts.map(([tt, x]) => `<div class="set-row col"><div class="set-txt"><b dir="ltr">${esc(tt)}</b><span>${x.recommended_mode ? esc(`Best so far: ${HOW_WORD[x.recommended_mode] || x.recommended_mode}`) : 'No recommendation yet'} <span class="sub" dir="ltr">${esc(x.basis || '')}</span></span></div>
+      <ul class="privlist">${Object.entries(x.modes || {}).map(([m, a]) => `<li><b>${esc(HOW_WORD[m] || m)}</b> <span class="sub">${esc(`${a.n} trials · checks ${pct(a.check_pass_rate)} · failed ${pct(a.failure_rate)} · time ${a.median_time_s == null ? 'Not available' : dur(a.median_time_s)}`)}</span></li>`).join('')}</ul></div>`).join('')
+      : '<p class="sub">No trials yet. Trials use real usage, so they run only from the command line:</p><p class="mono" dir="ltr">python tools/run_eval.py --live --yes</p>'}
+    ${(res || []).length ? `<div class="set-row col"><div class="set-txt"><b>Score the latest results</b><span>From 1 to 5; your score counts in the comparison.</span></div>
+      ${(res || []).slice(-8).reverse().map((t) => `<div class="tplrow"><b dir="ltr">${esc(t.task_id || t.task_type || '')}</b><span>${esc(HOW_WORD[(t.config || {}).mode] || (t.config || {}).mode || '')}</span><span class="segc">${[1, 2, 3, 4, 5].map((n) => `<button type="button" data-evscore="${esc(t.trial_id)}|${n}" class="${(((t.metrics || {}).manual_score || {}).value) === n ? 'on' : ''}">${n}</button>`).join('')}</span></div>`).join('')}</div>` : ''}`;
+}

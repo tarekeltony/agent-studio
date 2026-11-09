@@ -162,14 +162,18 @@ def apply(src, found, d):
 def build():
     js = (ROOT / "web" / "v3.js").read_text(encoding="utf-8")
     html = (ROOT / "web" / "v3.html").read_text(encoding="utf-8")
+    tj = (ROOT / "web" / "teams.js").read_text(encoding="utf-8")   # 09-Nov: the Teams area, imported by v3.js
     d = load_dict()
-    js_runs, html_found = runs(js, text_spans(js)), runs(html, [(0, len(html))])
+    js_runs, html_found, t_runs = runs(js, text_spans(js)), runs(html, [(0, len(html))]), runs(tj, text_spans(tj))
     en_js, m1 = apply(js, js_runs, d)
     en_html, m2 = apply(html, html_found, d)
-    en_js = GENERATED + en_js.replace("'ar-EG'", "'en-GB'")
+    en_t, m3 = apply(tj, t_runs, d)
+    en_js = GENERATED + en_js.replace("'ar-EG'", "'en-GB'").replace("from './teams.js'", "from './teamsen.js'")
+    en_t = GENERATED.replace("web/v3.js", "web/teams.js") + en_t.replace("'ar-EG'", "'en-GB'")
     en_html = (en_html.replace('<html lang="ar" dir="rtl">', '<html lang="en" dir="ltr">')
                .replace('/static/v3.js', '/static/v3en.js'))
-    return en_js, en_html, sorted(set(m1 + m2)), [k for _, _, k in js_runs] + [k for _, _, k in html_found]
+    keys = [k for _, _, k in js_runs] + [k for _, _, k in html_found] + [k for _, _, k in t_runs]
+    return (en_js, en_t), en_html, sorted(set(m1 + m2 + m3)), keys
 
 
 def main():
@@ -193,14 +197,17 @@ def main():
         for k in missing[:40]:
             print("  ", k)
         return 1
-    js_p, html_p = ROOT / "web" / "v3en.js", ROOT / "web" / "v3en.html"
+    en_js, en_t = en_js
+    js_p, html_p, t_p = ROOT / "web" / "v3en.js", ROOT / "web" / "v3en.html", ROOT / "web" / "teamsen.js"
     if "--check" in args:
-        same = js_p.exists() and html_p.exists() and js_p.read_text(encoding="utf-8") == en_js and html_p.read_text(encoding="utf-8") == en_html
-        print("up to date" if same else "web/v3en.* is out of date: run python tools/build_en.py")
+        same = all(p.exists() and p.read_text(encoding="utf-8") == want
+                   for p, want in ((js_p, en_js), (html_p, en_html), (t_p, en_t)))
+        print("up to date" if same else "web/v3en.* or web/teamsen.js is out of date: run python tools/build_en.py")
         return 0 if same else 1
     js_p.write_text(en_js, encoding="utf-8", newline="\n")
     html_p.write_text(en_html, encoding="utf-8", newline="\n")
-    print("wrote web/v3en.js and web/v3en.html")
+    t_p.write_text(en_t, encoding="utf-8", newline="\n")
+    print("wrote web/v3en.js, web/v3en.html and web/teamsen.js")
     return 0
 
 

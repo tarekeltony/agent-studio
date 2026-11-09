@@ -93,7 +93,9 @@ def members(route, sensitive=False, native_auth=""):
 
 
 def material(attachments):
-    return [a for a in attachments or [] if str((a or {}).get("name") or (a or {}).get("path") or "").lower().endswith(MATERIAL_EXT)]
+    def nm(a):    # attachments arrive as dicts from the app and as plain names from the evaluation runner
+        return str(a if isinstance(a, str) else (a or {}).get("name") or (a or {}).get("path") or "")
+    return [a for a in attachments or [] if nm(a).lower().endswith(MATERIAL_EXT)]
 
 
 def pick(role, roles, unavailable, avoid=()):
