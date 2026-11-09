@@ -37,6 +37,35 @@ CONTRACT_BLOCK = re.compile(r"```peer-result[\s\S]*?```")
 MANDATE = re.compile(r"(لا تتوقف|ماتتوقفوش|متتوقفوش|ما تتوقفوش|متوقفوش|كملوا|كمّلوا|استمروا|استمرو|نفذوا|نفّذوا|"
                      r"اشتغلوا|كل الصلاحيات|بتقفوا|بتوقفوا|وقفتوا|توقفتوا|اكمال المهمة|إكمال المهمة|"
                      r"keep going|don'?t stop|carry on|keep working|full (access|permissions?))", re.I)
+QUOTED = re.compile(r"\"[^\"]*\"|“[^”]*”|«[^»]*»|'[^'\n]{2,}'|`[^`]*`|```[\s\S]*?```")
+NEG_WORDS = {"don't", "dont", "do", "not", "never", "no", "without", "مش", "ما", "لا", "بلاش", "مافيش", "غير", "مفيش",
+             "متقولوش", "ماتقولوش"}
+
+
+def _negated(before):
+    """True when one of the last few words before the trigger negates it ("مش عايزكم ت|كملوا", "don't keep going")."""
+    clause = re.split(r"[.،,;؛!?؟\n]", before)[-1]
+    toks = [w.lower().strip("'\"") for w in re.findall(r"\S+", clause)][-4:]
+    return any(w in NEG_WORDS or w.startswith("مت") and len(w) > 4 and w.endswith("ش") for w in toks) or bool(
+        re.search(r"\b(don'?t|do not|never|no need to|not)\s+(\w+\s+){0,2}$", clause, re.I))
+EXAMPLE = re.compile(r"\b(for example|e\.g\.|such as|like when|say something like|the word)\b|مثلا|مثلاً|زي ما|كلمة", re.I)
+
+
+def mandate_requested(text):
+    """A standing mandate only from a real request: the trigger word must not sit inside quotes, right after a negation
+    ("مش عايزكم تكملوا", "don't keep going") or in a sentence that gives an example (09-Nov, Tarek's requirement)."""
+    t = QUOTED.sub(" ", text or "")
+    for m in MANDATE.finditer(t):
+        if _negated(t[max(0, m.start() - 60):m.start()]):
+            continue
+        sent_start = max(t.rfind(".", 0, m.start()), t.rfind("\n", 0, m.start()), t.rfind("؟", 0, m.start()))
+        sent_end = min([i for i in (t.find(".", m.end()), t.find("\n", m.end())) if i >= 0] or [len(t)])
+        if EXAMPLE.search(t[sent_start + 1:sent_end]):
+            continue
+        return True
+    return False
+
+
 # Tarek asks the whole group for views or ideas: everyone can answer at once without hearing the others first
 # (07-Nov group chat: a broad question waited 3 sequential turns, ~2 to 3 minutes before the last view arrived).
 OPEN_QUESTION = re.compile(r"(رأيكم|رايكم|ايه رأي|إيه رأي|من رأيكم|اقتراحاتكم|أفكاركم|افكاركم|مين عنده|عندكم أفكار|"
@@ -1239,8 +1268,8 @@ class SessionRunner:
         self.ev("control.stopped", meta={"verified": True, "ended": sorted(hs), "seconds": round(time.time() - t0, 1),
                 "note": "every stopped agent process tree has ended (checked, not assumed)"})
         if deferred or self.inbox:
-            fu, so, mg = deferred or (True, False, False)
-            self.start(follow_up=fu, synth_only=so, merge=mg)
+            fu, so, mg, rc = (tuple(deferred) + (False,))[:4] if deferred else (True, False, False, False)
+            self.start(follow_up=fu, synth_only=so, merge=mg, recheck=rc)
 
     def request_synthesis(self):
         self.synth_now = True
@@ -1254,7 +1283,7 @@ class SessionRunner:
             if self.busy:
                 return
             if self.stopping:      # Stop pressed: no new round until the stopped processes have really ended
-                self.deferred = (follow_up, synth_only, merge)
+                self.deferred = (follow_up, synth_only, merge, recheck)   # recheck kept (security review, 09-Nov)
                 held = True
             else:
                 held = False
@@ -1393,8 +1422,9 @@ class SessionRunner:
         return str(r.pr.get("status") or r.status or "partial").lower()
 
     def grant_mandate(self, text, members):
-        """Tarek's own message grants a standing mandate. A peer's words never do (they are not passed here)."""
-        if not MANDATE.search(text or "") or not members:
+        """Tarek's own message grants a standing mandate. A peer's words never do (they are not passed here).
+        09-Nov: a trigger word inside a quotation, after a negation, or in an example does not count."""
+        if not mandate_requested(text) or not members:
             return False
         st = self.settings()
         self.work_by_agent = {}   # only WORK-turn results decide "finished": a chat reply marked done is not the task
@@ -1946,6 +1976,18 @@ class SessionRunner:
                     and all(str(c.pr.get("position", "")).lower() == "agree" for c in crit)):
                 self.ev("discussion.converged", round=rnd, meta={"note": "every participant answered and agreed"})
                 break
+            # 09-Nov: stop when a round adds nothing: the same positions as the round before and no objection that was
+            # not already raised. The open disagreements are listed instead of hidden in a consensus summary.
+            now_obj = {o.split(": ", 1)[-1].strip().lower() for c in crit if c.ok for o in
+                       [f"x: {x}" for x in (c.pr.get("objections") or [])]}
+            if rnd >= 3 and positions == getattr(self, "_last_positions", None) and now_obj <= getattr(self, "_seen_obj", set()):
+                self.ev("discussion.stalled", round=rnd, meta={
+                    "open": objections[-8:], "positions": positions,
+                    "note": "this round changed no position and raised no new objection, so further rounds were stopped; "
+                            "the open disagreements go to the final answer and to you"})
+                break
+            self._last_positions = positions
+            self._seen_obj = getattr(self, "_seen_obj", set()) | now_obj
         self.objections_raised = objections
         syn = self.call(coord, "final synthesis", "decision",
                         "Write the final deliverable for the session request, using the whole discussion below. Meet every "
@@ -1966,22 +2008,49 @@ class SessionRunner:
         plan = self.call(coord, "coordinator (planning)", "assignment",
                          "Split the session request into 2 to 4 bounded workstreams. Add to your peer-result block: "
                          "\"workstreams\": [{\"id\": \"w1\", \"owner\": \"claude|codex|agy\", \"objective\": \"...\", "
-                         f"\"acceptance\": \"...\"}}]. Available owners: {avail}. Choose owners by capability "
+                         "\"acceptance\": \"...\", \"depends_on\": [\"ids of workstreams whose result this one needs; "
+                         f"empty when independent\"]}}]. Available owners: {avail}. Choose owners by capability "
                          "(codex: calculations, code, data; claude: writing, judgement, Microsoft 365; agy: images, review). "
                          "Do not do the workstreams yourself.", 1, "team-plan")
         ws = plan.pr.get("workstreams") if isinstance(plan.pr.get("workstreams"), list) else []
         ws = [w for w in ws if isinstance(w, dict) and w.get("owner") in config.AGENTS and w.get("objective")][:4]
+        rename = {}
         for i, w in enumerate(ws):  # the id is agent-controlled: never let it reach a task id or file name
+            rename[str(w.get("id"))] = f"w{i + 1}"
             w["id"] = f"w{i + 1}"
+        for w in ws:                # 09-Nov: dependencies between workstreams, in Studio's own ids; unknown ids dropped
+            deps = w.get("depends_on") if isinstance(w.get("depends_on"), list) else []
+            w["depends_on"] = [rename[str(d)] for d in deps if str(d) in rename and rename[str(d)] != w["id"]]
         if not ws:
             self.ev("plan.unusable", task_id=plan.task_id, meta={"note": "the coordinator's plan had no valid workstreams; "
                                                                          "the coordinator executes the request as one workstream"})
             ws = [{"id": "w1", "owner": coord, "objective": "Complete the session request.", "acceptance": ""}]
         self.ev("plan.accepted", task_id=plan.task_id, meta={"workstreams": ws, "note": "assignments below come from this plan"})
-        outs = self.parallel([(w["owner"], f"workstream owner ({w['id']})", "response",
-                               f"Workstream {w['id']}: {w['objective']}" + (f"\nAcceptance for this workstream: {w['acceptance']}" if w.get("acceptance") else ""),
-                               2, f"team-{w['id']}") for w in ws], st, recipient=coord)
-        outs = self.take_late(outs)
+        # 09-Nov: workstreams run in dependency waves: independent ones in parallel, a dependent one after the ones it needs,
+        # with their results as its context. A cycle (or a dependency that failed) is reported and run without it.
+        done, results, remaining = set(), {}, list(ws)
+        while remaining:
+            ready = [w for w in remaining if set(w["depends_on"]) <= done]
+            if not ready:
+                self.ev("plan.dependency_cycle", meta={"workstreams": [w["id"] for w in remaining],
+                        "note": "these workstreams wait on each other; they run now without the missing inputs"})
+                ready = list(remaining)
+            if any(w["depends_on"] for w in ready):
+                self.ev("plan.wave", meta={"workstreams": [w["id"] for w in ready],
+                        "after": sorted({d for w in ready for d in w["depends_on"]})})
+            jobs = []
+            for w in ready:
+                need = [results[d] for d in w["depends_on"] if d in results]
+                jobs.append((w["owner"], f"workstream owner ({w['id']})", "response",
+                             f"Workstream {w['id']}: {w['objective']}" + (f"\nAcceptance for this workstream: {w['acceptance']}"
+                                                                         if w.get("acceptance") else ""),
+                             2, f"team-{w['id']}", self.results_block(need, "Result you depend on") if need else None))
+            outs_w = self.parallel(jobs, st, recipient=coord)
+            for w, r in zip(ready, outs_w):
+                results[w["id"]] = r
+                done.add(w["id"])
+            remaining = [w for w in remaining if w["id"] not in done]
+        outs = self.take_late([results[w["id"]] for w in ws])
         self.ev("round.completed", round=2, meta={"label": "workstreams complete", "statuses": {
             f"{w['id']}:{r.agent}": r.status for w, r in zip(ws, outs)}})
         integ = self.call(coord, "coordinator (integration)", "decision",
@@ -2304,7 +2373,8 @@ class Manager:
                settings=None, sensitive=False, retention=None, title=None, confirmed=False):
         st = copy.deepcopy({**config.DEFAULT_SETTINGS, **(settings or {})})
         route = router.decide(request, attachments, mode, coordinator, constraints, acceptance,
-                              auto_join=bool(st.get("auto_join", True)))
+                              auto_join=bool(st.get("auto_join", True)),
+                              unavailable=[a for a in config.AGENTS if self.limited(a)], roles=st.get("roles"))
         if sensitive and not config.native_auth(st):
             route["members"] = router.members(route, True, "")
             if route["pattern"] == "group":

@@ -6,7 +6,7 @@ from studio import plan, router
 
 def test_settings_accept_no_limit_and_still_clamp_numbers():
     assert c.put("/api/settings", json={"max_rounds": 0}, headers=H).json()["max_rounds"] == 0
-    assert c.put("/api/settings", json={"max_rounds": 50}, headers=H).json()["max_rounds"] == 8
+    assert c.put("/api/settings", json={"max_rounds": 500}, headers=H).json()["max_rounds"] == 99   # 09-Nov: one limit (99) for screen, parser and service
     assert c.put("/api/settings", json={"max_rounds": 3}, headers=H).json()["max_rounds"] == 3
 
 

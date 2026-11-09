@@ -181,6 +181,11 @@ class Store:
         with self.lock:
             for t in ("events", "tasks", "artifacts", "proposals", "sessions"):
                 self.meta.execute(f"DELETE FROM {t} WHERE {'id' if t == 'sessions' else 'session_id'}=?", (sid,))
+            for t in ("reviews", "references_use"):   # tables added 09-Nov (may not exist yet in an older database)
+                try:
+                    self.meta.execute(f"DELETE FROM {t} WHERE session_id=?", (sid,))
+                except sqlite3.OperationalError:
+                    pass
             for t in ("event_body", "briefs", "task_io", "proposal_body"):
                 self.content.execute(f"DELETE FROM {t} WHERE session_id=?", (sid,))
             self.meta.commit()
@@ -209,6 +214,12 @@ class Store:
                     self.content.execute(f"DELETE FROM {t}")
                 self.mem.clear()
             self.content.commit()
+            try:   # 09-Nov: review rows carry criterion and evidence texts: blank them with the rest of the content
+                q = "UPDATE reviews SET criterion='(not retained)', evidence='(not retained)'"
+                self.meta.execute(q + (" WHERE session_id=?" if sid else ""), (sid,) if sid else ())
+                self.meta.commit()
+            except sqlite3.OperationalError:
+                pass
         self._forget_derived(sid)
 
     # ---------------------------------------------------------------- content helpers

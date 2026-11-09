@@ -86,7 +86,7 @@ def clean_settings(d, session=False):
     for k in ("max_rounds", "max_parallel", "timeout_s", "confirm_calls", "max_calls_hard"):
         if k in d and d[k] is not None:
             st[k] = int(d[k])
-    st["max_rounds"] = 0 if st["max_rounds"] <= 0 else max(1, min(st["max_rounds"], 8))   # 0 = no ceiling (Tarek 08-Nov)
+    st["max_rounds"] = 0 if st["max_rounds"] <= 0 else max(1, min(st["max_rounds"], config.ROUNDS_CAP))   # 0 = no ceiling (Tarek 08-Nov)
     st["max_parallel"] = max(1, min(st["max_parallel"], 3))
     st["timeout_s"] = max(60, min(st["timeout_s"], 3600))
     st["max_calls_hard"] = max(1, min(st.get("max_calls_hard", 40), 80))
@@ -109,6 +109,9 @@ def clean_settings(d, session=False):
         st["web"] = bool(d["web"])
     if "resume_sessions" in d:
         st["resume_sessions"] = bool(d["resume_sessions"])
+    if isinstance(d.get("roles"), dict):   # 09-Nov: which agent fills each role (writer, analyst, designer, reviewer)
+        st["roles"] = {**router.DEFAULT_ROLES, **{k: v for k, v in d["roles"].items()
+                                                   if k in router.DEFAULT_ROLES and v in config.AGENTS}}
     if "voice_egyptian_tashkeel" in d:
         st["voice_egyptian_tashkeel"] = bool(d["voice_egyptian_tashkeel"])
     st["full_access_standing"] = True   # 08-Nov: full access for every conversation, no switch
@@ -388,7 +391,8 @@ async def put_settings(request: Request):
 async def route_preview(request: Request):
     d = await request.json()
     r = router.decide(d.get("request", ""), d.get("attachments") or [], d.get("mode", "auto"), d.get("coordinator", "auto"),
-                      d.get("constraints", ""), d.get("acceptance", ""), auto_join=bool(load_settings().get("auto_join", True)))
+                      d.get("constraints", ""), d.get("acceptance", ""), auto_join=bool(load_settings().get("auto_join", True)),
+                      unavailable=[a for a in config.AGENTS if mgr.limited(a)], roles=load_settings().get("roles"))
     r["planned_calls"] = router.planned_calls(r, load_settings())
     r["collab"] = r.get("pattern") == "group" and collab_request(d.get("request", ""), r.get("participants") or [])
     if r["collab"]:   # drafts + merge + checks
@@ -789,8 +793,8 @@ async def control(sid: str, request: Request):
     elif act == "synthesize":
         r.request_synthesis()
     elif act == "recheck":      # 09-Nov: verify the current final version again (reviews are bound to exact content)
-        if r.busy:
-            raise HTTPException(409, "the conversation is busy; check again when it is idle")
+        if r.busy or r.stopping:
+            raise HTTPException(409, "the conversation is busy or stopping; check again when it is idle")
         r.start(recheck=True)
     elif act == "stop_mandate":
         r.stop_mandate()

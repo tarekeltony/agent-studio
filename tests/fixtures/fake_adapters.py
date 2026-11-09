@@ -119,6 +119,8 @@ class FakeHandle:
         if "workstreams" in obj:
             pr["workstreams"] = [{"id": "w1", "owner": "codex", "objective": "compute totals", "acceptance": "numbers"},
                                  {"id": "w2", "owner": "agy", "objective": "write note", "acceptance": "short"}]
+            if "[fixture:deps]" in obj:            # the note needs the totals first
+                pr["workstreams"][1]["depends_on"] = ["w1"]
         if "[fixture:artifact]" in obj:
             ws = Path(s.brief.get("_fixture_ws") or (Path(__file__).parent / "_out"))
             ws.mkdir(parents=True, exist_ok=True)

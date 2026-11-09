@@ -33,6 +33,10 @@ SENSITIVE_STANDING_AUTH = ("Tarek, 02-Nov-2026: standing authorization in Agent 
 BOUNDARY_STANDING_AUTH = ("Tarek, 02-Nov-2026: standing authorization in Agent Studio to send files and data to agents "
                           "with full access or web search")
 
+# 09-Nov: one round limit for the screen, the request parser (plan.py reads up to 99) and the service. It was 8 in the
+# service and 99 on the screen; the call cap and the time limit are what bound a long discussion.
+ROUNDS_CAP = 99
+
 DEFAULT_SETTINGS = {
     "max_rounds": 3,            # discussion rounds / review comparison rounds
     "ui_lang": "ar",            # the screen "/" opens: ar = /v3 (Arabic), en = /en (English, built from the Arabic)
@@ -87,7 +91,9 @@ DEFAULT_SETTINGS = {
     "discussion_max_turns": 12, # and never more turns than this (one turn = one agent speaking once)          # all three agents are members of every conversation (group chat for short messages)
     "mandate_max_rounds": 6,    # standing mandate ("كملوا"): at most this many work rounds after the conversation
     "mandate_minutes": 30,      # and never longer than this from the moment Tarek granted it
-    "resume_sessions": True,    # per-agent continuity where safe (claude, agy); codex is always stateless
+    "resume_sessions": True,
+    # 09-Nov: roles are separate from providers. Auto routing asks for a role; this says which agent fills it.
+    "roles": {"writer": "claude", "analyst": "codex", "designer": "agy", "reviewer": "codex"},    # per-agent continuity where safe (claude, agy); codex is always stateless
 }
 
 for sub in ("logs", "deliverables", "tmp", "uploads"):

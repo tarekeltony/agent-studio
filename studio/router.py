@@ -31,6 +31,26 @@ CAP = {
                          r"arabic|deck|slides|policy|wording|tone|story|idea|video)\w*|"
                          r"(فكرة|قصة|سيناريو|صياغة|رسالة|بريد|فيديو|سياسة)", re.I),
 }
+# 09-Nov: files that are material to analyse (a document, a sheet, data). A picture pasted to illustrate a question is
+# context, not material: it no longer turns a short question into a two-agent review on its own.
+MATERIAL_EXT = (".xlsx", ".xls", ".xlsm", ".csv", ".docx", ".doc", ".pptx", ".pdf", ".txt", ".md", ".json", ".py", ".js",
+                ".ts", ".sql", ".html", ".xml", ".zip")
+# a short message asking the TEAM for views, or addressed to all of them, is a group conversation; any other short
+# request is done by one agent (Tarek, 09-Nov: "Simple requests should not automatically invoke the whole team")
+OPINION = re.compile(r"\b(what do you (all )?think|thoughts|opinions?|ideas|brainstorm|views?|discuss|any suggestions)\b|"
+                     r"رأيكم|رايكم|أفكاركم|افكاركم|اقتراحاتكم|ايه رأيكم|إيه رأيكم|تفتكروا|اتناقشوا|ناقشوا|نقاش|حوار|"
+                     r"اتكلموا مع بعض", re.I)
+# a greeting with no task in it is said to everyone in the room
+GREETING = re.compile(r"^\W*(hello|hi|hey|good (morning|evening|afternoon)|صباح الخير|صباح النور|مساء الخير|السلام عليكم|"
+                      r"ازيكم|إزيكم|أهلا|اهلا|هاي)\b", re.I)
+TEAM_ADDRESS = re.compile(r"\b(everyone|all of you|team|guys|keep going|carry on|keep working|don'?t stop)\b|يا جماعة|ياجماعة|"
+                          r"يا شباب|يا رجالة|يا جدعان|يا اخوانا|كلكم|التلاتة|الثلاثة|يا فريق|مع بعض|سوا|\btogether\b|"
+                          r"all three|كملوا|كمّلوا|نفذوا|نفّذوا|اشتغلوا|استمروا|متوقفوش|"
+                          r"ماتتوقفوش|لا تتوقفوا", re.I)   # a standing-mandate word speaks to the team
+# roles are separate from providers: which agent fills a role is a setting (Settings > the agents), not an assumption
+ROLE_OF_CAP = {"claude": "writer", "codex": "analyst", "agy": "designer"}
+DEFAULT_ROLES = {"writer": "claude", "analyst": "codex", "designer": "agy", "reviewer": "codex"}
+ROLE_LABEL = {"writer": "writer", "analyst": "analyst", "designer": "designer", "reviewer": "reviewer"}
 AGENT_NAMES = re.compile(r"\b(claude|codex|agy|antigravity)\b|كلود|كلاود|كودكس|كوديكس", re.I)
 
 
@@ -72,11 +92,32 @@ def members(route, sensitive=False, native_auth=""):
     return m
 
 
-def decide(request, attachments=(), mode="auto", coordinator="auto", constraints="", acceptance="", auto_join=True):
+def material(attachments):
+    return [a for a in attachments or [] if str((a or {}).get("name") or (a or {}).get("path") or "").lower().endswith(MATERIAL_EXT)]
+
+
+def pick(role, roles, unavailable, avoid=()):
+    """The agent that fills `role` (from Settings), or the next available one when it is out of quota or excluded."""
+    first = (roles or DEFAULT_ROLES).get(role) or DEFAULT_ROLES[role]
+    order = [first] + [a for a in config.AGENTS if a != first]
+    for a in order:
+        if a not in (unavailable or ()) and a not in avoid:
+            return a
+    return first
+
+
+def decide(request, attachments=(), mode="auto", coordinator="auto", constraints="", acceptance="", auto_join=True,
+           unavailable=(), roles=None):
     text = " ".join([request or "", constraints or "", acceptance or ""])
     words = len((request or "").split())
     cap, hits = capability(text)
+    roles = {**DEFAULT_ROLES, **{k: v for k, v in (roles or {}).items() if k in DEFAULT_ROLES and v in config.AGENTS}}
+    unavailable = [a for a in (unavailable or ()) if a in config.AGENTS]
+    mats = material(attachments)
+    pictures = len(attachments or []) - len(mats)
     reasons = []
+    if unavailable:
+        reasons.append("out of quota now, so not chosen unless you pick it: " + ", ".join(config.AGENT_LABEL[a] for a in unavailable))
     pattern = mode
     pl = planmod.parse(request)
     named = list(pl["assignments"])
@@ -89,31 +130,34 @@ def decide(request, attachments=(), mode="auto", coordinator="auto", constraints
         elif DEBATE.search(text):
             pattern = "discussion"
             reasons.append("the request asks for an argued exchange (debate / pros and cons)")
-        elif SIMPLE.search(request or "") and words < 400 and not attachments:
+        elif SIMPLE.search(request or "") and words < 400 and not mats:
             pattern = "direct"
             reasons.append("a simple rewrite or summary of supplied text: one agent is enough; more agents add cost, not quality")
         elif list_items(request or "") >= 3 and BUILD.search(text):
             pattern = "team"
             reasons.append(f"{list_items(request)} separate deliverables were listed: bounded workstreams with one owner each")
-        elif ANALYSIS.search(text) or attachments or words > 150:
+        elif ANALYSIS.search(text) or mats or words > 150:
             pattern = "review"
             why = []
             if ANALYSIS.search(text):
                 why.append("substantive analysis")
-            if attachments:
-                why.append(f"{len(attachments)} source file(s)")
+            if mats:
+                why.append(f"{len(mats)} source file(s) to work from")
             if words > 150:
                 why.append("a long brief")
             reasons.append("independent review: " + ", ".join(why) + "; a second agent checks the result blind before comparison")
         elif cap and cap != "claude":
             pattern = "handoff"
             reasons.append(f"a bounded task that matches {config.AGENT_LABEL[cap]}'s verified strength; the coordinator checks the result")
-        elif auto_join:
+        elif auto_join and (OPINION.search(text) or TEAM_ADDRESS.search(text) or (GREETING.search(request or "")
+                                                                                     and words <= 8)):
             pattern = "group"
-            reasons.append("a short conversational message: all three agents are in the conversation and each answers for itself")
+            reasons.append("you asked the team for views (or addressed all of them): each agent answers for itself")
         else:
             pattern = "direct"
-            reasons.append("a short, low-risk request: direct execution by one agent")
+            reasons.append("a short, simple request: one agent is enough; more agents add time and usage, not quality. "
+                           "The others stay in the conversation: write to Everyone or @name one to bring them in"
+                           + (f" (the {pictures} picture(s) you attached are context, not material to review)" if pictures else ""))
     else:
         reasons.append(f"mode chosen by you: {pattern}")
 
@@ -122,17 +166,19 @@ def decide(request, attachments=(), mode="auto", coordinator="auto", constraints
         coord = coordinator
         reasons.append(f"coordinator chosen by you: {config.AGENT_LABEL[coord]}")
     else:
+        role = ROLE_OF_CAP.get(cap) if cap else "writer"
+        best = pick(role, roles, unavailable)
         if pattern in ("direct",) and cap:
-            coord = cap
+            coord = best
         elif pattern == "handoff":
-            coord = "claude" if cap != "claude" else "codex"
+            coord = pick("writer", roles, unavailable, avoid=(best,))
         elif pattern == "discussion":
-            coord = cap if cap in ("claude", "codex") else "claude"
+            coord = best if best in ("claude", "codex") else pick("writer", roles, unavailable)
         else:
-            coord = cap or "claude"
+            coord = best
         reasons.append(f"coordinator {config.AGENT_LABEL[coord]}: " + (
-            f"best capability match ({', '.join(f'{config.AGENT_LABEL[a]} {n}' for a, n in hits.items() if n)})" if cap
-            else "default for judgement, writing and integration"))
+            f"the {ROLE_LABEL.get(role, role)} role fits best ({', '.join(f'{config.AGENT_LABEL[a]} {n}' for a, n in hits.items() if n)})"
+            if cap else "the writer role: judgement, writing and integration"))
 
     named_by_at = mentions(request)
     if named_by_at and mode == "auto" and pattern in ("group", "direct", "handoff") and coordinator not in config.AGENTS:
@@ -150,7 +196,8 @@ def decide(request, attachments=(), mode="auto", coordinator="auto", constraints
     elif pattern == "direct":
         participants, roles = [coord], {coord: "executor"}
     elif pattern == "handoff":
-        executor = cap if cap and cap != coord else others[0]
+        executor = (pick(ROLE_OF_CAP[cap], roles, unavailable, avoid=(coord,)) if cap else
+                    next((a for a in others if a not in unavailable), others[0]))
         participants, roles = [coord, executor], {executor: "executor", coord: "coordinator and checker"}
     elif pattern == "review":
         if mode == "review" or consequential:
@@ -158,9 +205,7 @@ def decide(request, attachments=(), mode="auto", coordinator="auto", constraints
             if consequential and mode == "auto":
                 reasons.append("consequential subject (decision, policy, budget or organisation): all three assess independently")
         else:
-            reviewer = "codex" if coord != "codex" else "claude"
-            if cap == "codex" and coord != "codex":
-                reviewer = "codex"
+            reviewer = pick("reviewer", roles, unavailable, avoid=(coord,))
             participants = [coord, reviewer]
             reasons.append(f"two agents are enough: {config.AGENT_LABEL[coord]} produces, {config.AGENT_LABEL[reviewer]} assesses blind")
         roles = {a: ("coordinator and independent assessor" if a == coord else "independent assessor") for a in participants}
@@ -174,7 +219,8 @@ def decide(request, attachments=(), mode="auto", coordinator="auto", constraints
         roles = {coord: "coordinator (plans, integrates)", **{a: "workstream owner (assigned by plan)" for a in others}}
     verifier = None
     if pattern not in ("direct", "group"):
-        verifier = next((a for a in participants if a != coord), others[0])
+        rv = pick("reviewer", roles, unavailable, avoid=(coord,))
+        verifier = rv if rv in participants else next((a for a in participants if a != coord), others[0])
         roles[verifier] = roles.get(verifier, "") + "; final verifier" if verifier in roles else "final verifier"
     rounds = pl["rounds"] or (2 if pattern == "discussion" else None)
     if pattern == "discussion":
