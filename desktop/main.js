@@ -505,6 +505,8 @@ process.on('exit', () => {
 });
 
 // ------------------------------------------------------------------ boot
+// Windows shows a renderer Notification as a real toast (Action Center) only for an app with an identity
+if (process.platform === 'win32') app.setAppUserModelId('com.tarekeltony.agentstudio')   // = build.appId, so the installed shortcut matches;
 app.whenReady().then(() => {
   log('shell', `Agent Studio shell ${app.getVersion()} pid ${process.pid} (packaged ${app.isPackaged}, service dir ${SERVICE_DIR})`);
   // Everything is denied except clipboard writes and the MICROPHONE (audio only, never camera or screen) for the
@@ -512,6 +514,8 @@ app.whenReady().then(() => {
   const fromService = (url) => { try { return !!(svc && svc.origin && new URL(url).origin === svc.origin); } catch (_) { return false; } };
   session.defaultSession.setPermissionRequestHandler((wc, permission, cb, details) => {
     if (permission === 'clipboard-sanitized-write') return cb(true);
+    // 09-Nov: Windows notifications (work finished, a decision is needed, an agent may be stuck), for the app's own page only
+    if (permission === 'notifications') return cb(fromService((details && details.requestingUrl) || wc.getURL()));
     if (permission === 'media') {
       const types = (details && details.mediaTypes) || [];
       return cb(types.length > 0 && types.every((t) => t === 'audio') && fromService((details && details.requestingUrl) || wc.getURL()));
@@ -519,7 +523,7 @@ app.whenReady().then(() => {
     cb(false);
   });
   session.defaultSession.setPermissionCheckHandler((_wc, permission, origin, details) =>
-    permission === 'clipboard-sanitized-write' ||
+    permission === 'clipboard-sanitized-write' || (permission === 'notifications' && fromService(origin)) ||
     (permission === 'media' && (!details || !details.mediaType || details.mediaType === 'audio') && fromService(origin)));
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     { role: 'editMenu' },
