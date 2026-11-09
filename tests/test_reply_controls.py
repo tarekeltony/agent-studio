@@ -31,5 +31,10 @@ def test_retry_one_completed_reply_keeps_exact_brief_and_links_card():
     ev = until(lambda: next((e for e in events(sid) if e['type'] == 'assignment.dispatched' and e['meta'].get('retry_of') == first['id']), None))
     retry = until(lambda: next((t for t in session(sid)['tasks'] if t['id'] == ev['task_id'] and t['status'] == 'completed'), None))
     assert retry['agent'] == first['agent']
-    assert next(b for _, tid, b in calls_for(sid) if tid == retry['id']) == original
+    again = next(b for _, tid, b in calls_for(sid) if tid == retry['id'])
+    # 09-Nov: the original assignment is kept exactly; the current task state is added after it (Tarek may have corrected
+    # something since), and both revisions are recorded on the dispatch
+    assert {k: v for k, v in again.items() if k != 'objective'} == {k: v for k, v in original.items() if k != 'objective'}
+    assert again['objective'].startswith(original['objective']) and '## Task state now' in again['objective']
+    assert ev['meta']['retry_state_rev'] is not None and 'state_rev' in ev['meta']
     assert len(session(sid)['tasks']) == len(s['tasks']) + 1

@@ -19,7 +19,7 @@ from pathlib import Path
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
 
-from . import config, health, lifecycle, models, native, outside, router, voice
+from . import config, health, lifecycle, models, native, outside, router, taskstate, voice
 from .adapters import CallSpec, load_adapter
 from .orchestrator import Manager, collab_request
 from .store import ProposalError, Store
@@ -529,6 +529,45 @@ def get_session(sid: str):
     s["last_seq"] = store.last_seq(sid)
     s["live"] = live
     return s
+
+
+# ---------------------------------------------------------------- what the team knows (task state, 09-Nov)
+@app.get("/api/sessions/{sid}/state")
+def get_state(sid: str, upto: int = 0, scope: str = ""):
+    """The shared task state (studio/taskstate.py). scope=blind|chat|full also returns the exact text such a call gets."""
+    if not store.session(sid):
+        raise HTTPException(404)
+    st = taskstate.build(store, sid, upto or None)
+    out = dict(st, summary=taskstate.summary(st))
+    if scope in ("blind", "chat", "full"):
+        out["rendered"] = taskstate.render(st, scope)
+    return out
+
+
+@app.post("/api/sessions/{sid}/state/items")
+async def edit_state(sid: str, request: Request):
+    """Tarek marks one of his instructions: supersede (by a later one), withdraw, restore, edit (new wording, the old one
+    stays in its history) or standing (applies to everything from now on). Never deletes what he wrote."""
+    s = store.session(sid)
+    if not s:
+        raise HTTPException(404)
+    d = await request.json()
+    act, seq = d.get("action"), d.get("seq")
+    if act not in taskstate.EDIT_ACTIONS or not isinstance(seq, int):
+        raise HTTPException(400, "action must be one of " + ", ".join(taskstate.EDIT_ACTIONS) + " with a message number")
+    st = taskstate.build(store, sid)
+    if not any(i["seq"] == seq for i in st["instructions"]):
+        raise HTTPException(404, "that message is not one of your instructions in this conversation")
+    text = str(d.get("text") or "").strip()[:8000]
+    if act == "edit" and not text:
+        raise HTTPException(400, "the new wording is empty")
+    by = d.get("by_seq") if isinstance(d.get("by_seq"), int) else None
+    e = store.add_event(sid, "state.edited", kind="user", sender="you",
+                        meta={"target_seq": seq, "action": act, "by_seq": by, "value": bool(d.get("value", True)),
+                              "has_body": True},
+                        body={"text": text if act == "edit" else "", "reason": str(d.get("reason") or "")[:500]})
+    taskstate.forget(sid)
+    return {"ok": True, "seq": e["seq"], "summary": taskstate.summary(taskstate.build(store, sid))}
 
 
 # ---------------------------------------------------------------- conversations held outside Agent Studio (08-Nov)
@@ -1064,7 +1103,13 @@ async def resolve_proposal(sid: str, pid: str, request: Request):
         store.diag("proposal.decider_refused", s=sid, p=pid, via=via or "-")
         return JSONResponse({"error": "not_from_tarek", "detail": why}, status_code=403)
     d = await request.json()
-    return _proposal_call(store.resolve_proposal, sid, pid, d.get("status"), "tarek", d.get("expected_sha256"), _file_sha, via)
+    out = _proposal_call(store.resolve_proposal, sid, pid, d.get("status"), "tarek", d.get("expected_sha256"), _file_sha, via)
+    reason = str(d.get("reason") or "").strip()[:1000]
+    if reason and isinstance(out, dict) and out.get("status") in ("approved", "rejected"):
+        # 09-Nov: why Tarek rejected (or approved) it; the task state shows rejected alternatives with this reason
+        store.add_event(sid, "decision.note", kind="user", sender="you", meta={"proposal_id": pid, "has_body": True},
+                        body={"reason": reason})
+    return out
 
 
 # ---------------------------------------------------------------- waiting for you, usage, viewing files, memory

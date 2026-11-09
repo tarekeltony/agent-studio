@@ -19,7 +19,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from . import config, native, outside, router
+from . import config, native, outside, router, taskstate
 from . import plan as planmod
 from .adapters import CallSpec
 
@@ -368,6 +368,14 @@ class SessionRunner:
                 self.ev("checkpoint.reused", task_id=reuse["id"], round=round, meta={
                     "agent": agent, "step": step_key, "status": reuse["status"],
                     "note": "completed before an interruption; reused, not dispatched again"})
+                rev_now = taskstate.build(self.store, self.sid)["revision"]
+                if (reuse.get("state_rev") or 0) < rev_now:
+                    # 09-Nov (Codex review): a reused result may predate a later instruction from Tarek. It is kept (not
+                    # re-run, so a completed action is never repeated) and labelled; the next step receives the current state.
+                    self.ev("checkpoint.predates", task_id=reuse["id"], round=round, meta={
+                        "agent": agent, "step": step_key, "built_from": reuse.get("state_rev") or 0, "current": rev_now,
+                        "note": "this reused result was produced before Tarek's latest instructions; the steps after it "
+                                "receive the current task state"})
                 r = io["result"]
                 return Result(reuse["id"], agent, reuse["status"], r.get("text"), r.get("peer_result"), reuse["outcome"], True)
             self.ev("checkpoint.unavailable", round=round, meta={
@@ -406,7 +414,13 @@ class SessionRunner:
         with self.lock:
             prepared = (agent, self.steer_gen.get(agent, 0))
             updates = [] if retry_brief is not None else self.take_inbox(agent)
-        lines = [f"Role in this session: {role}.", "", "## Your task", task]
+            # one snapshot per dispatch, taken with the inbox under the same lock (Codex review: no correction may fall
+            # between what the agent is told and what the inbox delivered)
+            tstate = taskstate.build(self.store, self.sid)
+        scope = taskstate.scope_for(role, chat=chat, blind=self.blind_round, thread=thread)
+        state_block = taskstate.render(tstate, scope, budget=2500 if scope == "chat" else 6000)
+        lines = [f"Role in this session: {role}.", "", "## Your task", task,
+                 "", "## Task state (what the team knows about this task)", state_block]
         cn = (s["settings"] or {}).get("continue_native") or {}
         if cn.get("agent") == agent:
             th = self.threads.get(agent)
@@ -421,9 +435,13 @@ class SessionRunner:
         if context:
             lines += ["", "## Context provided by the router (only what this task needs)", context]
         if updates:
-            lines += ["", "## Updates from Tarek since the session started (apply them)"]
+            shown = {i["seq"]: i["text"] for i in tstate["instructions"] if i["status"] == "active"}
+            lines += ["", "## New from Tarek since your last call (apply them)"]
             for u in updates:
-                lines.append(f"- [{u['kind']}] {u['text']}")
+                if u.get("event_seq") in shown and shown[u["event_seq"]] == (u.get("text") or "").strip():
+                    lines.append(f"- #{u['event_seq']} [{u['kind']}] (its full text is in the task state above)")
+                else:
+                    lines.append(f"- [{u['kind']}] {u['text']}")
                 if agent in router.mentions(u["text"]):
                     lines.append(f"  (Tarek mentioned you, @{config.AGENT_LABEL[agent]}: this is addressed to you; "
                                  "answer it yourself)")
@@ -438,25 +456,48 @@ class SessionRunner:
                                                             "You do not delegate: only the studio router contacts other agents"] if x),
                       "expected_output": expected or None,
                       "inputs": [a["path"] for a in b.get("attachments") or []]}
-        brief_json = copy.deepcopy(retry_brief) if retry_brief is not None else {k: v for k, v in brief_json.items() if v}
+        retry_rev = None
+        if retry_brief is not None:
+            brief_json = copy.deepcopy(retry_brief)
+            # the retried call keeps its original assignment, and also gets the task state as it is NOW (Tarek may have
+            # corrected something since); both revisions are recorded
+            base_obj = str(brief_json.get("objective") or "").split("\n\n## Task state now (this applies;")[0]
+            brief_json["objective"] = (base_obj + "\n\n## Task state now (this applies; it "
+                                       "may include instructions given after the original call)\n" + state_block)
+            retry_rev = (self.store.task(retry_of) or {}).get("state_rev") if retry_of else None
+        else:
+            brief_json = {k: v for k, v in brief_json.items() if v}
         perm = "full"   # Tarek 08-Nov: every call in every conversation has full access (no read-only turns)
-        self.store.create_task(self.sid, task_id, agent, role, round, step_key, perm, b.get("version", 1))
+        self.store.create_task(self.sid, task_id, agent, role, round, step_key, perm, b.get("version", 1),
+                               state_rev=tstate["revision"])
         self.store.put_task_io(self.sid, task_id, brief=brief_json)
         am = self.agent_model(agent, voice=voice, chat=chat)
         self.ev("assignment.dispatched", kind="system", sender=recipient or "router", recipient=agent, round=round,
                 task_id=task_id, msg_type="assignment", meta={"role": role, "step": step_key, "perm_mode": perm,
                 "model": am["model"], "effort": am["effort"],
                 "brief_version": b.get("version", 1), "applied_updates": [u["event_seq"] for u in updates],
-                "context_chars": len(context or ""), "has_body": True, "retry_of": retry_of},
+                "context_chars": len(context or ""), "has_body": True, "retry_of": retry_of,
+                "state_rev": tstate["revision"], "state_scope": scope, "retry_state_rev": retry_rev},
                 body={"text": task, "context": context or "", "brief": brief_json})
         for u in updates:
             self.ev("user.applied", task_id=task_id, meta={"message_seq": u["event_seq"], "agent": agent,
                     "note": f"delivered to {config.AGENT_LABEL[agent]} with this call"})
         ns = self.native_plan(agent, perm, role, thread)
-        if retry_brief is None and ns.get("fresh_after") and "### The conversation so far" not in (context or ""):
-            # a NEW linked session must not start blind: give it the recent conversation
+        if (retry_brief is None and scope != "blind" and ns.get("fresh_after")
+                and "### The conversation so far" not in (context or "")):
+            # a NEW linked session must not start blind: give it the recent conversation (never in a blind call: the
+            # transcript would show other participants' drafts)
             brief_json["objective"] += ("\n\n## The conversation so far (you are continuing it in a new session)\n"
                                         + self.transcript())
+        # 09-Nov: say plainly how this call continues. A planned resume is not proof: the runtime's own session id is
+        # compared after the call (native.resume_mismatch).
+        self.ev("native.continuity", task_id=task_id, round=round, meta={
+            "agent": agent, "how": "resume" if ns["resume"] else ("none" if ns["no_native"] else "new"),
+            "native_id": ns["resume"] or ns.get("new_id") or None,
+            "note": (f"continues {config.AGENT_LABEL[agent]}'s own conversation {ns['resume']}" if ns["resume"] else
+                     "not kept in the agent's own history (sensitive conversation)" if ns["no_native"] else
+                     f"new {config.AGENT_LABEL[agent]} session; it knows this task only from the task state and "
+                     "context Agent Studio gave it")})
         spec = CallSpec(agent=agent, brief=brief_json, task_id=task_id, caller=f"studio-{s['coordinator']}",
                         perm_mode=perm, timeout_s=int(st["timeout_s"]), web=bool(st.get("web")),
                         allow_mcp=list(st["allow_mcp"].get(agent) or []),

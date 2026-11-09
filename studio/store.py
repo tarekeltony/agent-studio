@@ -72,6 +72,19 @@ class Store:
             self.meta.commit()
         except sqlite3.OperationalError:
             pass
+        # 09-Nov (additive, backward compatible; older rows read as NULL/0):
+        #   tasks.state_rev   the task-state revision a dispatch was built from (studio/taskstate.py)
+        #   sessions.parent_id / branch_seq / branch_label   a branch explores an alternative from a point of another
+        #   conversation; the main path is the one with no parent
+        for ddl in ("ALTER TABLE tasks ADD COLUMN state_rev INTEGER DEFAULT 0",
+                    "ALTER TABLE sessions ADD COLUMN parent_id TEXT DEFAULT ''",
+                    "ALTER TABLE sessions ADD COLUMN branch_seq INTEGER DEFAULT 0",
+                    "ALTER TABLE sessions ADD COLUMN branch_label TEXT DEFAULT ''"):
+            try:
+                self.meta.execute(ddl)
+                self.meta.commit()
+            except sqlite3.OperationalError:
+                pass
         self.content.executescript(CONTENT_SCHEMA)
         self.lock = threading.RLock()        # serialises writes (and seq allocation) across threads
         self.mem = {}          # ephemeral content: session_id -> {"event": {}, "brief": {}, "task": {}}
@@ -292,11 +305,13 @@ class Store:
         return r[0]
 
     # ---------------------------------------------------------------- tasks
-    def create_task(self, sid, task_id, agent, role, round, step_key, perm_mode, brief_version):
-        with self.lock:
-            self.meta.execute("INSERT INTO tasks VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+    def create_task(self, sid, task_id, agent, role, round, step_key, perm_mode, brief_version, state_rev=0):
+        with self.lock:   # named columns: added columns (state_rev, 09-Nov) never shift the values
+            self.meta.execute("INSERT INTO tasks(id, session_id, agent, role, round, step_key, status, perm_mode, enforcement, "
+                              "started, ended, usage, model, model_source, runtime_session, outcome, brief_version, created, "
+                              "state_rev) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                               (task_id, sid, agent, role, round, step_key, "queued", perm_mode, None, None, None, "{}",
-                               None, None, None, "{}", brief_version, time.time()))
+                               None, None, None, "{}", brief_version, time.time(), int(state_rev or 0)))
             self.meta.commit()
 
     def update_task(self, task_id, **kw):
