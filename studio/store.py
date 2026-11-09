@@ -191,7 +191,7 @@ class Store:
         with self.lock:
             for t in ("events", "tasks", "artifacts", "proposals", "sessions"):
                 self.meta.execute(f"DELETE FROM {t} WHERE {'id' if t == 'sessions' else 'session_id'}=?", (sid,))
-            for t in ("reviews", "references_use"):   # tables added 09-Nov (may not exist yet in an older database)
+            for t in ("reviews", "references_use", "native_threads"):   # 09-Nov tables (may not exist in an older database)
                 try:
                     self.meta.execute(f"DELETE FROM {t} WHERE session_id=?", (sid,))
                 except sqlite3.OperationalError:

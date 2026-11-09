@@ -1,0 +1,111 @@
+{
+  "version": 1,
+  "note": "Synthetic evaluation tasks for Agent Studio. No real names, salaries or company data. {workdir} is replaced with the trial's own fresh folder. Checks are deterministic; the rubric is for a manual 1-5 score.",
+  "tasks": [
+    {
+      "id": "email-supplier-delay",
+      "task_type": "email_draft",
+      "title": "Reply to a supplier about a delayed order",
+      "fixture": null,
+      "attachments": [],
+      "request": "Draft a short reply email in English to the message below. It must: accept the new delivery date of Thursday 19 November; ask for a revised invoice that applies the 5% late-delivery discount; ask for the tracking number once the order ships; quote the order number. Keep it between 60 and 180 words, polite and direct. Sign it as Sam. Return only the email (subject line and body).\n\nIncoming message (fictional):\nFrom: Dana Morel, Riverbend Packaging\nSubject: Order PO-4471 delay\nHello Sam, I am sorry to say order PO-4471 (2,000 folding cartons) will arrive late because of a machine fault at our plant. We can deliver on Thursday 19 November instead of Monday 16 November. Please confirm this works for you. Regards, Dana",
+      "acceptance": "One email with a subject line; 60 to 180 words; accepts 19 November; asks for a revised invoice with the 5% late-delivery discount; asks for the tracking number; quotes PO-4471; signed Sam.",
+      "checks": [
+        {"id": "length", "type": "word_count", "min": 60, "max": 180},
+        {"id": "order_number", "type": "contains_all", "phrases": ["PO-4471"]},
+        {"id": "new_date", "type": "regex", "pattern": "19(th)? November|November 19"},
+        {"id": "revised_invoice", "type": "all_groups", "groups": ["invoice", "5 ?%|5 per ?cent|five per ?cent"]},
+        {"id": "tracking", "type": "regex", "pattern": "tracking"},
+        {"id": "signed", "type": "regex", "pattern": "\\bSam\\b"},
+        {"id": "no_em_dash", "type": "no_em_dash"}
+      ],
+      "rubric": [
+        {"criterion": "All required points present and correct", "1": "two or more points missing or wrong", "3": "one point missing or vague", "5": "every point present, exact and easy to find"},
+        {"criterion": "Tone and brevity", "1": "rambling, stiff or rude", "3": "acceptable but wordy", "5": "short, warm, professional"},
+        {"criterion": "Ready to send", "1": "needs a rewrite", "3": "needs small edits", "5": "send as is"}
+      ]
+    },
+    {
+      "id": "policy-remote-work-review",
+      "task_type": "policy_review",
+      "title": "Review a short HR policy with planted issues",
+      "fixture": null,
+      "attachments": [],
+      "request": "Review the short HR policy below (a fictional company). List every defect you find (contradictions, broken references, wrong approvers, gaps), quote the clause for each, say why it is a problem and propose corrected wording. Then give a one-paragraph overall assessment.\n\nREMOTE WORK POLICY (Example Co., version 0.9)\n1. Purpose. This policy sets the rules for working away from the office.\n2. Scope. It applies to all permanent employees after probation.\n3. Entitlement. Eligible employees may work remotely up to 2 days per week.\n4. Approval. Requests for a remote-work pattern are approved by the employee's direct report and recorded in the HR system.\n5. Limits. Employees may work remotely up to 3 days per week, provided team coverage is maintained.\n6. Equipment. Employees receive the equipment allowance described in Section 9.\n7. Review. HR reviews this policy every two years.",
+      "acceptance": "Finds the contradiction between Section 3 (2 days) and Section 5 (3 days); finds that Section 6 refers to a Section 9 that does not exist; finds that Section 4 makes the employee's direct report the approver instead of the line manager; quotes each clause and proposes corrected wording.",
+      "checks": [
+        {"id": "issue_days_contradiction", "type": "all_groups", "groups": ["contradict|inconsisten|conflict|mismatch|discrepan", "days (per|a) week|remote days"]},
+        {"id": "issue_missing_section_9", "type": "all_groups", "groups": ["section 9", "does ?n[o']t exist|no section 9|missing|non-?existent|not exist|undefined|broken|only (has|contains) (seven|7)|there is no"]},
+        {"id": "issue_inverted_approver", "type": "all_groups", "groups": ["direct report", "line manager|manager|invert|revers|wrong approver|subordinate"]},
+        {"id": "no_em_dash", "type": "no_em_dash"}
+      ],
+      "rubric": [
+        {"criterion": "Planted issues found", "1": "none or one", "3": "two of three", "5": "all three, clearly explained"},
+        {"criterion": "Quality of corrected wording", "1": "missing or vague", "3": "usable with edits", "5": "precise, ready to paste"},
+        {"criterion": "No false alarms", "1": "several invented problems", "3": "one weak point", "5": "every point is real"}
+      ]
+    },
+    {
+      "id": "excel-regional-sales",
+      "task_type": "excel_analysis",
+      "title": "Totals and outlier in a sales workbook",
+      "fixture": "sales_xlsx",
+      "attachments": ["regional_sales_h1_2026.xlsx"],
+      "request": "The workbook {workdir}/regional_sales_h1_2026.xlsx (synthetic data, sheet Sales) holds net sales in CU by country and month for January to June 2026. Report: (1) the grand total for all countries and months; (2) the total for each country; (3) any outlier month, naming the country and month and explaining why it stands out. Show exact whole numbers. Do not modify the workbook.",
+      "acceptance": "Grand total 354834; Northland 77077, Eastmere 141518, Southport 95031, Westvale 41208; the outlier is Eastmere in April 2026 (94960, about ten times its other months).",
+      "checks": [
+        {"id": "grand_total", "type": "number_present", "value": 354834},
+        {"id": "northland_total", "type": "number_present", "value": 77077},
+        {"id": "eastmere_total", "type": "number_present", "value": 141518},
+        {"id": "southport_total", "type": "number_present", "value": 95031},
+        {"id": "westvale_total", "type": "number_present", "value": 41208},
+        {"id": "outlier_named", "type": "all_groups", "groups": ["Eastmere", "April|\\bApr\\b|2026-04"]},
+        {"id": "workbook_opens", "type": "xlsx_opens", "path": "regional_sales_h1_2026.xlsx", "sheet": "Sales", "min_rows": 25},
+        {"id": "workbook_unchanged", "type": "file_unchanged", "path": "regional_sales_h1_2026.xlsx"}
+      ],
+      "rubric": [
+        {"criterion": "Numbers correct", "1": "grand total wrong", "3": "grand total right, a country total wrong", "5": "every number exact"},
+        {"criterion": "Outlier reasoning", "1": "missed", "3": "named without explanation", "5": "named, quantified and with a sensible next step"},
+        {"criterion": "Clarity", "1": "hard to read", "3": "readable", "5": "a table a manager can use at once"}
+      ]
+    },
+    {
+      "id": "okr-ops-team",
+      "task_type": "okr_development",
+      "title": "OKRs for a fictional operations team",
+      "fixture": null,
+      "attachments": [],
+      "request": "Write 2027 OKRs for the outbound operations team of Harbor Fulfilment Centre (a fictional warehouse, 40 staff). Current baselines: on-time dispatch 91%; pick error rate 0.8%; cost per order 3.40 CU; overtime 12% of paid hours. Give 2 or 3 objectives. Under each objective give 3 or 4 key results, each on its own line starting with KR and a number (for example 'KR1.1'), and each stating a baseline, a numeric target and a deadline quarter. Key results must be outcomes, not activities.",
+      "acceptance": "2 or 3 objectives; 6 to 12 key results labelled KR; every KR line has a number target and a quarter; baselines used; no activity-only KRs.",
+      "checks": [
+        {"id": "objectives", "type": "regex_count", "pattern": "objective", "min": 2},
+        {"id": "kr_lines", "type": "lines_matching", "pattern": "^\\W*KR ?\\d", "min": 6, "max": 12, "each": ["\\d+(\\.\\d+)? ?%|\\d+\\.\\d+|\\d{2,}", "Q[1-4]"]},
+        {"id": "baselines_used", "type": "all_groups", "groups": ["91 ?%", "0\\.8 ?%", "3\\.40"]},
+        {"id": "no_em_dash", "type": "no_em_dash"}
+      ],
+      "rubric": [
+        {"criterion": "Measurable outcomes", "1": "mostly activities", "3": "some KRs vague", "5": "every KR measurable with baseline, target, quarter"},
+        {"criterion": "Ambition and realism", "1": "trivial or impossible", "3": "uneven", "5": "stretching but credible"},
+        {"criterion": "Coherence", "1": "objectives overlap or conflict", "3": "acceptable", "5": "clear, distinct, cover the baselines"}
+      ]
+    },
+    {
+      "id": "code-fix-top-words",
+      "task_type": "code_change",
+      "title": "Fix a function so its unit tests pass",
+      "fixture": "textkit_pkg",
+      "attachments": [],
+      "request": "The small Python package in the folder {workdir}/textkit_pkg has failing unit tests. Fix the function textkit.stats.top_words so all tests pass. Do not change any file under tests/. Run python -m pytest -q in {workdir}/textkit_pkg to confirm and report the change you made.",
+      "acceptance": "All tests in textkit_pkg/tests pass; the test file is unchanged; the fix is minimal.",
+      "checks": [
+        {"id": "tests_pass", "type": "tests_pass", "cwd": "textkit_pkg"},
+        {"id": "tests_unchanged", "type": "file_unchanged", "path": "textkit_pkg/tests/test_stats.py"}
+      ],
+      "rubric": [
+        {"criterion": "Correctness", "1": "tests still fail", "3": "tests pass with a hack", "5": "tests pass with a clean general fix"},
+        {"criterion": "Minimal change", "1": "rewrote unrelated code", "3": "some extra churn", "5": "only the needed lines"},
+        {"criterion": "Explanation", "1": "none", "3": "partial", "5": "clear cause and fix"}
+      ]
+    }
+  ]
+}
