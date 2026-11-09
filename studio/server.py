@@ -1532,7 +1532,7 @@ def open_folder(aid: str):
 
 # ---------------------------------------------------------------- 09-Nov modules: teams, workflows, programs, arena,
 # backups, targeted artifact edits, evaluation. Each module's routes run behind the same guard middleware.
-from . import (artifact_diff_api, backup_api, evaluation_api, insights_api, schedules_api, teamrun_api,  # noqa: E402
+from . import (artifact_diff_api, backup_api, catalog, evaluation_api, insights_api, schedules_api, teamrun_api,  # noqa: E402
                teams_api)
 
 _teams_router = teams_api.make_router(store, mgr)
@@ -1547,3 +1547,4 @@ for _r in (_run_router, _teams_router, backup_api.make_router(store, mgr), artif
 if not getattr(adapter, "is_fixture", False):
     _run_router.programs.resume_all()
     _sched_router.scheduler.start()
+    catalog.start(store)      # 09-Nov: finished conversations -> ~/.ai-context/AGENT_STUDIO_SESSIONS (shared memory)

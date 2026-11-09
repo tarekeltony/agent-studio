@@ -1,4 +1,3 @@
-import sys
 """Project reference workspaces (09-Nov-2026).
 
 Tarek: "Turn projects into maintained reference workspaces: reference documents, approved decisions, terminology,
@@ -17,7 +16,6 @@ import json
 import re
 import time
 import uuid
-sys.stdout.reconfigure(encoding='utf-8')
 
 KINDS = ("document", "decision", "terminology", "template", "guideline")
 STATUSES = ("current", "superseded", "withdrawn", "needs_review")

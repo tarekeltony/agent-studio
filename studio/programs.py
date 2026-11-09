@@ -1,4 +1,3 @@
-import sys
 """Starting team runs, saved workflows, projects of several teams (programs) and the comparison arena (09-Nov-2026).
 
 Every team here runs through teamrun (real agent calls). A program starts a team when the deliveries it needs were
@@ -16,7 +15,6 @@ import uuid
 
 from . import config, evaluation, teamrun, workflow
 from . import teams as T
-sys.stdout.reconfigure(encoding='utf-8')
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS workflows(id TEXT PRIMARY KEY, name TEXT, created REAL, updated REAL, body TEXT);
