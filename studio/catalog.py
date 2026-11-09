@@ -121,7 +121,7 @@ def collect(store, s):
 def sensitivity(s, c):
     if any(int(a.get("pii") or 0) for a in c["files"]):
         return "restricted"
-    sample = "\n".join([s.get("title") or "", s.get("project") or "", c["request"], *c["later"], c["final"][:6000],
+    sample = "\n".join([s.get("title") or "", s.get("project") or "", c["request"], *c["later"], c["final"],   # the whole answer: what is rendered is a part of it
                         c["team"].get("name") or "", *[p.get("title") or "" for p in c["approved"]],
                         *[f"{a.get('name')} {a.get('path')}" for a in c["files"]]])
     return "restricted" if SENSITIVE_RE.search(sample) or SECRET_RE.search(sample) or TOKEN_RE.search(sample) else "internal"

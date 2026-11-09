@@ -96,3 +96,12 @@ def test_agent_text_is_fenced_and_token_shaped_secrets_make_it_restricted(tmp_pa
     for x in (key, jwt, pii):
         txt = (tmp_path / "summaries" / f"{x}.md").read_text(encoding="utf-8")
         assert "Restricted Agent Studio conversation" in txt and "sk-a1B2" not in txt and "eyJhbGci" not in txt
+
+
+def test_a_sensitive_word_late_in_a_long_answer_still_makes_it_restricted(tmp_path):
+    u = uuid.uuid4().hex[:6]
+    block = "```peer-result\n" + "x" * 7000 + "\n```\n"
+    sid = finished(f"Long {u}", "Summarise", final=block + "The payroll file for March is attached.")
+    catalog.sync(st, tmp_path)
+    md = (tmp_path / "summaries" / f"{sid}.md").read_text(encoding="utf-8")
+    assert "Restricted Agent Studio conversation" in md and "payroll" not in md
