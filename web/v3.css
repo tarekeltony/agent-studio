@@ -673,3 +673,8 @@ label.chk { display: flex; gap: 6px; align-items: center; }
 .pscope summary { cursor: pointer; color: var(--muted, inherit); }
 .refform { border: 1px solid var(--line); border-radius: 10px; padding: 10px; display: grid; gap: 8px; margin-top: 10px; }
 .teamrun-box { min-height: 120px; }
+/* 09-Nov: continue in the agent tool */
+.elsew-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 0; border-top: 1px dashed var(--line-2); }
+.elsew-row > span:first-child { color: var(--ink-3); font-size: var(--fs-sm); }
+.elsew-a { display: flex; flex-wrap: wrap; gap: 6px; margin-inline-start: auto; }
+.addrow code { padding: 2px 6px; border-radius: 6px; background: var(--bg-2, rgba(0,0,0,.05)); font-size: var(--fs-sm); }

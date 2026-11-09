@@ -2326,7 +2326,10 @@ document.addEventListener('click', async (ev) => {
     catch (e) { toast(e.message, true); }
     return;
   }
+  if (d.copycmd) { copyText(d.copycmd, 'Command copied'); return; }
   switch (d.act) {
+    case 'elsewhere': return elsewhereDialog();
+    case 'gooutside': closeModal(); return openOutside();
     case 'start': return startSession();
     case 'modesmore': keepDraft(); S.modesOpen = !S.modesOpen; renderNewBox(); return;
     case 'resumeall': return control('resume');
@@ -2428,6 +2431,7 @@ function openMore() {
     <button type="button" role="menuitem" data-sess-act="pin" data-for="${esc(s.id)}">${(S.sessions.find((x) => x.id === s.id) || s).pinned ? 'Unpin' : 'Pin to top'}</button>
     <button type="button" role="menuitem" data-sess-act="project" data-for="${esc(s.id)}">${s.project ? 'Change project' : 'Put it in a project'}</button>
     <button type="button" role="menuitem" data-sess-act="continue" data-for="${esc(s.id)}">Continue in a new conversation with this context</button>
+    <button type="button" role="menuitem" data-act="elsewhere">Continue in Claude Code, Codex or agy</button>
     <button type="button" role="menuitem" data-act="opts">Conversation options (permissions and models)</button><hr>
     <a role="menuitem" href="${withToken(`/api/sessions/${s.id}/export?format=md`)}" download>Download conversation (Markdown)</a>
     <a role="menuitem" href="${withToken(`/api/sessions/${s.id}/export?format=json`)}" download>Download all events (JSON)</a><hr>
@@ -2852,4 +2856,35 @@ async function loadEval() {
       : '<p class="sub">No trials yet. Trials use real usage, so they run only from the command line:</p><p class="mono" dir="ltr">python tools/run_eval.py --live --yes</p>'}
     ${(res || []).length ? `<div class="set-row col"><div class="set-txt"><b>Score the latest results</b><span>From 1 to 5; your score counts in the comparison.</span></div>
       ${(res || []).slice(-8).reverse().map((t) => `<div class="tplrow"><b dir="ltr">${esc(t.task_id || t.task_type || '')}</b><span>${esc(HOW_WORD[(t.config || {}).mode] || (t.config || {}).mode || '')}</span><span class="segc">${[1, 2, 3, 4, 5].map((n) => `<button type="button" data-evscore="${esc(t.trial_id)}|${n}" class="${(((t.metrics || {}).manual_score || {}).value) === n ? 'on' : ''}">${n}</button>`).join('')}</span></div>`).join('')}</div>` : ''}`;
+}
+
+// ---------------------------------------------------------------- 09-Nov: continue this conversation in the agent's own tool
+const ELSE_NOTE = {
+  claude: 'Claude Code does not list these sessions in /resume, so open them here or with the command.',
+  codex: 'Codex starts a new session for every call, so each session holds only its own call. This command lists them all:',
+  agy: 'In agy, type /resume and look for it by time, or open it here.',
+};
+async function elsewhereDialog() {
+  closeMore();
+  modal('Continue in the agent tool', '<p class="sub">Loading…</p>', '<button class="btn" type="button" data-act="closemodal">Close</button>');
+  let r;
+  try { r = await api(`/api/sessions/${S.sid}/native`); } catch (e) { $('modalBody').innerHTML = `<p class="sub">${esc(e.message)}</p>`; return; }
+  const ag = r.agents || {};
+  const row = (a, t) => {
+    const c = t.commands || {};
+    return `<div class="elsew-row"><span>${esc(`${nAr(t.calls, '1 call', '2 calls', 'calls', 'calls')} · ${when(t.last_used)}`)}</span>${t.saved_natively ? '' : ' <span class="badge warn">Not in its history</span>'}
+      <span class="elsew-a"><button class="btn small primary" type="button" data-open-native="${a}|${esc(t.native_id)}|open"${t.saved_natively ? '' : ' disabled'}>Open in ${LABEL[a]}</button>
+      ${a === 'claude' ? `<button class="btn small" type="button" data-open-native="${a}|${esc(t.native_id)}|copy"${t.saved_natively ? '' : ' disabled'}>Open a separate copy</button>` : ''}
+      ${c.open ? `<button class="btn small" type="button" data-copycmd="${esc(c.open)}">Copy the command</button>` : ''}</span></div>`;
+  };
+  const blocks = AGENTS.filter((a) => (ag[a] || []).length).map((a) => {
+    const list = ag[a].slice().sort((x, y) => (y.last_used || 0) - (x.last_used || 0));
+    const listCmd = a === 'codex' ? (list[0].commands || {}).list : '';
+    return `<section class="set-row col"><div class="set-txt"><b>${LABEL[a]}</b><span>${esc(ELSE_NOTE[a])}</span>
+      ${listCmd ? `<span class="addrow"><code dir="ltr">${esc(listCmd)}</code><button class="btn small" type="button" data-copycmd="${esc(listCmd)}">Copy</button></span>` : ''}</div>
+      ${row(a, list[0])}${list.length > 1 ? `<details class="more"><summary>${esc(nAr(list.length - 1, 'older session', 'older sessions', 'older sessions', 'older session'))}</summary>${list.slice(1).map((t) => row(a, t)).join('')}</details>` : ''}</section>`;
+  }).join('');
+  $('modalBody').innerHTML = (blocks || `<p class="sub">${esc(r.native_history && r.native_history.startsWith('off') ? 'This conversation is sensitive, so the agents keep no copy of it.' : 'No agent sessions in this conversation yet.')}</p>`)
+    + '<p class="sub">You continue the same original session. When you finish there, bring it back from Outside conversations.</p>';
+  $('modalFoot').innerHTML = '<button class="btn" type="button" data-act="gooutside">Outside conversations</button><button class="btn" type="button" data-act="closemodal">Close</button>';
 }
