@@ -675,8 +675,10 @@ async def compare_branches(sid: str, request: Request):
     req = ("Compare these alternative results (one file per path) against the SAME criteria. For each criterion give a short "
            "verdict per path with the evidence (quote or cite the line). Do not pick an overall winner from speed or "
            "agreement; say where the evidence is thin. Criteria:\n" + "\n".join(f"- {c}" for c in crit))
+    sens = any(store.session(x).get("sensitive") for x in ids)   # never move sensitive content into a kept conversation
     nid = mgr.create(req, "direct", d.get("agent") or "claude", "", "\n".join(crit), atts,
-                     clean_settings({}, session=True), False, None, title="\u2442 comparison of alternatives", confirmed=True)
+                     clean_settings({}, session=True), sens, "ephemeral" if sens else None,
+                     title="\u2442 comparison of alternatives", confirmed=True)
     store.add_event(nid, "branch.compare", sender="you", meta={"paths": ids, "criteria": crit})
     return {"id": nid}
 
@@ -689,6 +691,8 @@ async def adopt_branch(sid: str, request: Request):
     src = store.session(d.get("from") or "")
     if not store.session(sid) or not src:
         raise HTTPException(404)
+    if src.get("sensitive") and not store.session(sid).get("sensitive"):
+        raise HTTPException(409, "the alternative is a sensitive conversation; its content cannot be adopted into a kept one")
     parts = str(d.get("parts") or "").strip()
     fin = _final_artifact(src["id"])
     e = store.add_event(sid, "branch.adopt_proposed", sender="you", meta={
