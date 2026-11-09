@@ -19,7 +19,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from . import config, native, outside, recovery, reviews, router, scopes, taskstate
+from . import config, houserules, native, outside, recovery, reviews, router, scopes, taskstate
 from . import plan as planmod
 from .adapters import CallSpec
 
@@ -255,6 +255,11 @@ class SessionRunner:
         self.inbox = []           # queued user messages (dicts)
         self.lock = threading.RLock()
         self.call_count = 0
+        try:     # 09-Nov (Codex review): a scheduled run resumed after a restart keeps its calls under the same cap
+            if (self.store.session(sid) or {}).get("settings", {}).get("scheduled"):
+                self.call_count = len(self.store.tasks(sid))
+        except Exception:
+            pass
         self.threads = {}         # native thread key -> {native_id, busy, mode, fp, tokens, kind}
         self.late = []            # (retry spec, Result): calls Tarek re-ran, waiting to be folded into the final answer
         self.last_by_agent = {}   # latest group/work Result per agent (status for the standing mandate)
@@ -541,6 +546,8 @@ class SessionRunner:
             lines += ["", CONSULT_NOTE]
         if extra_contract:
             lines += ["", extra_contract]
+        if not chat and st.get("house_rules", True):     # 09-Nov: the same rules every saved file is checked against
+            lines += ["", houserules.BRIEF]
         brief_json = {"objective": "\n".join(lines),
                       "acceptance": b.get("acceptance") or None,
                       "constraints": "; ".join(x for x in [b.get("constraints") or "",

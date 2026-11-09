@@ -589,7 +589,7 @@ function teamsListHtml() {
       <div class="tm-meta">${at ? `Last run: ${esc(fmtWhen(at))}` : t.last_run === null ? 'Has not run yet' : t.updated ? `Last edited: ${esc(fmtWhen(t.updated))}` : ''}</div>
       <footer><button type="button" class="tbtn" data-tm="te-open" data-tm-id="${esc(t.id)}">Open</button><button type="button" class="tbtn pri" data-tm="run-open" data-tm-id="${esc(t.id)}">Run the team</button></footer></article>`;
   }).join('');
-  return `<div class="tm-bar"><button type="button" class="btn primary" data-tm="te-new">New team</button><button type="button" class="btn" data-tm="imp-open">Import a team</button></div>
+  return `<div class="tm-bar"><button type="button" class="btn primary" data-tm="te-new">New team</button><button type="button" class="btn" data-tm="tpl-open">Start from a ready team</button><button type="button" class="btn" data-tm="imp-open">Import a team</button></div>
     ${T.teamsErr ? note(T.teamsErr, 'warn') : ''}
     <div class="tm-grid">${cards || `<div class="tm-empty">${esc('No teams yet. Start with a team of two members: one does the work and one reviews.')}</div>`}</div>`;
 }
@@ -1116,6 +1116,27 @@ async function exportTeam() {
     const safe = String(te.d.name || 'team').replace(/[^\w؀-ۿ.-]+/g, '-').slice(0, 60);
     download(`${safe}-v${te.version}.json`, typeof r === 'string' ? r : JSON.stringify(r, null, 2)); toast('File downloaded');
   } catch (e) { toast(missing(e) ? SOON : e.message, true); }
+}
+// 09-Nov: ready-made teams for recurring work. Each becomes a normal saved team (version 1) you can edit before running.
+const TPL_AR = {
+  policy: 'A researcher brings evidence and benchmarks, a writer drafts the policy as rules rather than procedure, an independent reviewer sends it back when something is wrong, then your decision before the final version.',
+  structure: 'An analyst recounts headcount, grades and spans from the file, a reviewer checks titles and grades, and a writer produces a findings memo with the location of each finding.',
+  deck: 'A researcher for the numbers and their sources, a writer for the storyline and slide titles, a designer in the current Floward brand, and a reviewer who sends slides back when a number has no source.',
+  sap: 'An auditor runs the standing checks on the SAP file, a reviewer recounts independently from the raw file, and a writer lists what to fix in SAP with employee ids.',
+};
+async function templatesDlg() {
+  let list = [];
+  try { list = arr(await get('/api/teams/templates')); } catch (e) { return toast(e.message, true); }
+  const body = list.map((t) => `<article class="tm-card"><header><span class="tm-av" aria-hidden="true">${esc(letter(t.name))}</span><div class="tm-ct"><b dir="auto">${esc(t.name)}</b>
+      <span class="sub" dir="auto">${esc(TPL_AR[t.key] || t.description)}</span><span class="sub">Members: ${esc(arr(t.members).length)} · Steps: ${esc(arr(t.steps).map((x) => x.name).join(' ← '))}</span></div></header>
+      <footer><button type="button" class="tbtn pri" data-tm="tpl-make" data-tm-id="${esc(t.key)}">Create it</button></footer></article>`).join('');
+  dlg('Start from a ready team', `<p class="sub">Creates a normal saved team from the existing profiles, with instructions for this team only; the profiles themselves do not change. You can edit it before running it, and nothing runs now.</p><div class="tm-grid">${body}</div>`,
+    '<button class="tbtn" type="button" data-tm="dlg-close">Cancel</button>', { wide: true });
+}
+async function makeFromTemplate(key, b) {
+  if (b) b.disabled = true;
+  try { const t = await post(`/api/teams/templates/${encodeURIComponent(key)}`); closeDlg(); toast(`Created «${t.name}»`); T.teams = null; await openTeam(t.id); }
+  catch (e) { if (b) b.disabled = false; toast(e.message, true); }
 }
 function importDlg() {
   D.state = { pkg: null, file: '', rep: null, map: {}, err: '', busy: false };
@@ -1700,6 +1721,8 @@ async function onClick(ev, where) {
     case 'te-save': return saveTeam();
     case 'run-open': return openRun(ds.tmId || T.te.id);
     case 'imp-open': return importDlg();
+    case 'tpl-open': return templatesDlg();
+    case 'tpl-make': return makeFromTemplate(ds.tmId, b);
     case 'ovr-reset': { const m = T.te.d.data.members[Number(ds.tmI)]; if (m) { delete m.overrides[ds.tmK]; if (ds.tmK === 'model') delete m.overrides.effort; } T.te.ovrOpen = m && m.id; teChanged(); rerender('members'); return; }
     // workflow designer
     case 'step-add': return addStep();

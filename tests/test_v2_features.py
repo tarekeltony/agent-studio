@@ -121,3 +121,38 @@ def test_v2_screen_carries_the_new_features():
                    "function viewFile", "function diffFiles", "function rememberProposal", "BUILTIN_TPL", "function newProject",
                    "function continueInNew", "function toggleNotify", "function loadInbox", "function renderUsage", "sandbox=\"allow-scripts\""):
         assert marker in js, marker
+
+
+def test_an_approved_proposal_becomes_a_project_reference_once(monkeypatch):
+    """09-Nov: Tarek's own click turns an approved decision into a reference of the conversation's project."""
+    from studio import references
+    sid = S.create_session("reference test", "auto", "claude", "persist", False, {})
+    src = S.add_event(sid, "message.agent", kind="agent", sender="claude",
+                      body={"text": "Use F1 to X2 only.\n```peer-result\n{\"status\": \"done\"}\n```"})["id"]
+    p = c.post(f"/api/sessions/{sid}/proposals", json={"source_event_id": src, "title": "Grades: new codes only"}, headers=H).json()
+    url = f"/api/sessions/{sid}/proposals/{p['id']}/reference"
+    assert c.post(url, headers=H).status_code == 403                    # not from Tarek's own window
+    monkeypatch.setattr(server, "decision_origin", lambda request: (True, "msedge.exe", ""))
+    assert c.post(url, headers=H).json()["error"] == "not_approved"
+    c.post(f"/api/sessions/{sid}/proposals/{p['id']}", json={"status": "approved", "expected_sha256": None}, headers=H)
+    assert c.post(url, headers=H).json()["error"] == "no_project"
+    S.set_session_meta(sid, project="Grades Test")
+    r = c.post(url, headers=H).json()
+    assert r["ok"] and not r["duplicate"] and r["project"] == "Grades Test"
+    ref = references.get(r["reference_id"])
+    assert ref["kind"] == "decision" and ref["title"] == "Grades: new codes only"
+    assert "F1 to X2" in ref["content"] and "peer-result" not in ref["content"]
+    again = c.post(url, headers=H).json()
+    assert again["duplicate"] and again["reference_id"] == r["reference_id"]
+    assert len([x for x in references.list_project("Grades Test") if x["title"] == "Grades: new codes only"]) == 1
+
+
+def test_a_memory_only_conversation_never_becomes_a_reference(monkeypatch):
+    sid = S.create_session("memory reference", "auto", "claude", "ephemeral", False, {})
+    src = S.add_event(sid, "message.agent", kind="agent", sender="claude", body={"text": "x"})["id"]
+    monkeypatch.setattr(server, "decision_origin", lambda request: (True, "msedge.exe", ""))
+    p = c.post(f"/api/sessions/{sid}/proposals", json={"source_event_id": src, "title": "x"}, headers=H).json()
+    c.post(f"/api/sessions/{sid}/proposals/{p['id']}", json={"status": "approved", "expected_sha256": None}, headers=H)
+    S.set_session_meta(sid, project="Mem Test")
+    r = c.post(f"/api/sessions/{sid}/proposals/{p['id']}/reference", headers=H)
+    assert r.status_code == 409 and r.json()["error"] == "sensitive"

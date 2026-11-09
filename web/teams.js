@@ -588,7 +588,7 @@ function teamsListHtml() {
       <div class="tm-meta">${at ? `آخر تشغيل: ${esc(fmtWhen(at))}` : t.last_run === null ? 'لسه ماشتغلش' : t.updated ? `آخر تعديل: ${esc(fmtWhen(t.updated))}` : ''}</div>
       <footer><button type="button" class="tbtn" data-tm="te-open" data-tm-id="${esc(t.id)}">افتح</button><button type="button" class="tbtn pri" data-tm="run-open" data-tm-id="${esc(t.id)}">شغّل الفريق</button></footer></article>`;
   }).join('');
-  return `<div class="tm-bar"><button type="button" class="btn primary" data-tm="te-new">فريق جديد</button><button type="button" class="btn" data-tm="imp-open">استورد فريق</button></div>
+  return `<div class="tm-bar"><button type="button" class="btn primary" data-tm="te-new">فريق جديد</button><button type="button" class="btn" data-tm="tpl-open">ابدأ من فريق جاهز</button><button type="button" class="btn" data-tm="imp-open">استورد فريق</button></div>
     ${T.teamsErr ? note(T.teamsErr, 'warn') : ''}
     <div class="tm-grid">${cards || `<div class="tm-empty">${esc('مفيش فرق لسه. ابدأ بفريق من عضوين: واحد بيعمل وواحد بيراجع.')}</div>`}</div>`;
 }
@@ -1115,6 +1115,27 @@ async function exportTeam() {
     const safe = String(te.d.name || 'team').replace(/[^\w؀-ۿ.-]+/g, '-').slice(0, 60);
     download(`${safe}-v${te.version}.json`, typeof r === 'string' ? r : JSON.stringify(r, null, 2)); toast('الملف اتنزّل');
   } catch (e) { toast(missing(e) ? SOON : e.message, true); }
+}
+// 09-Nov: ready-made teams for recurring work. Each becomes a normal saved team (version 1) you can edit before running.
+const TPL_AR = {
+  policy: 'باحث يجيب الأدلة والمقارنات، وكاتب يصيغ السياسة بصيغة قواعد مش إجراءات، ومراجع مستقل يرجّعها لو فيها مشكلة، وبعدين قرارك قبل النسخة النهائية.',
+  structure: 'محلل بيعد الأعداد والدرجات ونطاق الإشراف من الملف، ومراجع للمسميات والدرجات، وكاتب بيطلّع مذكرة نتايج بمكان كل ملحوظة.',
+  deck: 'باحث للأرقام ومصادرها، وكاتب للقصة وعناوين الشرايح، ومصمم بهوية فلاورد الحالية، ومراجع بيرجّع الشرايح لو فيها رقم من غير مصدر.',
+  sap: 'مدقق بيشغّل الفحوص الثابتة على ملف SAP، ومراجع بيعيد العد بنفسه من الملف الخام، وكاتب بيطلّع قائمة اللي يتصلّح في SAP بأرقام الموظفين.',
+};
+async function templatesDlg() {
+  let list = [];
+  try { list = arr(await get('/api/teams/templates')); } catch (e) { return toast(e.message, true); }
+  const body = list.map((t) => `<article class="tm-card"><header><span class="tm-av" aria-hidden="true">${esc(letter(t.name))}</span><div class="tm-ct"><b dir="auto">${esc(t.name)}</b>
+      <span class="sub" dir="auto">${esc(TPL_AR[t.key] || t.description)}</span><span class="sub">الأعضاء: ${esc(arr(t.members).length)} · الخطوات: ${esc(arr(t.steps).map((x) => x.name).join(' ← '))}</span></div></header>
+      <footer><button type="button" class="tbtn pri" data-tm="tpl-make" data-tm-id="${esc(t.key)}">اعمله</button></footer></article>`).join('');
+  dlg('ابدأ من فريق جاهز', `<p class="sub">بيتعمل فريق محفوظ عادي بالملفات الجاهزة وتعليمات خاصة بالفريق ده بس، والملفات نفسها مابتتغيرش. تقدر تعدّله قبل ما تشغّله، ومفيش حاجة بتشتغل دلوقتي.</p><div class="tm-grid">${body}</div>`,
+    '<button class="tbtn" type="button" data-tm="dlg-close">إلغاء</button>', { wide: true });
+}
+async function makeFromTemplate(key, b) {
+  if (b) b.disabled = true;
+  try { const t = await post(`/api/teams/templates/${encodeURIComponent(key)}`); closeDlg(); toast(`اتعمل «${t.name}»`); T.teams = null; await openTeam(t.id); }
+  catch (e) { if (b) b.disabled = false; toast(e.message, true); }
 }
 function importDlg() {
   D.state = { pkg: null, file: '', rep: null, map: {}, err: '', busy: false };
@@ -1699,6 +1720,8 @@ async function onClick(ev, where) {
     case 'te-save': return saveTeam();
     case 'run-open': return openRun(ds.tmId || T.te.id);
     case 'imp-open': return importDlg();
+    case 'tpl-open': return templatesDlg();
+    case 'tpl-make': return makeFromTemplate(ds.tmId, b);
     case 'ovr-reset': { const m = T.te.d.data.members[Number(ds.tmI)]; if (m) { delete m.overrides[ds.tmK]; if (ds.tmK === 'model') delete m.overrides.effort; } T.te.ovrOpen = m && m.id; teChanged(); rerender('members'); return; }
     // workflow designer
     case 'step-add': return addStep();

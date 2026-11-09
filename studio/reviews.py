@@ -22,6 +22,8 @@ import uuid
 import zipfile
 from pathlib import Path
 
+from . import config
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS reviews(id TEXT PRIMARY KEY, session_id TEXT, artifact_id TEXT, name TEXT, version INTEGER,
   sha256 TEXT, target TEXT, criterion TEXT, status TEXT, reviewer TEXT, evidence TEXT, task_id TEXT, created REAL,
@@ -146,6 +148,9 @@ def auto_checks(path):
             out.append(("the file type can be checked", "not_checked", f"no automated check for {ext or 'this type'}"))
     except Exception as ex:      # a file that fails to open is a failed check, never a crash
         out.append(("the file opens", "failed", f"{type(ex).__name__}: {str(ex)[:200]}"))
+    if config.app_settings().get("house_rules", True):      # 09-Nov: Tarek's standing rules, checked on every file
+        from . import houserules
+        out += houserules.checks(p)
     return out
 
 
@@ -199,7 +204,9 @@ def view(store, sid):
         cur = [r for r in rs if r["name"] == name and r["sha256"] == a["sha256"] and not r["stale"]]
         stale = [r for r in rs if r["name"] == name and (r["stale"] or r["sha256"] != a["sha256"])]
         counts = {s: sum(1 for r in cur if r["status"] == s) for s in STATUSES}
+        from . import houserules
         out.append({"artifact_id": a["id"], "name": name, "version": a["version"], "sha256": a["sha256"],
+                    "owner": a.get("owner"), "house_fix": houserules.correction_request(name, cur),
                     "reviews": cur, "stale": stale[-20:], "counts": counts,
                     "agent_reviewed": any(not r["reviewer"].startswith("check:") for r in cur),
                     "status": ("failed" if counts["failed"] else "partial" if counts["partial"] or counts["not_checked"] else

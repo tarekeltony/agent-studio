@@ -7,7 +7,7 @@ Errors answer {"detail": {"code", "message", "errors"?, "report"?}} with 400 (ba
 """
 from fastapi import APIRouter, HTTPException, Request
 
-from . import teams as T
+from . import teams as T, teamtemplates
 
 
 def make_router(store, mgr=None):
@@ -74,6 +74,14 @@ def make_router(store, mgr=None):
         d = await body(request)
         data = d.get("data") if isinstance(d.get("data"), dict) else d       # {data, note} or the data itself
         return run(reg.create_team, data, note=str(d.get("note") or "created")[:500])
+
+    @r.get("/api/teams/templates")
+    def list_templates():
+        return teamtemplates.listing()
+
+    @r.post("/api/teams/templates/{key}")
+    def create_from_template(key: str):
+        return run(teamtemplates.create_from_template, reg, key)
 
     @r.post("/api/teams/validate")
     async def validate_draft(request: Request):

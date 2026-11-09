@@ -262,14 +262,21 @@ def test_malformed_and_binary_are_honest(tmp):
     badx.write_bytes(b"PK\x03\x04garbage")
     assert "error" in ad.diff(badx, badx)
 
-    pdf1, pdf2 = tmp / "a.pdf", tmp / "b.pdf"
+    pdf1, pdf2 = tmp / "a.pdf", tmp / "b.pdf"                    # damaged PDFs: honest errors, never a raise
     pdf1.write_bytes(b"%PDF-1.4\x00one")
     pdf2.write_bytes(b"%PDF-1.4\x00two")
     o = ad.outline(pdf1)
-    assert o["format"] == "binary" and len(o["sha256"]) == 64 and "PDF" in o["note"]
-    d = ad.diff(pdf1, pdf2)
+    assert o["format"] == "pdf" and "error" in o
+    assert "error" in ad.diff(pdf1, pdf2)
+
+    bin1, bin2 = tmp / "a.bin", tmp / "b.bin"
+    bin1.write_bytes(b"\x00\x01one")
+    bin2.write_bytes(b"\x00\x01two")
+    o = ad.outline(bin1)
+    assert o["format"] == "binary" and len(o["sha256"]) == 64
+    d = ad.diff(bin1, bin2)
     assert d["format"] == "binary" and d["identical"] is False
-    assert ad.diff(pdf1, pdf1)["identical"] is True
+    assert ad.diff(bin1, bin1)["identical"] is True
 
     docx = make_docx(tmp / "x.docx")
     assert "error" in ad.locate(docx, {"kind": "cells", "sheet": "S", "range": "A1"})
@@ -362,3 +369,185 @@ def test_docx_comment_move_is_reported(tmp):
     c = make_docx(tmp / "c.docx", comment_on=0)
     r = ad.check_targeted_edit(c, make_docx(tmp / "d.docx", comment_on=1), {"kind": "paragraph", "index": 3})
     assert r["ok"] is False and {u["kind"] for u in r["unexpected"]} == {"comment_added", "comment_removed"}
+
+
+# ---------------------------------------------------------------- pptx
+SLIDES = [{"title": "Introduction to the plan", "body": "Why we are here today", "notes": "Welcome everyone"},
+          {"title": "Market", "body": "Demand grew in KSA and UAE", "notes": "Mention Q3"},
+          {"title": "Costs", "body": "Logistics costs were flat", "notes": "Keep it short",
+           "table": [["Item", "Cost"], ["Vans", "100"]]},
+          {"title": "Outlook", "body": "Positive for next year", "notes": ""}]
+
+
+def make_pptx(path, slides=SLIDES):
+    from pptx import Presentation
+    from pptx.util import Inches
+    prs = Presentation()
+    for s in slides:
+        sl = prs.slides.add_slide(prs.slide_layouts[1])            # Title and Content
+        sl.shapes.title.text = s["title"]
+        sl.placeholders[1].text = s["body"]
+        sl.notes_slide.notes_text_frame.text = s.get("notes", "")
+        if s.get("table"):
+            rows = s["table"]
+            tb = sl.shapes.add_table(len(rows), len(rows[0]), Inches(1), Inches(4), Inches(4), Inches(1)).table
+            for r, row in enumerate(rows):
+                for c, v in enumerate(row):
+                    tb.cell(r, c).text = v
+    prs.save(str(path))
+    return path
+
+
+def edited(**changes):
+    """Copy of SLIDES with {"s<index>": {field: value}} applied."""
+    out = [dict(s) for s in SLIDES]
+    for i, fields in changes.items():
+        out[int(i[1:])].update(fields)
+    return out
+
+
+def test_pptx_outline(tmp):
+    o = ad.outline(make_pptx(tmp / "deck.pptx"))
+    assert o["format"] == "pptx" and "error" not in o, o
+    assert o["slide_count"] == 4 and [s["index"] for s in o["slides"]] == [0, 1, 2, 3]
+    s2 = o["slides"][2]
+    assert s2["title"] == "Costs" and s2["layout"] == "Title and Content" and s2["notes"] == "Keep it short"
+    assert s2["pictures"] == 0
+    kinds = {sh["kind"] for sh in s2["shapes"]}
+    assert "table" in kinds and "placeholder" in kinds
+    table = [sh for sh in s2["shapes"] if sh["kind"] == "table"][0]
+    assert table["cells"] == [["Item", "Cost"], ["Vans", "100"]]
+    body = [sh for sh in s2["shapes"] if sh["text"] == "Logistics costs were flat"][0]
+    assert body["name"] and isinstance(body["id"], int) and not body["is_title"]
+    assert ad.kind_of(tmp / "deck.pptx") == "pptx" and ad.kind_of(tmp / "x.pdf") == "pdf"
+
+
+def test_pptx_diff_title_notes_move_and_table(tmp):
+    old = make_pptx(tmp / "old.pptx")
+    s = edited(s0={"title": "Introduction to our plan"},
+               s2={"notes": "Say the number", "table": [["Item", "Cost"], ["Vans", "120"]]})
+    new = make_pptx(tmp / "new.pptx", [s[3], s[0], s[1], s[2]])     # Outlook moved to the front
+    d = ad.diff(old, new)
+    assert d["format"] == "pptx" and "error" not in d, d
+    by = {}
+    for c in d["changes"]:
+        by.setdefault(c["kind"], []).append(c)
+    assert [(c["old_index"], c["new_index"]) for c in by["slide_moved"]] == [(3, 0)]
+    t = by["title_changed"][0]
+    assert (t["old_index"], t["new_index"]) == (0, 1)
+    assert t["old_title"] == "Introduction to the plan" and t["new_title"] == "Introduction to our plan"
+    nc = by["notes_changed"][0]
+    assert nc["old_index"] == 2 and nc["old_notes"] == "Keep it short" and nc["new_notes"] == "Say the number"
+    cell = by["table_cell_changed"][0]
+    assert (cell["row"], cell["col"], cell["old_text"], cell["new_text"]) == (1, 1, "100", "120")
+    assert "slide_added" not in by and "slide_removed" not in by and "shape_text_changed" not in by
+    assert d["unchanged_count"] == 1                                 # Market is untouched
+    assert "slide moved" in d["summary"] and "speaker notes changed" in d["summary"]
+    assert ad.diff(old, make_pptx(tmp / "same.pptx"))["changes"] == []
+
+    body = ad.diff(old, make_pptx(tmp / "body.pptx", edited(s1={"body": "Demand grew in KSA only"})))
+    st = [c for c in body["changes"] if c["kind"] == "shape_text_changed"]
+    assert len(st) == 1 and st[0]["old_text"] == "Demand grew in KSA and UAE" and st[0]["shape"]
+
+    fewer = ad.diff(old, make_pptx(tmp / "fewer.pptx", SLIDES[:2] + SLIDES[3:]))
+    assert [(c["kind"], c["old_index"]) for c in fewer["changes"]] == [("slide_removed", 2)]
+
+
+def test_pptx_targeted_edit_clean_and_stray(tmp):
+    old = make_pptx(tmp / "old.pptx")
+    loc = {"kind": "slide", "index": 1}
+    clean = make_pptx(tmp / "clean.pptx", edited(s1={"title": "Markets", "body": "Demand doubled"}))
+    r = ad.check_targeted_edit(old, clean, loc)
+    assert r["ok"] is True and r["target_changed"] is True and r["unexpected"] == [], r
+
+    r = ad.check_targeted_edit(old, make_pptx(tmp / "same.pptx"), loc)
+    assert r["ok"] is True and r["target_changed"] is False
+
+    stray = make_pptx(tmp / "stray.pptx", edited(s1={"body": "Demand doubled"}, s3={"notes": "new note"}))
+    r = ad.check_targeted_edit(old, stray, loc)
+    assert r["ok"] is False and r["target_changed"] is True
+    assert [(u["kind"], u["old_index"]) for u in r["unexpected"]] == [("notes_changed", 3)], r["unexpected"]
+
+    s = edited(s1={"body": "Demand doubled"})
+    moved = make_pptx(tmp / "moved.pptx", [s[0], s[1], s[3], s[2]])
+    r = ad.check_targeted_edit(old, moved, loc)
+    assert r["ok"] is False and any(u["kind"] == "slide_moved" for u in r["unexpected"])
+
+    added = make_pptx(tmp / "added.pptx", s + [{"title": "Extra", "body": "More", "notes": ""}])
+    r = ad.check_targeted_edit(old, added, loc)
+    assert r["ok"] is False and [u["kind"] for u in r["unexpected"]] == ["slide_added"]
+
+    lo = ad.locate(old, loc)
+    assert lo["slide"]["title"] == "Market" and lo["slide"]["notes"] == "Mention Q3"
+    assert "error" in ad.locate(old, {"kind": "slide", "index": 9})
+    assert "error" in ad.locate(old, {"kind": "paragraph", "index": 0})
+    t = ad.edit_instructions(old, loc, "Add Kuwait")
+    assert "Edit only slide 2 (index 1) of old.pptx" in t and "Demand grew in KSA and UAE" in t
+    assert "Mention Q3" in t and "masters" in t and "same name (old.pptx)" in t
+    assert chr(0x2014) not in t
+
+
+def test_pptx_malformed(tmp):
+    bad = tmp / "broken.pptx"
+    bad.write_bytes(b"PK\x03\x04garbage")
+    o = ad.outline(bad)
+    assert o["format"] == "pptx" and "error" in o
+    assert "error" in ad.diff(bad, bad)
+    r = ad.check_targeted_edit(bad, bad, {"kind": "slide", "index": 0})
+    assert r["ok"] is False and "error" in r
+    assert "error" in ad.locate(bad, {"kind": "slide", "index": 0})
+    assert "could not be read" in ad.edit_instructions(bad, {"kind": "slide", "index": 0}, "x")
+
+
+# ---------------------------------------------------------------- pdf
+def make_pdf(path, pages):
+    import fitz
+    doc = fitz.open()
+    for text in pages:
+        page = doc.new_page(width=595, height=842)
+        page.insert_text((72, 72), text, fontsize=12)
+    doc.save(str(path))
+    doc.close()
+    return path
+
+
+PDF_PAGES = ["Quarterly report\nPrepared for the board", "Revenue grew\nCosts were flat\nOutlook positive",
+             "Appendix"]
+
+
+def test_pdf_outline_and_text_change(tmp):
+    old = make_pdf(tmp / "old.pdf", PDF_PAGES)
+    o = ad.outline(old)
+    assert o["format"] == "pdf" and "error" not in o, o
+    assert o["page_count"] == 3 and o["truncated"] is False
+    p1 = o["pages"][1]
+    assert p1["index"] == 1 and "Costs were flat" in p1["text"] and p1["truncated"] is False
+    assert (p1["width"], p1["height"]) == (595, 842)
+
+    new = make_pdf(tmp / "new.pdf", [PDF_PAGES[0], "Revenue grew\nCosts fell 4 percent\nOutlook positive",
+                                     PDF_PAGES[2]])
+    d = ad.diff(old, new)
+    assert d["format"] == "pdf" and "error" not in d, d
+    assert [c["kind"] for c in d["changes"]] == ["page_text_changed"]
+    ch = d["changes"][0]
+    assert ch["old_index"] == 1 and ch["new_index"] == 1
+    assert ch["blocks"] == [{"kind": "replace", "old_lines": [2, 2], "new_lines": [2, 2],
+                             "old_text": "Costs were flat", "new_text": "Costs fell 4 percent"}]
+    assert d["unchanged_count"] == 2
+    assert "layout" in d["not_compared"] and "images" in d["not_compared"] and "not compared" in d["summary"]
+
+    longer = ad.diff(old, make_pdf(tmp / "longer.pdf", PDF_PAGES + ["Glossary"]))
+    assert [c["kind"] for c in longer["changes"]] == ["page_count", "page_added"]
+    assert longer["changes"][0] == {"kind": "page_count", "old": 3, "new": 4, "where": "document"}
+    assert ad.diff(old, make_pdf(tmp / "same.pdf", PDF_PAGES))["changes"] == []
+
+
+def test_pdf_targeted_edit_is_refused_honestly(tmp):
+    old = make_pdf(tmp / "old.pdf", PDF_PAGES)
+    new = make_pdf(tmp / "new.pdf", PDF_PAGES[:2] + ["Appendix B"])
+    r = ad.check_targeted_edit(old, new, {"kind": "page", "index": 2})
+    assert r["ok"] is False and r["target_changed"] is False and r["unexpected"] == []
+    assert r["format"] == "pdf" and "not checked for PDF" in r["error"]
+    assert "error" in ad.locate(old, {"kind": "slide", "index": 0})
+    for text in (r["error"], ad.diff(old, new)["summary"]):
+        assert chr(0x2014) not in text

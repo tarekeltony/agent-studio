@@ -410,6 +410,7 @@ function renderHome() {
     h.dataset.built = '1';
     h.innerHTML = `<div class="home-wrap"><div class="hero"><p class="sub" id="homeHello"></p><h2>What do you want the team to work on?</h2></div>
       <section id="newBox" aria-label="New task"></section>
+      <section class="home-sec" id="homeSince" aria-label="Since you last opened"></section>
       <section class="home-sec" id="homeNeeds" aria-label="Waiting on you"></section>
       <section class="home-sec" id="homeRecent" aria-label="Pick up where you left off"></section>
       <div class="agents-ready" id="homeAgents"></div></div>`;
@@ -432,8 +433,22 @@ function needRows(ib) {
     ...ib.failed.map((f) => ({ cls: 'bad', ic: '×', t: `${LABEL[f.agent] || f.agent} ${TASK_WORD[f.status] || f.status}`, s: `${f.session_title || ''} · ${when(f.ended || 0)}`, open: `${f.session_id}|` })),
   ];
 }
+// 09-Nov: what changed since Tarek last opened the app (this computer only; read from the conversation list)
+const LAST_OPEN = Number(pref('lastOpen') || 0);
+pref('lastOpen', String(Math.floor(Date.now() / 1000)));
+window.addEventListener('pagehide', () => pref('lastOpen', String(Math.floor(Date.now() / 1000))));
+function sinceHtml() {
+  if (!LAST_OPEN || S.sinceHidden || !S.sessions) return '';
+  const ch = sortSessions(S.sessions.filter((x) => (x.updated || x.created) > LAST_OPEN));
+  if (!ch.length) return '';
+  const n = (k) => ch.filter((x) => statusCls(x) === k).length;
+  const parts = [[n('ok'), 'Done'], [n('bad'), 'with a problem'], [n('warn'), 'Waiting on you'], [n('run'), 'still running']].filter((x) => x[0]).map(([c, w]) => `${c} ${w}`);
+  return `<div class="sec-h"><h3>Since you last opened (${esc(when(LAST_OPEN))})</h3><span class="sub">${esc(ch.length)} conversations changed: ${esc(parts.join(', '))}</span><button class="tbtn" type="button" data-act="sincehide">OK</button></div>
+    <div class="rows">${ch.slice(0, 5).map((x) => `<button class="row" type="button" data-sid="${esc(x.id)}"><span class="dot ${statusCls(x)}"></span><span class="t" dir="auto">${esc(cleanTitle(x.title))}</span><span class="s hide-sm">${esc(statusWord(x)[0])}</span><span class="s">${esc(when(x.updated || x.created))}</span></button>`).join('')}</div>`;
+}
 function renderHomeBody() {
   if (S.view !== 'home' || !$('homeRecent')) return;
+  if ($('homeSince')) $('homeSince').innerHTML = sinceHtml();
   const ib = S.inbox || { waiting: [], proposals: [], failed: [], count: 0 };
   // the sidebar already lists what needs Tarek; home repeats it only when the sidebar is not on screen
   const show = SMALL.matches || $('app').classList.contains('side-hidden');
@@ -622,6 +637,7 @@ function renderNewBox() {
       <div class="pop" id="newPop"${S.newPop ? '' : ' hidden'}></div></div>
     ${voiceBar()}
     <div class="route" id="routeLine">${esc(S.routeText || 'Auto picks the agents and how they work together based on your request; you’ll see here who’s working and how before you start.')}</div>
+    <div id="modeHint" class="mhint" aria-live="polite">${modeHintHtml()}</div>
     <div class="modes" role="radiogroup" aria-label="Work mode">${MODES.filter(([k]) => k === 'auto' || k === o.mode || S.modesOpen).map(([k, l, s]) => `<button type="button" class="mode${o.mode === k ? ' on' : ''}" role="radio" aria-checked="${o.mode === k}" data-mode="${k}"><b>${esc(l)}</b><span>${esc(s)}</span></button>`).join('')}<button type="button" class="mode more" data-act="modesmore" aria-expanded="${S.modesOpen}"><b>${S.modesOpen ? 'less' : 'Another way'}</b><span>${S.modesOpen ? 'Hide the other ways' : 'Chat, review, discussion, split work, one agent'}</span></button></div>
     ${templatesRow()}`;
   if (S.newPop) renderNewPop(true);
@@ -697,8 +713,22 @@ function previewRoute() {
       const how = r.collab ? 'Shared work: each agent writes a draft on its own, one merges the drafts, and the rest review' : HOW_WORD[r.pattern] || r.pattern;
       S.routeText = `${o.mode === 'auto' ? 'Auto: ' : ''}${how} · ${r.participants.map((a) => LABEL[a]).join(', ')}${r.rounds ? ` · ${r.rounds} rounds` : ''} · about ${r.planned_calls} calls${r.estimate ? ' · ' + estText(r.estimate) : ''}`;
       if (line()) line().textContent = S.routeText;
+      S.modeHint = r.mode_hint || null;
+      if ($('modeHint')) $('modeHint').innerHTML = modeHintHtml();
     } catch (_) {}
   }, 450);
+}
+// 09-Nov: the evaluation results may suggest a mode for this kind of request, with the measured reason. Shown only in
+// Auto and only when the trials show a clear difference; Tarek takes it or dismisses it for this kind of request.
+const HINT_TYPE = { email_draft: 'Email', policy_review: 'Policy review', excel_analysis: 'Excel analysis', okr_development: 'OKRs', code_change: 'Code change' };
+function modeHintHtml() {
+  const h = S.modeHint, o = S.newOpts || defaultOpts();
+  if (!h || !h.mode || o.mode !== 'auto' || (S.hintOff || []).includes(h.task_type)) return '';
+  const m = MODES.find((x) => x[0] === h.mode);
+  if (!m) return '';
+  return `<span class="sub">From the evaluation results (${esc(h.n)} trials on ${esc(HINT_TYPE[h.task_type] || h.label)}): best fit «${esc(m[1])}».</span>
+    <span class="sub" dir="ltr">${esc(h.basis)}</span>
+    <button class="btn small" type="button" data-hint="yes">Use it</button><button class="btn small" type="button" data-hint="no">No</button>`;
 }
 // ---------------------------------------------------------------- change an open conversation (options pop-over)
 function sessionSetupHtml(s) {
@@ -1312,7 +1342,8 @@ function filesTab(s) {
 }
 const PERR = { hash_mismatch: 'The file changed after it was proposed, so a new proposal is needed for the new version.', stale_view: 'The screen was showing a different version of the file; refresh the page.',
   already_resolved: 'This proposal has already been resolved.', bad_source: 'This message isn’t from this conversation.', bad_artifact: 'This file is not from this conversation.', bad_title: 'The proposal needs a title.',
-  not_from_tarek: 'This click didn’t come from a screen you opened yourself, so it was rejected. Open Agent Studio normally and click from there.' };
+  not_from_tarek: 'This click didn’t come from a screen you opened yourself, so it was rejected. Open Agent Studio normally and click from there.',
+  no_project: 'Put this conversation under a project first.', sensitive: 'A sensitive conversation is never saved as a reference or to memory.', arena_run: 'An arena comparison cannot change approved decisions.' };
 function propsTab() {
   const ps = proposals().slice().reverse();
   const conf = S.sess.status === 'awaiting_confirmation';
@@ -1326,7 +1357,7 @@ function propsTab() {
     return `<div class="dec ${esc(p.status)}"><div class="st">${st}${p.decided_at ? ` · ${esc(when(p.decided_at))}` : ''}</div>
       <b dir="auto">${esc(p.title || (p.content_retained ? '' : '(title isn’t saved in this conversation)'))}</b>
       <p>Proposed by ${esc(LABEL[p.author] || p.author || '')}${src ? ` · <button class="lnk" type="button" data-jump="${src.seq}">Message</button>` : ''}${art ? ` · <span dir="ltr">${esc(art.name || '')} v${esc(p.version)}</span>` : ''}</p>
-      ${p.status === 'approved' ? (remembered(p.id) ? '<div class="a"><span class="badge ok">✓ Saved to shared memory</span></div>' : (S.sess.sensitive ? '' : `<div class="a"><button class="btn small" type="button" data-remember="${esc(p.id)}" title="Written to .ai-context so every agent knows it in any future conversation">Save to shared memory</button></div>`)) : ''}
+      ${p.status === 'approved' && !S.sess.sensitive && !(S.sess.settings || {}).arena ? `<div class="a">${remembered(p.id) ? '<span class="badge ok">✓ Saved to shared memory</span>' : `<button class="btn small" type="button" data-remember="${esc(p.id)}" title="Written to .ai-context so every agent knows it in any future conversation">Save to shared memory</button>`}${referenced(p.id) ? `<span class="badge ok">✓ Now a reference of «${esc(referenced(p.id))}»</span>` : `<button class="btn small" type="button" data-proref="${esc(p.id)}" title="Added to the project references, so every later conversation in this project starts from it">Make it a project reference</button>`}</div>` : ''}
       ${p.status === 'proposed' ? `<div class="a"><button class="btn small primary" type="button" data-decide="${esc(p.id)}|approved">Approve</button><button class="btn small stop" type="button" data-decide="${esc(p.id)}|rejected">Reject</button>${src ? `<button class="btn small" type="button" data-replyto="${src.seq}">Ask for a revision</button>` : ''}</div>` : ''}</div>`;
   }).join('');
 }
@@ -1502,7 +1533,8 @@ function reviewBlock(name) {
   return `<div class="rv"><span class="badge ${st[1]}">Review: ${esc(st[0])}</span><span class="sub">for version v${esc(f.version)} only${f.agent_reviewed ? '' : ' · not reviewed by an agent'}</span>
     ${rows ? `<details class="more"><summary>What was checked and by whom</summary><ul class="klist">${rows}</ul></details>` : ''}
     ${stale.length ? `<p class="sub">There are ${esc(stale.length)} reviews of an older version: the file changed after them.</p>` : ''}
-    ${name === 'final_result.md' && !f.agent_reviewed ? '<button class="tbtn" type="button" data-act="recheck">Have an agent check this version</button>' : ''}</div>`;
+    ${name === 'final_result.md' && !f.agent_reviewed ? '<button class="tbtn" type="button" data-act="recheck">Have an agent check this version</button>' : ''}
+    ${f.house_fix ? `<button class="tbtn" type="button" data-housefix="${esc(name)}" title="Sends the agent that made the file the exact list of breaches so it fixes them in a new version">Ask for a fix from ${esc(LABEL[f.owner] || 'Team')}</button>` : ''}</div>`;
 }
 function branchesHtml(s) {
   if (!S.branches || S.branches.sid !== s.id) { loadBranches(); return ''; }
@@ -1714,7 +1746,7 @@ async function previewFile(id) {
 // ---------------------------------------------------------------- settings page (08-Nov redesign: a page, not a modal)
 // One draft of every setting; controls write into it; a save bar appears only when something changed.
 const SET_SECTIONS = [['agents', 'Agents'], ['roles', 'Who does what'], ['speed', 'Speed'], ['access', 'Permissions and security'], ['voice', 'Voice'],
-  ['projects', 'Projects and templates'], ['limits', 'Conversation limits'], ['advanced', 'Advanced settings'], ['eval', 'Evaluation'], ['privacy', 'Privacy and backup'],
+  ['projects', 'Projects and templates'], ['limits', 'Conversation limits'], ['advanced', 'Advanced settings'], ['schedules', 'Scheduled tasks'], ['usage', 'Weekly usage'], ['eval', 'Evaluation'], ['privacy', 'Privacy and backup'],
   ['look', 'Appearance and notifications'], ['about', 'About']];
 const EFFORT_AR = { '': 'Default', low: 'Low', medium: 'Medium', high: 'High', xhigh: 'Very high', max: 'Max' };
 async function openSettings(section) {
@@ -1799,7 +1831,7 @@ function renderSettings() {
             <label class="fld">Actions outside the machine are allowed <small>Sent to the tool as a written permission from you, like sending an email</small><input type="text" dir="auto" data-set="projects.${i}.scope.external" value="${esc(sc.external)}"></label>
             <label class="fld">Folders the work is in <small>One folder per line. Not a technical block: the app reviews every step afterward and tells you if an agent worked outside them</small><textarea rows="2" dir="ltr" data-set="projects.${i}.scope.folders">${esc(sc.folders)}</textarea></label>
             <label class="fld">Decisions you must be asked about <small>Not a technical block: the agent stops and tells you, and the request shows in decisions</small><textarea rows="2" dir="auto" data-set="projects.${i}.scope.decide">${esc(sc.decide)}</textarea></label>
-          </details><button class="tbtn" type="button" data-refs="${esc(p.name)}"${p.name ? '' : ' disabled'}>Approved references for the project</button></div>`; }).join('') || '<p class="sub">No projects yet.</p>'}
+          </details><button class="tbtn" type="button" data-refs="${esc(p.name)}"${p.name ? '' : ' disabled'}>Approved references for the project</button><button class="tbtn" type="button" data-outside="${esc(p.name)}"${p.name ? '' : ' disabled'}>Where did work go outside it?</button><button class="tbtn" type="button" data-handover="${esc(p.name)}"${p.name ? '' : ' disabled'}>Project handover pack</button></div>`; }).join('') || '<p class="sub">No projects yet.</p>'}
         <button class="tbtn" type="button" data-act="projadd">+ Project</button></div>
       <div class="set-row col"><div class="set-txt"><b>Your templates</b><span>Saved from “Save as template” on the home screen, and kept on this device. There are also ${BUILTIN_TPL.length} built-in templates.</span></div>
         ${tpls.map((t, i) => `<div class="tplrow"><b dir="auto">${esc(t.name)}</b><span dir="auto">${esc(t.text.slice(0, 90))}</span><button class="tbtn stop" type="button" data-tpldel2="${i}">Delete</button></div>`).join('') || '<p class="sub">You haven’t saved any templates yet.</p>'}</div>`,
@@ -1818,6 +1850,7 @@ function renderSettings() {
       ${sw('resume_sessions', d.resume_sessions !== false, 'The agent continues its same session', 'Claude and agy continue their session in the same conversation when possible; Codex always starts a new session.')}
       ${sw('auto_join', d.auto_join !== false, 'All three in every conversation', 'Short messages go to the group chat.')}
       ${sw('chat_parallel_open', d.chat_parallel_open !== false, 'The open question is answered by everyone at once', 'Then a short reply round.')}
+      ${sw('house_rules', d.house_rules !== false, 'My standing rules on every file', 'No em dash, the Arabic brand spelling, legacy grade codes flagged, the job title standards, and the Floward brand check on Word and PowerPoint. Agents are told these rules and every file version is checked.')}
       <div class="set-row"><div class="set-txt"><b>Reply rounds in chat</b></div>${num('chat_reaction_turns', d.chat_reaction_turns ?? 2, 0, 6, 'Round')}</div>
       <div class="set-row"><div class="set-txt"><b>Simultaneous calls</b><span>Per conversation. Codex runs one call at a time across the whole app.</span></div>${num('max_parallel', d.max_parallel ?? 3, 1, 3, 'calls')}</div>
       <div class="set-row"><div class="set-txt"><b>Discussion length</b></div>${num('discussion_minutes', d.discussion_minutes ?? 3, 1, 15, 'minutes')}</div>
@@ -1828,6 +1861,8 @@ function renderSettings() {
       <div class="set-row col"><div class="set-txt"><b>Allowed MCP tools for each agent</b><span>Comma separated names. The project or the agent profile in the team can set different ones.</span></div>
         ${AGENTS.map((a) => `<label class="fld">${LABEL[a]}<input type="text" dir="ltr" data-set="allow_mcp.${a}" value="${esc(lineList(d.allow_mcp[a]).join(', '))}"></label>`).join('')}</div>`,
     eval: '<div id="evalBox"><p class="sub">Loading…</p></div>',
+    schedules: '<div id="schedBox"><p class="sub">Loading…</p></div>',
+    usage: '<div id="usageBox"><p class="sub">Loading…</p></div>',
     privacy: `<div id="privBox"><p class="sub">Loading…</p></div><div id="storeBox"></div>`,
     about: `<dl class="kv2"><dt>Runs on</dt><dd dir="ltr">127.0.0.1 (this device only)</dd><dt>Data folder</dt><dd class="mono" dir="ltr">${esc((S.health && S.health.data) || '')}</dd>
       <dt>Conversations</dt><dd>${S.sessions.length}</dd><dt>Settings are saved in</dt><dd class="mono" dir="ltr">settings.json</dd></dl>`,
@@ -1836,7 +1871,7 @@ function renderSettings() {
     <div class="set-main" id="setMain">${SET_SECTIONS.map(([k, l]) => `<section class="set-sec" id="sec-${k}" data-sec="${k}"><h3>${l}</h3>${sections[k]}</section>`).join('')}<div class="set-end"></div></div></div>
     <div class="savebar" id="saveBar" hidden><span>You have unsaved changes</span><button class="tbtn" type="button" data-act="set-discard">Discard</button><button class="tbtn pri" type="button" data-act="save-settings">Save</button></div>`;
   renderSaveBar();
-  loadPrivacy(); loadEval();
+  loadPrivacy(); loadEval(); loadSchedules(); loadWeekUsage();
   const main = $('setMain');
   main.onscroll = () => { const top = main.getBoundingClientRect().top + 80; let cur = SET_SECTIONS[0][0]; main.querySelectorAll('.set-sec').forEach((s) => { if (s.getBoundingClientRect().top <= top) cur = s.dataset.sec; }); if (cur !== S.set.section) { S.set.section = cur; document.querySelectorAll('[data-setnav]').forEach((b) => b.classList.toggle('on', b.dataset.setnav === cur)); } };
 }
@@ -1895,6 +1930,16 @@ function settingsClick(t) {
   if (d.bkverify) { post(`/api/backups/${encodeURIComponent(d.bkverify)}/verify`).then((r) => toast(r.ok ? 'Version is valid' : `It has problems: ${(r.problems || []).join(', ')}`, !r.ok)).catch((e) => toast(e.message, true)); return true; }
   if (d.delfiles) { delFilesDialog(d.delfiles); return true; }
   if (d.refs) { openRefs(d.refs); return true; }
+  if (d.outside) { openOutsideReport(d.outside); return true; }
+  if (d.handover) { buildHandover(d.handover, t); return true; }
+  if (d.act === 'schedadd') { scheduleDialog(); return true; }
+  if (d.schedit) { scheduleDialog(d.schedit); return true; }
+  if (d.schedon) { const [id, on] = d.schedon.split('|'); put(`/api/schedules/${encodeURIComponent(id)}`, { enabled: on === '1' }).then(() => { toast(on === '1' ? 'Task turned on' : 'Task turned off'); loadSchedules(); }).catch((e) => toast(e.message, true)); return true; }
+  if (d.schedrun) { t.disabled = true; post(`/api/schedules/${encodeURIComponent(d.schedrun)}/run-now`).then((r) => { toast('Started now'); loadSchedules(); openSession(r.session_id); }).catch((e) => { t.disabled = false; toast((e.detail && e.detail.message) || e.message, true); }); return true; }
+  if (d.scheddel) { if (t.dataset.sure !== '1') { t.dataset.sure = '1'; t.textContent = 'Sure? Click again'; return true; } api(`/api/schedules/${encodeURIComponent(d.scheddel)}`, { method: 'DELETE' }).then(() => { toast('Task deleted'); loadSchedules(); }).catch((e) => toast(e.message, true)); return true; }
+  if (d.schedhist) { scheduleHistory(d.schedhist); return true; }
+  if (d.act === 'schedpause') { const on = t.getAttribute('aria-checked') !== 'true'; post('/api/schedules/pause', { paused: on }).then(() => { toast(on ? 'All scheduled tasks stopped' : 'Scheduled tasks are on again'); loadSchedules(); }).catch((e) => toast(e.message, true)); return true; }
+  if (d.act === 'usageweek') { S.usageDays = Number(t.dataset.days) || 7; loadWeekUsage(); return true; }
   if (d.evscore) { const [id, n] = d.evscore.split('|'); post(`/api/eval/results/${encodeURIComponent(id)}/score`, { score: Number(n) }).then(() => { toast('Score saved'); loadEval(); }).catch((e) => toast(e.message, true)); return true; }
   if (d.act === 'set-discard') { S.set.draft = JSON.parse(S.set.orig); renderSettings(); goSection(S.set.section); return true; }
   return false;
@@ -1944,7 +1989,24 @@ function palItems(q) {
   const arts = ((S.sess && S.sess.artifacts) || []).filter((a) => hit(a.name)).slice(0, 8).map((a) => ({ g: 'Open conversation files', ic: '📄', t: a.name, s: `v${a.version}`, run: () => previewFile(a.id) }));
   const props = pendingProposals().filter((p) => hit(p.title)).map((p) => ({ g: 'waiting on you', ic: '!', t: p.title || 'Proposal', s: 'Proposal', run: () => setWs(true, 'props') }));
   const team = S.sid && !ql ? [{ g: 'Talk to', ic: '@', t: '@claude … / @codex … / @agy …', s: 'Type the message after the name', run: () => { $('palIn').value = '@claude '; renderPal(); } }] : [];
-  return [...props, ...cmds, ...sess, ...arts, ...team];
+  // 09-Nov: words inside every conversation's messages and files (server search; sensitive conversations are never searched)
+  const KW = { title: 'Title', message: 'In messages', file_name: 'File name', file_text: 'Inside a file' };
+  const deep = PAL.deep && PAL.deep.q === q ? PAL.deep.results.filter((r) => r.kind !== 'title').slice(0, 12).map((r) => ({
+    g: 'In messages and files', ic: r.artifact_id ? '📄' : '💬', t: r.snippet || r.file_name || '', s: `${KW[r.kind] || ''} · ${cleanTitle(r.session_title)}`,
+    run: async () => { await openSession(r.session_id); if (r.artifact_id) previewFile(r.artifact_id); else if (r.seq) setTimeout(() => jumpTo(r.seq), 400); } })) : [];
+  const wait = ql.length >= 2 && !(PAL.deep && PAL.deep.q === q) ? [{ g: 'In messages and files', ic: '…', t: 'Searching messages and files…', s: '', run: () => {} }] : [];
+  return [...props, ...cmds, ...sess, ...arts, ...deep, ...wait, ...team];
+}
+let palT = 0;
+function palDeep() {
+  clearTimeout(palT);
+  const q = String($('palIn').value || '').trim();
+  if (q.length < 2 || q.startsWith('@')) return;
+  palT = setTimeout(async () => {
+    try { const r = await api('/api/search?q=' + encodeURIComponent(q) + '&limit=40'); PAL.deep = { q, results: r.results || [] }; }
+    catch (_) { PAL.deep = { q, results: [] }; }
+    if (!$('pal').hidden && String($('palIn').value || '').trim() === q) renderPal();
+  }, 280);
 }
 async function sendFromPal(agent, text) {
   try { await post(`/api/sessions/${S.sid}/messages`, { text, target: agent, kind: /[?؟]\s*$/.test(text) ? 'question' : 'message' }); toast(`Sent to ${LABEL[agent]}`); setView('session'); scheduleRefresh(); }
@@ -1956,7 +2018,7 @@ function renderPal() {
   PAL.items.forEach((it, i) => { if (it.g !== g) { g = it.g; h += `<div class="pgh">${esc(g)}</div>`; } h += `<button class="pit${i === PAL.idx ? ' on' : ''}" type="button" role="option" data-pal="${i}"><span class="ic">${esc(it.ic)}</span><span class="x" dir="auto">${esc(it.t)}</span><small>${esc(it.s)}</small></button>`; });
   $('palRes').innerHTML = h || '<div class="pgh">No results</div>';
 }
-function openPal(pre = '') { $('pal').hidden = false; $('palIn').value = pre; PAL.idx = 0; renderPal(); setTimeout(() => $('palIn').focus(), 10); }
+function openPal(pre = '') { $('pal').hidden = false; $('palIn').value = pre; PAL.idx = 0; renderPal(); palDeep(); setTimeout(() => $('palIn').focus(), 10); }
 function closePal() { $('pal').hidden = true; }
 function runPal(i) { const it = PAL.items[i]; if (!it) return; closePal(); it.run(); }
 // ---------------------------------------------------------------- 08-Nov additions (Tarek: "ركبهم كلهم")
@@ -2086,6 +2148,22 @@ async function diffFiles(newId, oldId) {
 }
 // proposals: write an approved decision to the shared memory
 function remembered(pid) { return S.events.some((e) => e.type === 'proposal.remembered' && (e.meta || {}).proposal_id === pid); }
+// 09-Nov: house-rule findings on a file go back to the agent that wrote it, word for word, as a correction
+async function askHouseFix(name, btn) {
+  const f = S.reviews && S.reviews.sid === S.sid ? (S.reviews.d.files || []).find((x) => x.name === name) : null;
+  if (!f || !f.house_fix) return;
+  btn.disabled = true;
+  try { await post(`/api/sessions/${S.sid}/messages`, { text: f.house_fix, target: LABEL[f.owner] ? f.owner : 'all', kind: 'correction' }); toast(`Correction request sent to ${LABEL[f.owner] || 'Team'}`); scheduleRefresh(); }
+  catch (e) { toast(e.message, true); btn.disabled = false; }
+}
+// 09-Nov: an approved decision becomes a reference of this conversation's project (Tarek's click only, server-checked)
+function referenced(pid) { const e = S.events.find((x) => x.type === 'proposal.referenced' && (x.meta || {}).proposal_id === pid); return e ? (e.meta.project || '') : ''; }
+async function referenceProposal(pid, btn) {
+  if (!S.sess.project) { toast('Put this conversation under a project first (menu ⋯, then Move to a project)', true); return; }
+  btn.disabled = true;
+  try { const r = await post(`/api/sessions/${S.sid}/proposals/${pid}/reference`); toast(r.duplicate ? 'Already a project reference' : `Added to the references of «${r.project}»`); scheduleRefresh(); }
+  catch (e) { toast(PERR[e.code] || e.message, true); btn.disabled = false; }
+}
 async function rememberProposal(pid, btn) {
   btn.disabled = true;
   try { const r = await post(`/api/sessions/${S.sid}/proposals/${pid}/remember`); toast(r.duplicate ? 'Already saved in shared memory' : 'Saved to shared memory (.ai-context)'); scheduleRefresh(); }
@@ -2238,6 +2316,13 @@ document.addEventListener('click', async (ev) => {
   if (d.tego) return teditGo(d.tego);
   if (d.diff) { const [n, o] = d.diff.split('|'); return diffFiles(n, o); }
   if (d.remember) return rememberProposal(d.remember, t);
+  if (d.proref) return referenceProposal(d.proref, t);
+  if (d.housefix) return askHouseFix(d.housefix, t);
+  if (d.hint) {
+    const h = S.modeHint; if (!h) return;
+    if (d.hint === 'yes') { if ($('optsPanel')) readOpts(); const o = S.newOpts || (S.newOpts = defaultOpts()); o.mode = h.mode; keepDraft(); renderNewBox(); previewRoute(); toast('Working mode changed to match the evaluation results'); return; }
+    S.hintOff = [...(S.hintOff || []), h.task_type]; if ($('modeHint')) $('modeHint').innerHTML = ''; return;
+  }
   if (d.tpl != null) return useTemplate(Number(d.tpl));
   if (d.tplDel != null) { deleteTemplate(Number(d.tplDel)); return; }
   if (d.projFilter != null) { S.proj = d.projFilter; pref('proj', S.proj || null); renderSessList(); return; }
@@ -2337,6 +2422,7 @@ document.addEventListener('click', async (ev) => {
     case 'cmpbranches': return compareDialog();
     case 'cmpgo': return compareGo();
     case 'closemodal': return closeModal();
+    case 'sincehide': S.sinceHidden = true; if ($('homeSince')) $('homeSince').innerHTML = ''; return;
     case 'send': return sendMessage();
     case 'attach': keepDraft(); return pickFiles();
     case 'voice': return VM.on ? VM.stop() : VM.start();
@@ -2394,7 +2480,7 @@ document.addEventListener('input', (ev) => {
     if (!S.sid) previewRoute();
   }
   if (el.id === 'homeSearch') { S.q = el.value; clearTimeout(S._qT); S._qT = setTimeout(loadSessions, 250); }
-  if (el.id === 'palIn') { PAL.idx = 0; renderPal(); }
+  if (el.id === 'palIn') { PAL.idx = 0; renderPal(); palDeep(); }
 });
 document.addEventListener('change', (ev) => {
   const el = ev.target;
@@ -2775,7 +2861,7 @@ function askedModel(tid) { const e = (S.events || []).find((x) => x.type === 'as
 function sameModel(asked, actual) { const a = String(asked).toLowerCase().replace(/\s*\(.*\)$/, ''), b = String(actual).toLowerCase(); return !a || b.includes(a) || a.includes(b); }
 
 // ---------------------------------------------------------------- 09-Nov files: change only this part, native diffs
-const TEDIT_RX = /\.(docx|xlsx|md|txt|csv|json|py|html|css|js|png|jpe?g)$/i;
+const TEDIT_RX = /\.(docx|xlsx|pptx|md|txt|csv|json|py|html|css|js|png|jpe?g)$/i;
 function clip2(v) { return (v != null && typeof v === 'object' ? JSON.stringify(v) : String(v ?? '')).slice(0, 220); }
 async function nativeDiff(newId, oldId) {
   try {
@@ -2796,6 +2882,7 @@ async function teditDialog(aid) {
   let pick = '';
   if (o.format === 'docx') pick = `<label class="fld">Paragraph<select id="teLoc">${(o.paragraphs || []).map((p, i) => `<option value="${p.index ?? i}">${esc(`${(p.index ?? i) + 1}. ${String(p.text || '').slice(0, 90)}`)}</option>`).join('')}</select></label>`;
   else if (o.format === 'xlsx') pick = `<label class="fld">Sheet<select id="teSheet">${(o.sheets || []).map((x) => `<option>${esc(x.name)}</option>`).join('')}</select></label><label class="fld">Cells<input id="teRange" type="text" dir="ltr" placeholder="B2:C4"></label>`;
+  else if (o.format === 'pptx') pick = `<label class="fld">Slide<select id="teLoc">${(o.slides || []).map((x, i) => `<option value="${x.index ?? i}">${esc(`${(x.index ?? i) + 1}. ${String(x.title || ((x.shapes || []).find((h) => h.text) || {}).text || '').slice(0, 90)}`)}</option>`).join('')}</select></label>`;
   else if (o.format === 'text') pick = `<label class="fld">From line<input id="teFrom" type="number" min="1" value="1"></label><label class="fld">To line<input id="teTo" type="number" min="1" value="1"></label><p class="sub">${esc(`Profile ${o.line_count} lines.`)}</p>`;
   else if (o.format === 'image') pick = `<p class="sub" dir="ltr">${esc(`${o.width} x ${o.height}`)}</p>` + [['x', 0], ['y', 0], ['w', o.width], ['h', o.height]].map(([k, v]) => `<label class="fld" dir="ltr">${k}<input id="te_${k}" type="number" min="0" value="${v}"></label>`).join('');
   else { $('modalBody').innerHTML = '<p class="sub">This file type cannot take a partial edit; ask for the change in a normal message.</p>'; return; }
@@ -2805,6 +2892,7 @@ async function teditDialog(aid) {
 function teLocator() {
   const f = S.tedit.fmt, n = (id) => Number(($(id) || {}).value || 0);
   if (f === 'docx') return { kind: 'paragraph', index: n('teLoc') };
+  if (f === 'pptx') return { kind: 'slide', index: n('teLoc') };
   if (f === 'xlsx') return { kind: 'cells', sheet: ($('teSheet') || {}).value || '', range: (($('teRange') || {}).value || '').trim() };
   if (f === 'text') return { kind: 'lines', start: n('teFrom'), end: n('teTo') };
   return { kind: 'region', x: n('te_x'), y: n('te_y'), w: n('te_w'), h: n('te_h') };
@@ -2887,4 +2975,109 @@ async function elsewhereDialog() {
   $('modalBody').innerHTML = (blocks || `<p class="sub">${esc(r.native_history && r.native_history.startsWith('off') ? 'This conversation is sensitive, so the agents keep no copy of it.' : 'No agent sessions in this conversation yet.')}</p>`)
     + '<p class="sub">You continue the same original session. When you finish there, bring it back from Outside conversations.</p>';
   $('modalFoot').innerHTML = '<button class="btn" type="button" data-act="gooutside">Outside conversations</button><button class="btn" type="button" data-act="closemodal">Close</button>';
+}
+// ---------------------------------------------------------------- 09-Nov: schedules, weekly usage, handover pack, out-of-bounds report
+function durAr(sec) {
+  if (sec == null) return 'not measured';
+  const m = Math.round(sec / 60), h = Math.floor(m / 60), r = m % 60;
+  if (!h) return `${r} minutes`;
+  const hw = h === 1 ? 'hours' : h === 2 ? '2 hours' : h <= 10 ? `${h} hours` : `${h} hours`;
+  return r ? `${hw} and ${r} minutes` : hw;
+}
+async function put(path, body) { return api(path, { method: 'PUT', body: JSON.stringify(body) }); }
+const WDAY = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Limit'];
+function whenAr(w) { return !w ? '' : w.kind === 'daily' ? `Every day at ${w.time}` : w.kind === 'weekly' ? `Every ${WDAY[w.weekday]} at ${w.time}` : `Every ${w.hours} hours`; }
+function outcomeAr(o) {
+  o = String(o || '');
+  if (o === 'started') return 'Started';
+  if (o === 'missed') return 'Missed: the computer or the app was off';
+  if (o.startsWith('skipped')) return 'Skipped: ' + o.replace(/^skipped:?\s*/, '');
+  if (o.startsWith('waiting')) return 'Waiting: ' + o.replace(/^waiting:?\s*/, '');
+  if (o.startsWith('failed')) return 'Did not start: ' + o.replace(/^failed to start:?\s*/, '');
+  return o;
+}
+async function loadSchedules() {
+  const box = $('schedBox'); if (!box) return;
+  let d; try { d = await api('/api/schedules'); } catch (e) { box.innerHTML = `<p class="sub">${esc(e.message)}</p>`; return; }
+  S.schedules = d;
+  const rows = d.schedules.map((x) => `<div class="schrow"><div class="x"><b dir="auto">${esc(x.name)}</b><span class="sub">${esc(whenAr(x.when))} · ${x.kind === 'team' ? 'Team' : 'Conversation'} · at most ${esc(x.max_calls)} calls${x.project ? ` · <span class="projtag" dir="auto">${esc(x.project)}</span>` : ''}</span>
+      <span class="sub">${x.enabled ? (x.next_run_local ? `Next: <span dir="ltr">${esc(x.next_run_local)}</span>` : '') : 'Blocked'}${x.last_run_local ? ` · Last run: <span dir="ltr">${esc(x.last_run_local)}</span> (${esc(outcomeAr(x.last_status))})` : ''}</span></div>
+    <span class="a"><button type="button" class="switch" role="switch" aria-checked="${!!x.enabled}" data-schedon="${esc(x.id)}|${x.enabled ? '0' : '1'}" aria-label="Turn on ${esc(x.name)}"><i></i></button>
+    <button class="tbtn" type="button" data-schedrun="${esc(x.id)}">Run now</button><button class="tbtn" type="button" data-schedhist="${esc(x.id)}">History</button><button class="tbtn" type="button" data-schedit="${esc(x.id)}">Edit</button><button class="tbtn stop" type="button" data-scheddel="${esc(x.id)}">Delete</button></span></div>`).join('');
+  box.innerHTML = `<p class="lead2">A task starts a conversation or a team run by itself at a set time. Every new task starts turned off until you turn it on, has a call cap, is never sensitive, and is skipped when an agent it needs is at its limit. If the computer was off at that time, the run is not made up.</p>
+    <div class="set-row"><div class="set-txt"><b>Stop all scheduled tasks</b><span>One switch stops every scheduled start. Run now still works because it is your own click.</span></div><button type="button" class="switch" role="switch" aria-checked="${!!d.paused}" data-act="schedpause" aria-label="Stop all scheduled tasks"><i></i></button></div>
+    <p class="sub">Started today: ${esc(d.limits.started_today)} of ${esc(d.limits.per_day)} allowed per day.</p>
+    ${rows || '<p class="sub">No scheduled tasks yet.</p>'}<button class="tbtn" type="button" data-act="schedadd">+ Scheduled task</button>`;
+}
+async function scheduleDialog(id) {
+  const x = id ? ((S.schedules && S.schedules.schedules) || []).find((y) => y.id === id) : null;
+  let teams = []; try { teams = (await api('/api/teams')).filter((t) => !t.archived); } catch (_) {}
+  const w = (x && x.when) || { kind: 'weekly', weekday: 0, time: '09:00' };
+  const opt = (v, l, cur) => `<option value="${esc(v)}"${String(cur) === String(v) ? ' selected' : ''}>${esc(l)}</option>`;
+  modal(x ? 'Edit scheduled task' : 'New scheduled task', `<label>Name<input id="scName" type="text" dir="auto" maxlength="120" value="${esc(x ? x.name : '')}"></label>
+    <label>The request sent each time<textarea id="scReq" rows="4" dir="auto">${esc(x ? x.request : '')}</textarea></label>
+    <label>Who works on it<select id="scKind">${opt('conversation', 'Normal conversation', x ? x.kind : 'conversation')}${teams.length ? opt('team', 'Saved team', x ? x.kind : '') : ''}</select></label>
+    <label id="scModeL">Work mode<select id="scMode">${MODES.map(([v, l]) => opt(v, l, x ? x.mode || 'auto' : 'auto')).join('')}</select></label>
+    <label id="scTeamL">Team<select id="scTeam">${teams.map((t) => opt(t.id, t.name, x ? x.team_id : '')).join('')}</select></label>
+    <label>When<select id="scWhen">${opt('daily', 'Every day', w.kind)}${opt('weekly', 'Every week', w.kind)}${opt('interval', 'Every few hours', w.kind)}</select></label>
+    <label id="scDayL">Day<select id="scDay">${WDAY.map((l, i) => opt(i, l, w.weekday ?? 0)).join('')}</select></label>
+    <label id="scTimeL">at<input id="scTime" type="time" value="${esc(w.time || '09:00')}"></label>
+    <label id="scHoursL">Every few hours<input id="scHours" type="number" min="1" max="168" value="${esc(w.hours || 24)}"></label>
+    <label>Most agent calls per run<input id="scCalls" type="number" min="1" max="40" value="${esc(x ? x.max_calls : 10)}"></label>
+    <label>Project (optional)<select id="scProj">${opt('', 'No project', x ? x.project : '')}${projects().map((p) => opt(p.name, p.name, x ? x.project : '')).join('')}</select></label>
+    ${x ? '' : '<p class="sub">It is saved turned off; turn it on with the switch next to it when you are ready.</p>'}`,
+  `<button class="btn primary" type="button" data-act="schedsave"${x ? ` data-id="${esc(x.id)}"` : ''}>Save</button><button class="btn" type="button" data-act="closemodal">Cancel</button>`);
+  const sync = () => { const k = $('scKind').value, wk = $('scWhen').value; $('scModeL').hidden = k === 'team'; $('scTeamL').hidden = k !== 'team'; $('scDayL').hidden = wk !== 'weekly'; $('scTimeL').hidden = wk === 'interval'; $('scHoursL').hidden = wk !== 'interval'; };
+  $('scKind').addEventListener('change', sync); $('scWhen').addEventListener('change', sync); sync();
+}
+document.addEventListener('click', async (ev) => {
+  const b = ev.target.closest('[data-act="schedsave"]'); if (!b) return;
+  const wk = $('scWhen').value;
+  const when = wk === 'interval' ? { kind: 'interval', hours: Number($('scHours').value) } : wk === 'weekly' ? { kind: 'weekly', weekday: Number($('scDay').value), time: $('scTime').value } : { kind: 'daily', time: $('scTime').value };
+  const kind = $('scKind').value;
+  const body = { name: $('scName').value, request: $('scReq').value, kind, when, max_calls: Number($('scCalls').value), project: $('scProj').value,
+    ...(kind === 'team' ? { team_id: $('scTeam').value } : { mode: $('scMode').value }) };
+  b.disabled = true;
+  try { if (b.dataset.id) await put(`/api/schedules/${encodeURIComponent(b.dataset.id)}`, body); else await post('/api/schedules', body); closeModal(); toast(b.dataset.id ? 'Updated' : 'Saved, turned off'); loadSchedules(); }
+  catch (e) { b.disabled = false; toast((e.detail && e.detail.message) || e.message, true); }
+});
+async function scheduleHistory(id) {
+  try {
+    const h = await api(`/api/schedules/${encodeURIComponent(id)}/history`);
+    modal(`History: ${h.name}`, h.history.length ? `<ul class="klist">${h.history.map((e) => `<li><span class="x" dir="ltr">${esc(e.at ? new Date(e.at * 1000).toLocaleString('en-GB') : '')}</span><span class="sub" dir="auto">${esc(outcomeAr(e.outcome))}${e.note ? ' · ' + esc(e.note) : ''}</span>${e.session_id ? `<button class="lnk" type="button" data-sid="${esc(e.session_id)}">Open</button>` : ''}</li>`).join('')}</ul>` : '<p class="sub">Nothing has happened yet.</p>');
+  } catch (e) { toast(e.message, true); }
+}
+async function loadWeekUsage() {
+  const box = $('usageBox'); if (!box) return;
+  const days = S.usageDays || 7;
+  let u; try { u = await api(`/api/usage/week?days=${days}`); } catch (e) { box.innerHTML = `<p class="sub">${esc(e.message)}</p>`; return; }
+  const cell = (c) => c ? `${esc(c.calls.value)} calls<br><span class="sub">${esc(durAr(c.busy_seconds.label === 'measured' ? c.busy_seconds.value : null))} · ${c.tokens.value == null ? 'tokens not measured' : `${esc(Number(c.tokens.value).toLocaleString('en-US'))} tokens`}</span>` : '<span class="sub">No</span>';
+  const ag = (o) => AGENTS.map((a) => `<td>${cell((o || {})[a])}</td>`).join('');
+  box.innerHTML = `<p class="lead2">Measured numbers only: calls from their records, time from the start and end of each call, and tokens when the agent tool itself reports them. Nothing is estimated, and no money. Sensitive conversations are counted without names (${esc(u.sensitive_calls_included)} calls).</p>
+    <div class="segc" role="group">${[7, 30].map((n) => `<button type="button" class="${days === n ? 'on' : ''}" data-act="usageweek" data-days="${n}">${n === 7 ? 'Last week' : 'Last 30 days'}</button>`).join('')}</div>
+    <div class="tblwrap"><table class="utbl"><thead><tr><th></th>${AGENTS.map((a) => `<th>${LABEL[a]}</th>`).join('')}</tr></thead><tbody>
+      <tr class="tot"><th>Total</th>${ag(u.totals)}</tr>
+      ${u.by_project.map((p) => `<tr><th dir="auto">${esc(p.private ? 'Sensitive or memory only conversations (no name)' : (p.project || 'No project'))}</th>${ag(p.agents)}</tr>`).join('')}
+    </tbody></table></div>
+    <details class="more"><summary>Day by day</summary><div class="tblwrap"><table class="utbl"><tbody>${u.by_day.map((d) => `<tr><th dir="ltr">${esc(d.date)}</th>${ag(d.agents)}</tr>`).join('')}</tbody></table></div></details>`;
+}
+async function buildHandover(project, btn) {
+  btn.disabled = true;
+  try {
+    const r = await post(`/api/projects/${encodeURIComponent(project)}/handover`);
+    const ex = r.excluded || {};
+    modal(`Handover pack: ${project}`, `<p>It has ${esc(r.files.length)} files (the latest version of each),${esc(r.decisions)} approved decisions, and${esc(r.references)} approved references, from ${esc(r.conversations)} conversations, with an index that explains everything.</p>
+      ${ex.sensitive_sessions || ex.memory_only_sessions ? `<p class="sub">Left out: ${esc(ex.sensitive_sessions || 0)} sensitive conversations and${esc(ex.memory_only_sessions || 0)} memory only conversations.</p>` : ''}
+      ${(ex.missing_files || []).length ? `<p class="sub">Files missing on this computer: ${esc(ex.missing_files.length)}</p>` : ''}`,
+    `<a class="btn primary" href="${withToken(r.download)}" download>Download the pack</a><button class="btn" type="button" data-act="closemodal">Close</button>`);
+  } catch (e) { toast(e.message, true); }
+  btn.disabled = false;
+}
+async function openOutsideReport(project) {
+  try {
+    const r = await api(`/api/projects/${encodeURIComponent(project)}/outside-report`);
+    const body = r.events ? r.agents.map((a) => `<h4>${esc(LABEL[a.agent] || a.agent)} · ${esc(a.events)} times</h4><ul class="klist">${a.folders.map((f) => `<li><span class="x mono" dir="ltr">${esc(f.folder)}</span><span class="sub">${esc(f.count)} times · from ${esc(when(f.first))} For ${esc(when(f.last))}</span>${f.session_ids[0] ? `<button class="lnk" type="button" data-sid="${esc(f.session_ids[0])}">Open</button>` : ''}</li>`).join('')}</ul>${a.sensitive_events ? `<p class="sub">and ${esc(a.sensitive_events)} times in sensitive conversations (no paths shown).</p>` : ''}`).join('')
+      : '<p>None: all observed work stayed inside the project folders.</p>';
+    modal(`Outside the limits of «${project}»`, `<p class="sub">Seen after the fact, not blocked: an agent tool touched a path outside the project folders. Conversations checked: ${esc(r.conversations)} conversations.</p>${body}`);
+  } catch (e) { toast(e.message, true); }
 }

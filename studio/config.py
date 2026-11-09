@@ -92,6 +92,7 @@ DEFAULT_SETTINGS = {
     "mandate_max_rounds": 6,    # standing mandate ("كملوا"): at most this many work rounds after the conversation
     "mandate_minutes": 30,      # and never longer than this from the moment Tarek granted it
     "resume_sessions": True,
+    "house_rules": True,        # 09-Nov: Tarek's standing rules in every work brief and checked on every saved file
     # 09-Nov: roles are separate from providers. Auto routing asks for a role; this says which agent fills it.
     "roles": {"writer": "claude", "analyst": "codex", "designer": "agy", "reviewer": "codex"},    # per-agent continuity where safe (claude, agy); codex is always stateless
 }

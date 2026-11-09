@@ -369,3 +369,35 @@ def test_dotfiles_in_home_and_home_as_a_root_are_never_allowed(monkeypatch):
     monkeypatch.setattr(config, "app_settings", lambda: {"approved_roots": [home]})
     ok_, why = T.ref_allowed(os.path.join(home, "Documents", "brand.docx"))
     assert not ok_ and "outside" in why
+
+
+def test_a_team_run_resumes_after_a_restart_without_repeating_finished_steps_or_decisions():
+    """09-Nov: the studio stops while the delivery step runs. After restart the conversation is 'interrupted'; Resume
+    reuses the finished step and Tarek's decision, and only the interrupted delivery step runs again."""
+    wf = {"version": 1, "steps": [
+        {"id": "draft", "name": "Draft", "kind": "task", "assignee": "an1"},
+        {"id": "go", "name": "Publish this draft?", "kind": "decision", "after": ["draft"], "on": {"publish": "deliver"}},
+        {"id": "deliver", "name": "Deliver", "kind": "deliver", "assignee": "lead", "inputs": ["draft"]}]}
+    t = three_member_team("Restart team", wf)
+    sid = run(t["id"], "Draft the launch note")
+    wait_for(lambda: view(sid)["decisions"])
+    ok(c.post(f"/api/sessions/{sid}/team/decision", json={"step": "go", "choice": "publish"}, headers=H))
+    wait_done(sid)
+    before = len(objectives(sid))
+    s = ok(c.get(f"/api/sessions/{sid}", headers=H))
+    victim = next(x for x in s["tasks"] if x["step_key"].startswith("wf-deliver-"))
+    server.store.update_task(victim["id"], status="running", runtime_session=None)      # the studio stopped here
+    server.store.update_session(sid, status="running")
+    server.mgr.runners.pop(sid, None)
+    server.mgr.team_runs.pop(sid, None)
+    server.mgr.recover()
+    assert ok(c.get(f"/api/sessions/{sid}", headers=H))["status"] == "interrupted"
+    assert c.get(f"/api/sessions/{sid}/team", headers=H).status_code == 200      # the stored view still answers
+    ok(c.post(f"/api/sessions/{sid}/control", json={"action": "resume"}, headers=H))
+    s2 = wait_done(sid)
+    again = objectives(sid)[before:]
+    assert len(again) == 1 and "Workflow step: Deliver" in again[0], "only the interrupted delivery step runs again"
+    assert not [d for d in view(sid)["decisions"]], "the decision Tarek already took is not asked again"
+    reused = {e["meta"]["step"] for e in events(sid) if e["type"] == "checkpoint.reused"}
+    assert any(k.startswith("wf-draft-") for k in reused)
+    assert s2["status"] in ("verified", "completed_unverified", "checked_with_gaps", "partial")

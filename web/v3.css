@@ -678,3 +678,17 @@ label.chk { display: flex; gap: 6px; align-items: center; }
 .elsew-row > span:first-child { color: var(--ink-3); font-size: var(--fs-sm); }
 .elsew-a { display: flex; flex-wrap: wrap; gap: 6px; margin-inline-start: auto; }
 .addrow code { padding: 2px 6px; border-radius: 6px; background: var(--bg-2, rgba(0,0,0,.05)); font-size: var(--fs-sm); }
+/* 09-Nov: mode suggestion from measured evaluation results */
+.mhint:empty { display: none; }
+.mhint { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; padding: 6px 6px 0; font-size: var(--fs-sm); }
+.mhint .btn.small { padding: 2px 10px; }
+.home-sec:empty { display: none; }
+/* 09-Nov: scheduled tasks and weekly usage */
+.schrow { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; justify-content: space-between; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.schrow .x { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1 1 260px; }
+.schrow .a { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.tblwrap { overflow-x: auto; margin: 10px 0; }
+.utbl { border-collapse: collapse; width: 100%; font-size: var(--fs-sm); }
+.utbl th, .utbl td { padding: 8px 10px; border-bottom: 1px solid var(--line); text-align: start; vertical-align: top; }
+.utbl thead th { color: var(--ink-3); font-weight: 600; }
+.utbl tr.tot th, .utbl tr.tot td { font-weight: 600; }

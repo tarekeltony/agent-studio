@@ -13,8 +13,12 @@ Public functions (each returns plain JSON-able data and never raises on a malfor
 Locators (always about the OLD file when checking an edit):
   {"kind": "paragraph", "index": N}                       docx, 0-based index in outline order
   {"kind": "cells", "sheet": "Sheet1", "range": "B2:C4"}  xlsx
+  {"kind": "slide", "index": N}                           pptx, 0-based slide index (shown to people as slide N+1)
   {"kind": "lines", "start": a, "end": b}                 text, 1-based, inclusive
   {"kind": "region", "x": .., "y": .., "w": .., "h": ..}  images, pixels
+
+PDF is outlined and compared by page text only (layout and images are not compared) and targeted edits are not
+checked for PDF. PowerPoint slides are aligned between versions by their text, so moved slides are recognised.
 
 Paragraph indices in a .docx follow document order and include paragraphs inside table cells (tables are walked row
 by row, cell by cell; merged cells are listed once). Content controls are walked through.
@@ -33,6 +37,8 @@ from pathlib import Path
 
 DOCX = {".docx", ".docm", ".dotx"}
 XLSX = {".xlsx", ".xlsm", ".xltx"}
+PPTX = {".pptx"}
+PDF = {".pdf"}
 IMAGE = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tif", ".tiff"}
 LOSSY = {".jpg", ".jpeg", ".webp"}
 TEXT = {".txt", ".md", ".markdown", ".csv", ".tsv", ".json", ".jsonl", ".html", ".htm", ".xml", ".svg", ".py", ".js",
@@ -50,8 +56,15 @@ XLSX_LOCATE_CELLS = 5000
 TEXT_OUTLINE_LINES = 5000
 DOCX_OUTLINE_PARAS = 5000
 IMAGE_MAX_PIXELS = 80_000_000
+PPTX_OUTLINE_SLIDES = 500
+PDF_OUTLINE_PAGES = 500
+PDF_DIFF_PAGES = 2000
+PDF_PAGE_CHARS = 4000                  # page text returned per page in the outline
 
 W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+P_NS = "http://schemas.openxmlformats.org/presentationml/2006/main"
+A_NS = "http://schemas.openxmlformats.org/drawingml/2006/main"
+R_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 
 
 def _w(tag):
@@ -60,13 +73,18 @@ def _w(tag):
 
 # ---------------------------------------------------------------- helpers
 def kind_of(path) -> str:
-    """docx | xlsx | image | text | binary, from the extension, then a light sniff for unknown extensions."""
+    """docx | xlsx | pptx | pdf | image | text | binary, from the extension, then a light sniff for unknown
+    extensions."""
     p = Path(path)
     ext = p.suffix.lower()
     if ext in DOCX:
         return "docx"
     if ext in XLSX:
         return "xlsx"
+    if ext in PPTX:
+        return "pptx"
+    if ext in PDF:
+        return "pdf"
     if ext in IMAGE:
         return "image"
     if ext in TEXT:
@@ -147,6 +165,11 @@ def _norm_locator(locator):
             i = int(locator["index"])
             if i < 0:
                 raise _Bad("paragraph index must be 0 or more")
+            return {"kind": k, "index": i}
+        if k == "slide":
+            i = int(locator["index"])
+            if i < 0:
+                raise _Bad("slide index must be 0 or more")
             return {"kind": k, "index": i}
         if k == "cells":
             from openpyxl.utils.cell import range_boundaries
@@ -836,15 +859,465 @@ def _image_diff(old, new, mask_path=None, tolerance=None):
     return out
 
 
+# ---------------------------------------------------------------- pptx model
+def _xml_fp(el, strip_text=True, drop_tags=()):
+    """Short canonical fingerprint of an XML element. Text runs (a:t) are blanked when strip_text, geometry and
+    relationship ids are dropped (rIds are renumbered on save; pictures and charts are compared by content)."""
+    import copy
+    from lxml import etree
+    el = copy.deepcopy(el)
+    for tag in drop_tags:
+        for x in list(el.iter(tag)):
+            if x.getparent() is not None:
+                x.getparent().remove(x)
+    for e in el.iter():
+        if not isinstance(e.tag, str):
+            continue
+        if strip_text and e.tag == _a("t"):
+            e.text = None
+        for a in list(e.attrib):
+            if a.startswith("{%s}" % R_NS):
+                del e.attrib[a]
+        if e.tag == _p("cNvPr"):
+            e.attrib.pop("id", None)
+            e.attrib.pop("name", None)
+    return hashlib.sha256(etree.tostring(el, method="c14n")).hexdigest()[:20]
+
+
+def _a(tag):
+    return "{%s}%s" % (A_NS, tag)
+
+
+def _p(tag):
+    return "{%s}%s" % (P_NS, tag)
+
+
+def _emu(v):
+    try:
+        return int(v) if v is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+class _PptxModel:
+    def __init__(self, path):
+        from pptx import Presentation
+        self.path = Path(path)
+        self.prs = Presentation(str(path))
+        self.slide_size = [_emu(self.prs.slide_width), _emu(self.prs.slide_height)]
+        self.slides = [self._slide(i, s) for i, s in enumerate(self.prs.slides)]
+        self.masters = self._masters_fp()
+
+    def _slide(self, i, slide):
+        try:
+            layout = slide.slide_layout.name
+        except Exception:
+            layout = None
+        try:
+            title_shape = slide.shapes.title
+        except Exception:
+            title_shape = None
+        title_id = title_shape.shape_id if title_shape is not None else None
+        shapes = []
+        self._walk(slide.shapes, "", title_id, shapes)
+        notes = ""
+        try:
+            if slide.has_notes_slide:
+                tf = slide.notes_slide.notes_text_frame
+                notes = tf.text if tf is not None else ""
+        except Exception:
+            notes = ""
+        title = title_shape.text_frame.text if title_shape is not None and title_shape.has_text_frame else ""
+        sld = slide._element
+        spt = sld.find(_p("cSld") + "/" + _p("spTree"))
+        props = _xml_fp(sld, strip_text=False, drop_tags=(_p("spTree"),)) if spt is not None else None
+        return {"index": i, "slide_id": slide.slide_id, "layout": layout, "title": title, "shapes": shapes,
+                "notes": notes, "pictures": sum(1 for s in shapes if s["kind"] == "picture"), "props_fp": props}
+
+    def _walk(self, shapes, prefix, title_id, out):
+        from pptx.enum.shapes import MSO_SHAPE_TYPE
+        from pptx.shapes.picture import Picture
+        for sh in shapes:
+            try:
+                stype = sh.shape_type
+            except Exception:
+                stype = None
+            if stype == MSO_SHAPE_TYPE.GROUP:
+                self._walk(sh.shapes, f"{prefix}{sh.name} > ", title_id, out)
+                continue
+            rec = {"id": sh.shape_id, "name": prefix + sh.name, "is_title": sh.shape_id == title_id and not prefix,
+                   "text": "", "box": [_emu(sh.left), _emu(sh.top), _emu(sh.width), _emu(sh.height)],
+                   "fp": _xml_fp(sh._element, drop_tags=(_a("xfrm"), _p("xfrm")))}
+            if getattr(sh, "has_table", False) and sh.has_table:
+                rec["kind"] = "table"
+                rec["cells"] = [[c.text for c in row.cells] for row in sh.table.rows]
+            elif getattr(sh, "has_chart", False) and sh.has_chart:
+                rec["kind"] = "chart"
+                try:
+                    rec["chart_fp"] = _xml_fp(sh.chart._chartSpace, strip_text=False)
+                except Exception:
+                    rec["chart_fp"] = None
+            elif isinstance(sh, Picture):
+                rec["kind"] = "picture"
+                try:
+                    rec["image_sha1"] = sh.image.sha1
+                except Exception:
+                    rec["image_sha1"] = None
+            elif sh.is_placeholder:
+                rec["kind"] = "placeholder"
+            elif sh.has_text_frame:
+                rec["kind"] = "text"
+            else:
+                rec["kind"] = str(stype).split(".")[-1].split(" ")[0].lower() if stype is not None else "shape"
+            if sh.has_text_frame:
+                rec["text"] = sh.text_frame.text
+            out.append(rec)
+
+    def _masters_fp(self):
+        """Canonical fingerprints of the slide masters, their layouts and their themes (deck-wide design)."""
+        from pptx.opc.constants import RELATIONSHIP_TYPE as RT
+        out = {}
+        try:
+            for mi, m in enumerate(self.prs.slide_masters):
+                out[f"master {mi + 1}"] = _xml_fp(m._element, strip_text=False)
+                for li, lay in enumerate(m.slide_layouts):
+                    out[f"master {mi + 1} layout {lay.name or li + 1}"] = _xml_fp(lay._element, strip_text=False)
+                try:
+                    theme = m.part.part_related_by(RT.THEME)
+                    out[f"master {mi + 1} theme"] = hashlib.sha256(theme.blob).hexdigest()[:20]
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        return out
+
+    def slide_key(self, i):
+        s = self.slides[i]
+        return (s["layout"], s["props_fp"], s["notes"],
+                tuple((sh["id"], sh["name"], sh["kind"], sh["text"], tuple(map(tuple, sh.get("cells") or [])),
+                       tuple(sh["box"]), sh["fp"], sh.get("image_sha1"), sh.get("chart_fp")) for sh in s["shapes"]))
+
+    def signature(self, i):
+        s = self.slides[i]
+        bits = [s["title"]]
+        for sh in s["shapes"]:
+            if sh["is_title"]:
+                continue
+            bits.append(sh["text"])
+            for row in sh.get("cells") or []:
+                bits.append("\t".join(row))
+        return "\n".join(bits)
+
+
+def _shape_public(sh):
+    d = {k: sh[k] for k in ("id", "name", "kind", "text", "is_title")}
+    if "cells" in sh:
+        d["cells"] = sh["cells"]
+    return d
+
+
+def _slide_public(s, with_boxes=False):
+    d = {k: s[k] for k in ("index", "slide_id", "layout", "title", "notes", "pictures")}
+    d["shapes"] = [_shape_public(sh) | ({"box": sh["box"]} if with_boxes else {}) for sh in s["shapes"]]
+    return d
+
+
+def _pptx_outline(path, limit):
+    m = _PptxModel(path)
+    limit = int(limit or PPTX_OUTLINE_SLIDES)
+    return {"format": "pptx", "slide_count": len(m.slides), "truncated": len(m.slides) > limit,
+            "slide_size": m.slide_size, "slides": [_slide_public(s) for s in m.slides[:limit]]}
+
+
+def _ratio(a, b):
+    a, b = a[:3000], b[:3000]
+    sm = difflib.SequenceMatcher(None, a, b, autojunk=False)
+    return sm.ratio() if sm.real_quick_ratio() >= 0.4 and sm.quick_ratio() >= 0.4 else 0.0
+
+
+def _lis_members(seq):
+    """Positions of one longest strictly increasing subsequence of seq."""
+    import bisect
+    tails, tails_pos, prev = [], [], [None] * len(seq)
+    for i, v in enumerate(seq):
+        k = bisect.bisect_left(tails, v)
+        if k == len(tails):
+            tails.append(v)
+            tails_pos.append(i)
+        else:
+            tails[k] = v
+            tails_pos[k] = i
+        prev[i] = tails_pos[k - 1] if k else None
+    out, i = set(), tails_pos[-1] if tails_pos else None
+    while i is not None:
+        out.add(i)
+        i = prev[i]
+    return out
+
+
+def _align_slides(mo, mn):
+    """old index -> new index. Text-equal runs first, then identical slides anywhere (moves), then same position in
+    a changed block, then the most similar remaining slide."""
+    so = [mo.signature(i) for i in range(len(mo.slides))]
+    sn = [mn.signature(j) for j in range(len(mn.slides))]
+    pairs, blocks = {}, []
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, so, sn, autojunk=False).get_opcodes():
+        if tag == "equal":
+            pairs.update(zip(range(i1, i2), range(j1, j2)))
+        else:
+            blocks.append((i1, i2, j1, j2))
+    used = set(pairs.values())
+    free_new = {}
+    for j in range(len(sn)):
+        if j not in used:
+            free_new.setdefault(sn[j], []).append(j)
+    for i in range(len(so)):
+        if i not in pairs and free_new.get(so[i]):
+            j = free_new[so[i]].pop(0)
+            pairs[i] = j
+            used.add(j)
+    for i1, i2, j1, j2 in blocks:
+        for k in range(min(i2 - i1, j2 - j1)):
+            i, j = i1 + k, j1 + k
+            if i not in pairs and j not in used and _ratio(so[i], sn[j]) >= 0.4:
+                pairs[i] = j
+                used.add(j)
+    for i in range(len(so)):
+        if i in pairs:
+            continue
+        best, best_r = None, 0.6
+        for j in range(len(sn)):
+            if j in used:
+                continue
+            r = _ratio(so[i], sn[j])
+            if r >= best_r:
+                best, best_r = j, r
+        if best is not None:
+            pairs[i] = best
+            used.add(best)
+    return pairs
+
+
+def _match_shapes(a, b):
+    """Pairs of shapes between two versions of a slide: same id and name, then same name, then same id."""
+    pairs, ua, ub = [], list(range(len(a))), list(range(len(b)))
+    for key in (lambda s: (s["id"], s["name"]), lambda s: s["name"], lambda s: s["id"]):
+        rest_a = []
+        for i in ua:
+            hit = next((j for j in ub if key(b[j]) == key(a[i])), None)
+            if hit is None:
+                rest_a.append(i)
+            else:
+                pairs.append((i, hit))
+                ub.remove(hit)
+        ua = rest_a
+    return pairs, ua, ub
+
+
+def _slide_changes(so, sn, i, j):
+    base = {"old_index": i, "new_index": j, "location": {"kind": "slide", "index": i}, "where": f"slide {i + 1}"}
+    out = []
+    if so["layout"] != sn["layout"]:
+        out.append({"kind": "layout_changed", **base, "old_layout": so["layout"], "new_layout": sn["layout"]})
+    if so["title"] != sn["title"]:
+        out.append({"kind": "title_changed", **base, "old_title": so["title"], "new_title": sn["title"]})
+    pairs, gone, new = _match_shapes(so["shapes"], sn["shapes"])
+    for a, b in pairs:
+        ha, hb = so["shapes"][a], sn["shapes"][b]
+        sb = {**base, "shape": hb["name"], "shape_id": hb["id"]}
+        fmt_changed = ha["fp"] != hb["fp"]
+        if ha["text"] != hb["text"] and not (ha["is_title"] and hb["is_title"]):
+            out.append({"kind": "shape_text_changed", **sb, "old_text": _clip(ha["text"], 2000),
+                        "new_text": _clip(hb["text"], 2000), "format_changed": fmt_changed})
+        elif fmt_changed and not (ha["is_title"] and hb["is_title"] and ha["text"] != hb["text"]):
+            out.append({"kind": "shape_format_changed", **sb,
+                        "note": "fonts, colours, fills, effects or text structure changed"})
+        ca, cb = ha.get("cells"), hb.get("cells")
+        if ca is not None or cb is not None:
+            ca, cb = ca or [], cb or []
+            for r in range(max(len(ca), len(cb))):
+                ra = ca[r] if r < len(ca) else []
+                rb = cb[r] if r < len(cb) else []
+                for c in range(max(len(ra), len(rb))):
+                    va = ra[c] if c < len(ra) else None
+                    vb = rb[c] if c < len(rb) else None
+                    if va != vb:
+                        out.append({"kind": "table_cell_changed", **sb, "row": r, "col": c,
+                                    "old_text": va, "new_text": vb})
+        if ha["box"] != hb["box"]:
+            out.append({"kind": "shape_geometry_changed", **sb, "old_box": ha["box"], "new_box": hb["box"]})
+        if ha.get("image_sha1") != hb.get("image_sha1"):
+            out.append({"kind": "picture_changed", **sb})
+        if ha.get("chart_fp") != hb.get("chart_fp"):
+            out.append({"kind": "chart_changed", **sb})
+    for a in gone:
+        h = so["shapes"][a]
+        out.append({"kind": "shape_removed", **base, "shape": h["name"], "shape_id": h["id"], "shape_kind": h["kind"],
+                    "old_text": _clip(h["text"], 2000)})
+    for b in new:
+        h = sn["shapes"][b]
+        out.append({"kind": "shape_added", **base, "shape": h["name"], "shape_id": h["id"], "shape_kind": h["kind"],
+                    "new_text": _clip(h["text"], 2000)})
+    if so["notes"] != sn["notes"]:
+        out.append({"kind": "notes_changed", **base, "old_notes": _clip(so["notes"], 2000),
+                    "new_notes": _clip(sn["notes"], 2000)})
+    if so["props_fp"] != sn["props_fp"]:
+        out.append({"kind": "slide_format_changed", **base, "note": "background, transition or animation changed"})
+    return out
+
+
+def _pptx_changes(mo, mn):
+    pairs = _align_slides(mo, mn)
+    changes, unchanged = [], 0
+    ordered = sorted(pairs.items())
+    in_order = _lis_members([j for _, j in ordered])
+    moved = {ordered[k][0] for k in range(len(ordered)) if k not in in_order}
+    for i in range(len(mo.slides)):
+        so = mo.slides[i]
+        if i not in pairs:
+            changes.append({"kind": "slide_removed", "old_index": i, "new_index": None, "title": so["title"],
+                            "location": {"kind": "slide", "index": i}, "where": f"slide {i + 1}"})
+            continue
+        j = pairs[i]
+        if i in moved:
+            changes.append({"kind": "slide_moved", "old_index": i, "new_index": j, "title": mn.slides[j]["title"],
+                            "location": {"kind": "slide", "index": i},
+                            "where": f"slide {i + 1} moved to position {j + 1}"})
+        sc = _slide_changes(so, mn.slides[j], i, j)
+        changes += sc
+        if not sc and i not in moved:
+            unchanged += 1
+    used = set(pairs.values())
+    for j in range(len(mn.slides)):
+        if j not in used:
+            changes.append({"kind": "slide_added", "old_index": None, "new_index": j, "title": mn.slides[j]["title"],
+                            "where": f"new slide {j + 1}"})
+    if mo.slide_size != mn.slide_size:
+        changes.append({"kind": "slide_size_changed", "old": mo.slide_size, "new": mn.slide_size,
+                        "where": "presentation"})
+    for name in sorted(set(mo.masters) | set(mn.masters)):
+        if mo.masters.get(name) != mn.masters.get(name):
+            changes.append({"kind": "masters_changed", "part": name, "where": name,
+                            "note": "slide master, layout or theme changed; this can alter every slide using it"})
+    return changes, unchanged
+
+
+_PPTX_WORDS = {"slide_added": "slide added", "slide_removed": "slide removed", "slide_moved": "slide moved",
+               "title_changed": "title changed", "shape_text_changed": "shape text changed",
+               "shape_format_changed": "shape formatting changed", "shape_geometry_changed": "shape moved or resized",
+               "shape_added": "shape added", "shape_removed": "shape removed",
+               "table_cell_changed": "table cell changed", "notes_changed": "speaker notes changed",
+               "layout_changed": "layout changed", "picture_changed": "picture replaced",
+               "chart_changed": "chart changed", "slide_format_changed": "slide background or transition changed",
+               "slide_size_changed": "slide size changed", "masters_changed": "master, layout or theme changed"}
+
+
+def _pptx_diff(old, new):
+    mo, mn = _PptxModel(old), _PptxModel(new)
+    changes, unchanged = _pptx_changes(mo, mn)
+    counts = Counter(c["kind"] for c in changes)
+    parts = [f"{n} {_PPTX_WORDS.get(k, k)}" for k, n in counts.items()]
+    summary = ("No differences in slides, text, tables, notes, layouts or formatting." if not changes
+               else "PowerPoint: " + ", ".join(parts) + ".")
+    return {"format": "pptx", "summary": summary, "counts": dict(counts), "changes": changes[:MAX_CHANGES],
+            "truncated": len(changes) > MAX_CHANGES, "unchanged_count": unchanged,
+            "slides": {"old": len(mo.slides), "new": len(mn.slides)},
+            "note": "Embedded chart data, media and animations timing are compared only by fingerprint."}
+
+
+# ---------------------------------------------------------------- pdf (PyMuPDF: fast, reading-order text with
+# positions, page geometry, and clear errors on damaged or encrypted files)
+def _open_pdf(path):
+    import fitz
+    doc = fitz.open(str(path), filetype="pdf")
+    if doc.needs_pass:
+        doc.close()
+        raise _Bad("the PDF is password protected; its text cannot be read")
+    return doc
+
+
+def _pdf_pages(path, max_pages):
+    """[(text, width, height, rotation)] for up to max_pages pages, plus the real page count."""
+    with _open_pdf(path) as doc:
+        n = doc.page_count
+        out = []
+        for i in range(min(n, max_pages)):
+            pg = doc.load_page(i)
+            out.append((pg.get_text("text", sort=True), round(pg.rect.width, 2), round(pg.rect.height, 2),
+                        pg.rotation))
+        meta = {k: v for k, v in (doc.metadata or {}).items() if k in ("title", "author", "producer") and v}
+    return out, n, meta
+
+
+def _pdf_outline(path, limit):
+    pages, n, meta = _pdf_pages(path, int(limit or PDF_OUTLINE_PAGES))
+    return {"format": "pdf", "page_count": n, "truncated": n > len(pages), "metadata": meta,
+            "pages": [{"index": i, "text": _clip(t, PDF_PAGE_CHARS), "truncated": len(t) > PDF_PAGE_CHARS,
+                       "width": w, "height": h, "rotation": rot}
+                      for i, (t, w, h, rot) in enumerate(pages)],
+            "note": "Text only, in reading order; layout and images are not shown."}
+
+
+def _pdf_blocks(a, b):
+    la, lb = a.splitlines(), b.splitlines()
+    out = []
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, la, lb, autojunk=False).get_opcodes():
+        if tag != "equal":
+            out.append({"kind": tag, "old_lines": [i1 + 1, i2], "new_lines": [j1 + 1, j2],
+                        "old_text": _clip("\n".join(la[i1:i2]), 1000), "new_text": _clip("\n".join(lb[j1:j2]), 1000)})
+    return out
+
+
+def _pdf_diff(old, new):
+    po, no, _ = _pdf_pages(old, PDF_DIFF_PAGES)
+    pn, nn, _ = _pdf_pages(new, PDF_DIFF_PAGES)
+    changes, unchanged = [], 0
+    if no != nn:
+        changes.append({"kind": "page_count", "old": no, "new": nn, "where": "document"})
+    ta, tb = [p[0] for p in po], [p[0] for p in pn]
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, ta, tb, autojunk=False).get_opcodes():
+        if tag == "equal":
+            for i, j in zip(range(i1, i2), range(j1, j2)):
+                if po[i][1:] != pn[j][1:]:
+                    changes.append({"kind": "page_size_changed", "old_index": i, "new_index": j,
+                                    "old_size": list(po[i][1:3]), "new_size": list(pn[j][1:3]),
+                                    "where": f"page {i + 1}"})
+                else:
+                    unchanged += 1
+            continue
+        for k in range(max(i2 - i1, j2 - j1)):
+            i = i1 + k if i1 + k < i2 else None
+            j = j1 + k if j1 + k < j2 else None
+            if i is not None and j is not None:
+                blocks = _pdf_blocks(ta[i], tb[j])
+                changes.append({"kind": "page_text_changed", "old_index": i, "new_index": j,
+                                "blocks": blocks[:200], "blocks_truncated": len(blocks) > 200,
+                                "where": f"page {i + 1}" + (f" (now page {j + 1})" if i != j else "")})
+            elif i is not None:
+                changes.append({"kind": "page_removed", "old_index": i, "new_index": None,
+                                "old_text": _clip(ta[i], 1000), "where": f"page {i + 1}"})
+            else:
+                changes.append({"kind": "page_added", "old_index": None, "new_index": j,
+                                "new_text": _clip(tb[j], 1000), "where": f"new page {j + 1}"})
+    counts = Counter(c["kind"] for c in changes)
+    words = {"page_count": "page count changed", "page_text_changed": "page text changed",
+             "page_added": "page added", "page_removed": "page removed", "page_size_changed": "page size changed"}
+    caveat = "Only text and page sizes are compared; layout, fonts and images are not compared."
+    summary = (f"No text differences. {caveat}" if not changes else
+               "PDF: " + ", ".join(f"{n} {words.get(k, k)}" for k, n in counts.items()) + f". {caveat}")
+    return {"format": "pdf", "summary": summary, "counts": dict(counts), "changes": changes[:MAX_CHANGES],
+            "truncated": len(changes) > MAX_CHANGES or max(no, nn) > PDF_DIFF_PAGES, "unchanged_count": unchanged,
+            "pages": {"old": no, "new": nn}, "compared": ["text", "page count", "page size"],
+            "not_compared": ["layout", "images", "fonts", "colours", "annotations"]}
+
+
 # ---------------------------------------------------------------- binary
 def _binary_outline(path, _limit=None):
     p = Path(path)
     ext = p.suffix.lower()
     note = "No native outline for this file type; only its size and fingerprint are shown."
-    if ext == ".pdf":
-        note = "PDF has no native outline or diff here; only its size and fingerprint are shown."
-    elif ext in (".pptx", ".ppt"):
-        note = "PowerPoint has no native outline or diff here yet; only its size and fingerprint are shown."
+    if ext == ".ppt":
+        note = "Legacy .ppt has no native outline; save it as .pptx to compare slides. Only size and fingerprint shown."
     return {"format": "binary", "size": p.stat().st_size, "sha256": _sha256(p), "note": note}
 
 
@@ -866,8 +1339,8 @@ def outline(path, limit=None):
     try:
         p = _check_file(path)
         fmt = kind_of(p)
-        fn = {"docx": _docx_outline, "xlsx": _xlsx_outline, "text": _text_outline, "image": _image_outline,
-              "binary": _binary_outline}[fmt]
+        fn = {"docx": _docx_outline, "xlsx": _xlsx_outline, "pptx": _pptx_outline, "pdf": _pdf_outline,
+              "text": _text_outline, "image": _image_outline, "binary": _binary_outline}[fmt]
         out = fn(p, limit)
         out.setdefault("name", p.name)
         return out
@@ -910,6 +1383,15 @@ def _locate_xlsx(path, loc):
             "cells": cells}
 
 
+def _locate_slide(m, loc):
+    i = loc["index"]
+    if i >= len(m.slides):
+        raise _Bad(f"slide index {i} does not exist (the presentation has {len(m.slides)} slides, index 0 to "
+                   f"{len(m.slides) - 1})")
+    return {"format": "pptx", "locator": loc, "slide_count": len(m.slides),
+            "slide": _slide_public(m.slides[i], with_boxes=True)}
+
+
 def _locate_lines(path, loc):
     lines, _ = _read_lines(path)
     a, b = loc["start"], min(loc["end"], len(lines))
@@ -950,6 +1432,11 @@ def locate(path, locator):
         if fmt == "xlsx":
             _expect(loc, ["cells"], "Excel")
             return _locate_xlsx(p, loc)
+        if fmt == "pptx":
+            _expect(loc, ["slide"], "PowerPoint")
+            return _locate_slide(_PptxModel(p), loc)
+        if fmt == "pdf":
+            raise _Bad("PDF pages cannot be targeted; use the outline to read page text")
         if fmt == "text":
             _expect(loc, ["lines"], "text")
             return _locate_lines(p, loc)
@@ -976,6 +1463,10 @@ def diff(old_path, new_path, mask_path=None, tolerance=None):
             return _docx_diff(po, pn)
         if fmt == "xlsx":
             return _xlsx_diff(po, pn)
+        if fmt == "pptx":
+            return _pptx_diff(po, pn)
+        if fmt == "pdf":
+            return _pdf_diff(po, pn)
         if fmt == "text":
             return _text_diff(po, pn)
         if fmt == "image":
@@ -1099,6 +1590,44 @@ def _check_xlsx(old, new, loc):
     return out
 
 
+def _check_pptx(old, new, loc):
+    mo, mn = _PptxModel(old), _PptxModel(new)
+    n = loc["index"]
+    if n >= len(mo.slides):
+        raise _Bad(f"slide index {n} does not exist (the presentation has {len(mo.slides)} slides)")
+    ko = [mo.slide_key(i) for i in range(len(mo.slides))]
+    kn = [mn.slide_key(j) for j in range(len(mn.slides))]
+    same_shape = len(ko) == len(kn) and all(ko[i] == kn[i] for i in range(len(ko)) if i != n)
+    target_changed = same_shape and ko[n] != kn[n]
+    unexpected = []
+    changes, _ = _pptx_changes(mo, mn)
+    if not same_shape:
+        # the target may have been rewritten beyond recognition: its removal plus one slide added at its position
+        # is still the target
+        removed_target = any(c["kind"] == "slide_removed" and c["old_index"] == n for c in changes)
+        for c in changes:
+            if c["kind"] in ("slide_size_changed", "masters_changed"):
+                continue                                   # judged below for both cases
+            if c["kind"] == "slide_moved":
+                unexpected.append(c)                       # order must stay, the target included
+                continue
+            if c.get("old_index") == n:
+                target_changed = True
+                continue
+            if c["kind"] == "slide_added" and removed_target and c["new_index"] == n:
+                target_changed = True
+                continue
+            unexpected.append(c)
+        if not unexpected:
+            unexpected.append({"kind": "unaligned", "where": "slides outside the target differ (order, shape ids or "
+                                                             "hidden properties)"})
+    for c in changes:
+        if c["kind"] in ("slide_size_changed", "masters_changed"):
+            unexpected.append(c)
+    return {"format": "pptx", "ok": not unexpected, "target_changed": bool(target_changed),
+            "target": f"slide {n + 1} (index {n})", "unexpected": unexpected[:MAX_CHANGES]}
+
+
 def _check_text(old, new, loc):
     a, _ = _read_lines(old)
     b, _ = _read_lines(new)
@@ -1155,6 +1684,10 @@ def check_targeted_edit(old_path, new_path, locator, tolerance=None):
         fmt = fo
         if fo != fn:
             raise _Bad(f"the file type changed ({fo} to {fn}); a targeted edit must keep the format")
+        if fmt == "pdf":
+            raise _Bad("targeted edits are not checked for PDF: agents usually regenerate a PDF as a whole, so a "
+                       "change-only-this check would not be reliable. Use the comparison (diff) to review the "
+                       "text changes instead.")
         loc = _norm_locator(locator)
         if fmt == "docx":
             _expect(loc, ["paragraph"], "Word")
@@ -1162,6 +1695,9 @@ def check_targeted_edit(old_path, new_path, locator, tolerance=None):
         if fmt == "xlsx":
             _expect(loc, ["cells"], "Excel")
             return _check_xlsx(po, pn, loc)
+        if fmt == "pptx":
+            _expect(loc, ["slide"], "PowerPoint")
+            return _check_pptx(po, pn, loc)
         if fmt == "text":
             _expect(loc, ["lines"], "text")
             return _check_text(po, pn, loc)
@@ -1261,6 +1797,39 @@ def edit_instructions(path, locator, request_text):
                  "destroys every formula)" + (" and with keep_vba=True" if p.suffix.lower() == ".xlsm" else "") +
                  ". Do not recreate the workbook from scratch.",
                  "- Inside the range, use formulas where the request implies a calculation."]
+        return "\n".join(lines) + common_end
+    if fmt == "pptx":
+        s = found["slide"]
+        where = f"slide {s['index'] + 1} (index {s['index']})"
+        lines = [f"Edit only {where} of {name} (the presentation has {found['slide_count']} slides).",
+                 f"Request: {request}",
+                 "",
+                 "Current content of the target:",
+                 f"- Layout: {s['layout'] or 'unknown'}",
+                 f"- Title: {_q(s['title'])}"]
+        for sh in s["shapes"][:40]:
+            if sh["is_title"]:
+                continue
+            desc = f"- Shape '{sh['name']}' ({sh['kind']})"
+            if sh.get("cells"):
+                desc += ": table " + " / ".join(" | ".join(r) for r in sh["cells"][:12])
+            elif sh["text"]:
+                desc += f": {_q(sh['text'], 600)}"
+            lines.append(_clip(desc, 1800))
+        if len(s["shapes"]) > 40:
+            lines.append(f"- ... and {len(s['shapes']) - 40} more shapes")
+        lines.append(f"- Speaker notes: {_q(s['notes'], 800) if s['notes'] else 'none'}")
+        lines += ["",
+                  "Rules:",
+                  f"- Change only {where}. Every other slide must keep its exact text, shapes, tables, pictures, "
+                  "positions, formatting and speaker notes.",
+                  "- Keep the slide order. Do not add, delete, duplicate or move slides.",
+                  "- Keep the slide's layout and do not change slide masters, layouts, the theme, fonts, colours or "
+                  "the slide size.",
+                  "- Keep the speaker notes of this slide unless the request is about them.",
+                  "- Open the existing file and edit it in place (for example with python-pptx: change the text of "
+                  "the runs in the shapes of this one slide, keeping run formatting). Do not rebuild the "
+                  "presentation from scratch."]
         return "\n".join(lines) + common_end
     if fmt == "text":
         a, b = loc["start"], loc["end"]

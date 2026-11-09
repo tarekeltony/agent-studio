@@ -409,6 +409,7 @@ function renderHome() {
     h.dataset.built = '1';
     h.innerHTML = `<div class="home-wrap"><div class="hero"><p class="sub" id="homeHello"></p><h2>إيه اللي عايز الفريق يشتغل عليه؟</h2></div>
       <section id="newBox" aria-label="مهمة جديدة"></section>
+      <section class="home-sec" id="homeSince" aria-label="اللي حصل من آخر مرة"></section>
       <section class="home-sec" id="homeNeeds" aria-label="مستنياك"></section>
       <section class="home-sec" id="homeRecent" aria-label="كمّل من مكانك"></section>
       <div class="agents-ready" id="homeAgents"></div></div>`;
@@ -431,8 +432,22 @@ function needRows(ib) {
     ...ib.failed.map((f) => ({ cls: 'bad', ic: '×', t: `${LABEL[f.agent] || f.agent} ${TASK_WORD[f.status] || f.status}`, s: `${f.session_title || ''} · ${when(f.ended || 0)}`, open: `${f.session_id}|` })),
   ];
 }
+// 09-Nov: what changed since Tarek last opened the app (this computer only; read from the conversation list)
+const LAST_OPEN = Number(pref('lastOpen') || 0);
+pref('lastOpen', String(Math.floor(Date.now() / 1000)));
+window.addEventListener('pagehide', () => pref('lastOpen', String(Math.floor(Date.now() / 1000))));
+function sinceHtml() {
+  if (!LAST_OPEN || S.sinceHidden || !S.sessions) return '';
+  const ch = sortSessions(S.sessions.filter((x) => (x.updated || x.created) > LAST_OPEN));
+  if (!ch.length) return '';
+  const n = (k) => ch.filter((x) => statusCls(x) === k).length;
+  const parts = [[n('ok'), 'خلصت'], [n('bad'), 'فيها مشكلة'], [n('warn'), 'مستنياك'], [n('run'), 'لسه شغالة']].filter((x) => x[0]).map(([c, w]) => `${c} ${w}`);
+  return `<div class="sec-h"><h3>من آخر مرة فتحت (${esc(when(LAST_OPEN))})</h3><span class="sub">${esc(ch.length)} محادثة اتغيّرت: ${esc(parts.join('، '))}</span><button class="tbtn" type="button" data-act="sincehide">تمام</button></div>
+    <div class="rows">${ch.slice(0, 5).map((x) => `<button class="row" type="button" data-sid="${esc(x.id)}"><span class="dot ${statusCls(x)}"></span><span class="t" dir="auto">${esc(cleanTitle(x.title))}</span><span class="s hide-sm">${esc(statusWord(x)[0])}</span><span class="s">${esc(when(x.updated || x.created))}</span></button>`).join('')}</div>`;
+}
 function renderHomeBody() {
   if (S.view !== 'home' || !$('homeRecent')) return;
+  if ($('homeSince')) $('homeSince').innerHTML = sinceHtml();
   const ib = S.inbox || { waiting: [], proposals: [], failed: [], count: 0 };
   // the sidebar already lists what needs Tarek; home repeats it only when the sidebar is not on screen
   const show = SMALL.matches || $('app').classList.contains('side-hidden');
@@ -621,6 +636,7 @@ function renderNewBox() {
       <div class="pop" id="newPop"${S.newPop ? '' : ' hidden'}></div></div>
     ${voiceBar()}
     <div class="route" id="routeLine">${esc(S.routeText || 'Auto بيختار الـ agents وطريقة شغلهم من طلبك؛ هتشوف هنا مين وإزاي قبل ما تبدأ.')}</div>
+    <div id="modeHint" class="mhint" aria-live="polite">${modeHintHtml()}</div>
     <div class="modes" role="radiogroup" aria-label="طريقة الشغل">${MODES.filter(([k]) => k === 'auto' || k === o.mode || S.modesOpen).map(([k, l, s]) => `<button type="button" class="mode${o.mode === k ? ' on' : ''}" role="radio" aria-checked="${o.mode === k}" data-mode="${k}"><b>${esc(l)}</b><span>${esc(s)}</span></button>`).join('')}<button type="button" class="mode more" data-act="modesmore" aria-expanded="${S.modesOpen}"><b>${S.modesOpen ? 'أقل' : 'طريقة تانية'}</b><span>${S.modesOpen ? 'خبّي باقي الطرق' : 'دردشة، مراجعة، نقاش، شغل متقسم، agent واحد'}</span></button></div>
     ${templatesRow()}`;
   if (S.newPop) renderNewPop(true);
@@ -696,8 +712,22 @@ function previewRoute() {
       const how = r.collab ? 'شغل مشترك: كل واحد يكتب مسودة لوحده، وواحد يدمج المسودات، والباقي يراجعوا' : HOW_WORD[r.pattern] || r.pattern;
       S.routeText = `${o.mode === 'auto' ? 'Auto: ' : ''}${how} · ${r.participants.map((a) => LABEL[a]).join('، ')}${r.rounds ? ` · ${r.rounds} جولات` : ''} · حوالي ${r.planned_calls} مكالمة${r.estimate ? ' · ' + estText(r.estimate) : ''}`;
       if (line()) line().textContent = S.routeText;
+      S.modeHint = r.mode_hint || null;
+      if ($('modeHint')) $('modeHint').innerHTML = modeHintHtml();
     } catch (_) {}
   }, 450);
+}
+// 09-Nov: the evaluation results may suggest a mode for this kind of request, with the measured reason. Shown only in
+// Auto and only when the trials show a clear difference; Tarek takes it or dismisses it for this kind of request.
+const HINT_TYPE = { email_draft: 'إيميل', policy_review: 'مراجعة سياسة', excel_analysis: 'تحليل Excel', okr_development: 'OKRs', code_change: 'تعديل كود' };
+function modeHintHtml() {
+  const h = S.modeHint, o = S.newOpts || defaultOpts();
+  if (!h || !h.mode || o.mode !== 'auto' || (S.hintOff || []).includes(h.task_type)) return '';
+  const m = MODES.find((x) => x[0] === h.mode);
+  if (!m) return '';
+  return `<span class="sub">من نتايج التقييم (${esc(h.n)} تجربة على ${esc(HINT_TYPE[h.task_type] || h.label)}): الأنسب «${esc(m[1])}».</span>
+    <span class="sub" dir="ltr">${esc(h.basis)}</span>
+    <button class="btn small" type="button" data-hint="yes">استخدمه</button><button class="btn small" type="button" data-hint="no">لأ</button>`;
 }
 // ---------------------------------------------------------------- change an open conversation (options pop-over)
 function sessionSetupHtml(s) {
@@ -1311,7 +1341,8 @@ function filesTab(s) {
 }
 const PERR = { hash_mismatch: 'الملف اتغيّر بعد ما اتقترح، فمحتاج اقتراح جديد على النسخة الجديدة.', stale_view: 'الشاشة كانت بتعرض نسخة تانية من الملف؛ حدّث الصفحة.',
   already_resolved: 'الاقتراح ده اتحسم قبل كده.', bad_source: 'الرسالة دي مش من المحادثة دي.', bad_artifact: 'الملف ده مش من المحادثة دي.', bad_title: 'الاقتراح محتاج عنوان.',
-  not_from_tarek: 'الضغطة دي ماجتش من شاشة إنت فاتحها بنفسك، فاتّرفضت. افتح Agent Studio عادي واضغط من هناك.' };
+  not_from_tarek: 'الضغطة دي ماجتش من شاشة إنت فاتحها بنفسك، فاتّرفضت. افتح Agent Studio عادي واضغط من هناك.',
+  no_project: 'حط المحادثة دي تحت مشروع الأول.', sensitive: 'المحادثة الحساسة مبتتحفظش كمرجع ولا في الذاكرة.', arena_run: 'مقارنة الساحة متغيّرش قرارات معتمدة.' };
 function propsTab() {
   const ps = proposals().slice().reverse();
   const conf = S.sess.status === 'awaiting_confirmation';
@@ -1325,7 +1356,7 @@ function propsTab() {
     return `<div class="dec ${esc(p.status)}"><div class="st">${st}${p.decided_at ? ` · ${esc(when(p.decided_at))}` : ''}</div>
       <b dir="auto">${esc(p.title || (p.content_retained ? '' : '(العنوان مش محفوظ في المحادثة دي)'))}</b>
       <p>اقترحه ${esc(LABEL[p.author] || p.author || '')}${src ? ` · <button class="lnk" type="button" data-jump="${src.seq}">الرسالة</button>` : ''}${art ? ` · <span dir="ltr">${esc(art.name || '')} v${esc(p.version)}</span>` : ''}</p>
-      ${p.status === 'approved' ? (remembered(p.id) ? '<div class="a"><span class="badge ok">✓ اتحفظ في الذاكرة المشتركة</span></div>' : (S.sess.sensitive ? '' : `<div class="a"><button class="btn small" type="button" data-remember="${esc(p.id)}" title="يتكتب في .ai-context عشان كل الـ agents يعرفوه في أي محادثة جاية">احفظه في الذاكرة المشتركة</button></div>`)) : ''}
+      ${p.status === 'approved' && !S.sess.sensitive && !(S.sess.settings || {}).arena ? `<div class="a">${remembered(p.id) ? '<span class="badge ok">✓ اتحفظ في الذاكرة المشتركة</span>' : `<button class="btn small" type="button" data-remember="${esc(p.id)}" title="يتكتب في .ai-context عشان كل الـ agents يعرفوه في أي محادثة جاية">احفظه في الذاكرة المشتركة</button>`}${referenced(p.id) ? `<span class="badge ok">✓ بقى مرجع لمشروع «${esc(referenced(p.id))}»</span>` : `<button class="btn small" type="button" data-proref="${esc(p.id)}" title="يتضاف لمراجع المشروع، فكل محادثة جاية في نفس المشروع تبدأ منه">خليه مرجع للمشروع</button>`}</div>` : ''}
       ${p.status === 'proposed' ? `<div class="a"><button class="btn small primary" type="button" data-decide="${esc(p.id)}|approved">اعتمد</button><button class="btn small stop" type="button" data-decide="${esc(p.id)}|rejected">ارفض</button>${src ? `<button class="btn small" type="button" data-replyto="${src.seq}">اطلب تعديل</button>` : ''}</div>` : ''}</div>`;
   }).join('');
 }
@@ -1501,7 +1532,8 @@ function reviewBlock(name) {
   return `<div class="rv"><span class="badge ${st[1]}">المراجعة: ${esc(st[0])}</span><span class="sub">على النسخة v${esc(f.version)} بالظبط${f.agent_reviewed ? '' : ' · ماراجعهاش agent'}</span>
     ${rows ? `<details class="more"><summary>اتراجع إيه ومين راجعه</summary><ul class="klist">${rows}</ul></details>` : ''}
     ${stale.length ? `<p class="sub">فيه ${esc(stale.length)} مراجعة على نسخة أقدم: الملف اتغيّر بعدها.</p>` : ''}
-    ${name === 'final_result.md' && !f.agent_reviewed ? '<button class="tbtn" type="button" data-act="recheck">خلّي agent يراجع النسخة دي</button>' : ''}</div>`;
+    ${name === 'final_result.md' && !f.agent_reviewed ? '<button class="tbtn" type="button" data-act="recheck">خلّي agent يراجع النسخة دي</button>' : ''}
+    ${f.house_fix ? `<button class="tbtn" type="button" data-housefix="${esc(name)}" title="بيبعت للـ agent اللي عمل الملف قائمة المخالفات بالظبط عشان يصلّحها في نسخة جديدة">اطلب التصحيح من ${esc(LABEL[f.owner] || 'الفريق')}</button>` : ''}</div>`;
 }
 function branchesHtml(s) {
   if (!S.branches || S.branches.sid !== s.id) { loadBranches(); return ''; }
@@ -1713,7 +1745,7 @@ async function previewFile(id) {
 // ---------------------------------------------------------------- settings page (08-Nov redesign: a page, not a modal)
 // One draft of every setting; controls write into it; a save bar appears only when something changed.
 const SET_SECTIONS = [['agents', 'الـ agents'], ['roles', 'مين بيعمل إيه'], ['speed', 'السرعة'], ['access', 'الصلاحيات والأمان'], ['voice', 'الصوت'],
-  ['projects', 'المشاريع والقوالب'], ['limits', 'حدود المحادثات'], ['advanced', 'إعدادات متقدمة'], ['eval', 'التقييم والمقارنة'], ['privacy', 'الخصوصية والنسخ الاحتياطي'],
+  ['projects', 'المشاريع والقوالب'], ['limits', 'حدود المحادثات'], ['advanced', 'إعدادات متقدمة'], ['schedules', 'المهام المجدولة'], ['usage', 'الاستهلاك الأسبوعي'], ['eval', 'التقييم والمقارنة'], ['privacy', 'الخصوصية والنسخ الاحتياطي'],
   ['look', 'الشكل والإشعارات'], ['about', 'عن البرنامج']];
 const EFFORT_AR = { '': 'الافتراضي', low: 'منخفض', medium: 'متوسط', high: 'عالي', xhigh: 'عالي جدًا', max: 'أقصى' };
 async function openSettings(section) {
@@ -1798,7 +1830,7 @@ function renderSettings() {
             <label class="fld">أفعال برا الجهاز مسموح بيها <small>بتتبعت للأداة كتصريح مكتوب منك، زي إرسال إيميل</small><input type="text" dir="auto" data-set="projects.${i}.scope.external" value="${esc(sc.external)}"></label>
             <label class="fld">الفولدرات اللي الشغل فيها <small>كل فولدر في سطر. مش منع تقني: البرنامج بيراجع كل خطوة بعدها ويقولك لو agent اشتغل براها</small><textarea rows="2" dir="ltr" data-set="projects.${i}.scope.folders">${esc(sc.folders)}</textarea></label>
             <label class="fld">قرارات لازم ترجعلي فيها <small>مش منع تقني: الـ agent بيقف ويقولك، والطلب بيظهر في القرارات</small><textarea rows="2" dir="auto" data-set="projects.${i}.scope.decide">${esc(sc.decide)}</textarea></label>
-          </details><button class="tbtn" type="button" data-refs="${esc(p.name)}"${p.name ? '' : ' disabled'}>المراجع المعتمدة للمشروع</button></div>`; }).join('') || '<p class="sub">لسه مفيش مشاريع.</p>'}
+          </details><button class="tbtn" type="button" data-refs="${esc(p.name)}"${p.name ? '' : ' disabled'}>المراجع المعتمدة للمشروع</button><button class="tbtn" type="button" data-outside="${esc(p.name)}"${p.name ? '' : ' disabled'}>اشتغلوا برا حدوده فين؟</button><button class="tbtn" type="button" data-handover="${esc(p.name)}"${p.name ? '' : ' disabled'}>حزمة تسليم للمشروع</button></div>`; }).join('') || '<p class="sub">لسه مفيش مشاريع.</p>'}
         <button class="tbtn" type="button" data-act="projadd">+ مشروع</button></div>
       <div class="set-row col"><div class="set-txt"><b>قوالبك</b><span>بتتحفظ من «احفظ كقالب» في الرئيسية، وبتفضل على الجهاز ده. فيه كمان ${BUILTIN_TPL.length} قوالب جاهزة.</span></div>
         ${tpls.map((t, i) => `<div class="tplrow"><b dir="auto">${esc(t.name)}</b><span dir="auto">${esc(t.text.slice(0, 90))}</span><button class="tbtn stop" type="button" data-tpldel2="${i}">امسح</button></div>`).join('') || '<p class="sub">لسه محفظتش قوالب.</p>'}</div>`,
@@ -1817,6 +1849,7 @@ function renderSettings() {
       ${sw('resume_sessions', d.resume_sessions !== false, 'الـ agent يكمّل نفس جلسته', 'Claude وagy بيكمّلوا جلستهم في نفس المحادثة لما ينفع؛ Codex دايمًا بيبدأ جلسة جديدة.')}
       ${sw('auto_join', d.auto_join !== false, 'التلاتة في كل محادثة', 'الرسايل القصيرة بتروح للدردشة الجماعية.')}
       ${sw('chat_parallel_open', d.chat_parallel_open !== false, 'السؤال المفتوح يتجاوب من الكل مرة واحدة', 'وبعدين جولة رد قصيرة.')}
+      ${sw('house_rules', d.house_rules !== false, 'قواعدي الثابتة على كل ملف', 'من غير em-dash، و«فلاورد» مش «فلورد»، والأكواد القديمة للدرجات تتعلّم عليها، ومعايير المسميات، وفحص هوية فلاورد على Word وPowerPoint. بتتقال للـ agents وبتتفحص على كل نسخة ملف.')}
       <div class="set-row"><div class="set-txt"><b>جولات الرد في الدردشة</b></div>${num('chat_reaction_turns', d.chat_reaction_turns ?? 2, 0, 6, 'جولة')}</div>
       <div class="set-row"><div class="set-txt"><b>مكالمات في نفس الوقت</b><span>للمحادثة الواحدة. Codex بيشتغل مكالمة واحدة في المرة على مستوى البرنامج كله.</span></div>${num('max_parallel', d.max_parallel ?? 3, 1, 3, 'مكالمة')}</div>
       <div class="set-row"><div class="set-txt"><b>مدة النقاش</b></div>${num('discussion_minutes', d.discussion_minutes ?? 3, 1, 15, 'دقيقة')}</div>
@@ -1827,6 +1860,8 @@ function renderSettings() {
       <div class="set-row col"><div class="set-txt"><b>أدوات MCP المسموحة لكل agent</b><span>أسماء مفصولة بفاصلة. المشروع أو ملف الـ agent في الفريق يقدر يحدد غيرها.</span></div>
         ${AGENTS.map((a) => `<label class="fld">${LABEL[a]}<input type="text" dir="ltr" data-set="allow_mcp.${a}" value="${esc(lineList(d.allow_mcp[a]).join(', '))}"></label>`).join('')}</div>`,
     eval: '<div id="evalBox"><p class="sub">بيحمّل…</p></div>',
+    schedules: '<div id="schedBox"><p class="sub">بيحمّل…</p></div>',
+    usage: '<div id="usageBox"><p class="sub">بيحمّل…</p></div>',
     privacy: `<div id="privBox"><p class="sub">بيحمّل…</p></div><div id="storeBox"></div>`,
     about: `<dl class="kv2"><dt>بيشتغل على</dt><dd dir="ltr">127.0.0.1 (الجهاز ده بس)</dd><dt>فولدر البيانات</dt><dd class="mono" dir="ltr">${esc((S.health && S.health.data) || '')}</dd>
       <dt>المحادثات</dt><dd>${S.sessions.length}</dd><dt>الإعدادات بتتحفظ في</dt><dd class="mono" dir="ltr">settings.json</dd></dl>`,
@@ -1835,7 +1870,7 @@ function renderSettings() {
     <div class="set-main" id="setMain">${SET_SECTIONS.map(([k, l]) => `<section class="set-sec" id="sec-${k}" data-sec="${k}"><h3>${l}</h3>${sections[k]}</section>`).join('')}<div class="set-end"></div></div></div>
     <div class="savebar" id="saveBar" hidden><span>عندك تغييرات مش محفوظة</span><button class="tbtn" type="button" data-act="set-discard">تجاهلها</button><button class="tbtn pri" type="button" data-act="save-settings">احفظ</button></div>`;
   renderSaveBar();
-  loadPrivacy(); loadEval();
+  loadPrivacy(); loadEval(); loadSchedules(); loadWeekUsage();
   const main = $('setMain');
   main.onscroll = () => { const top = main.getBoundingClientRect().top + 80; let cur = SET_SECTIONS[0][0]; main.querySelectorAll('.set-sec').forEach((s) => { if (s.getBoundingClientRect().top <= top) cur = s.dataset.sec; }); if (cur !== S.set.section) { S.set.section = cur; document.querySelectorAll('[data-setnav]').forEach((b) => b.classList.toggle('on', b.dataset.setnav === cur)); } };
 }
@@ -1894,6 +1929,16 @@ function settingsClick(t) {
   if (d.bkverify) { post(`/api/backups/${encodeURIComponent(d.bkverify)}/verify`).then((r) => toast(r.ok ? 'النسخة سليمة' : `فيها مشاكل: ${(r.problems || []).join('، ')}`, !r.ok)).catch((e) => toast(e.message, true)); return true; }
   if (d.delfiles) { delFilesDialog(d.delfiles); return true; }
   if (d.refs) { openRefs(d.refs); return true; }
+  if (d.outside) { openOutsideReport(d.outside); return true; }
+  if (d.handover) { buildHandover(d.handover, t); return true; }
+  if (d.act === 'schedadd') { scheduleDialog(); return true; }
+  if (d.schedit) { scheduleDialog(d.schedit); return true; }
+  if (d.schedon) { const [id, on] = d.schedon.split('|'); put(`/api/schedules/${encodeURIComponent(id)}`, { enabled: on === '1' }).then(() => { toast(on === '1' ? 'المهمة اتفعلت' : 'المهمة اتوقفت'); loadSchedules(); }).catch((e) => toast(e.message, true)); return true; }
+  if (d.schedrun) { t.disabled = true; post(`/api/schedules/${encodeURIComponent(d.schedrun)}/run-now`).then((r) => { toast('بدأت دلوقتي'); loadSchedules(); openSession(r.session_id); }).catch((e) => { t.disabled = false; toast((e.detail && e.detail.message) || e.message, true); }); return true; }
+  if (d.scheddel) { if (t.dataset.sure !== '1') { t.dataset.sure = '1'; t.textContent = 'متأكد؟ دوس تاني'; return true; } api(`/api/schedules/${encodeURIComponent(d.scheddel)}`, { method: 'DELETE' }).then(() => { toast('المهمة اتمسحت'); loadSchedules(); }).catch((e) => toast(e.message, true)); return true; }
+  if (d.schedhist) { scheduleHistory(d.schedhist); return true; }
+  if (d.act === 'schedpause') { const on = t.getAttribute('aria-checked') !== 'true'; post('/api/schedules/pause', { paused: on }).then(() => { toast(on ? 'كل المهام المجدولة وقفت' : 'المهام المجدولة رجعت تشتغل'); loadSchedules(); }).catch((e) => toast(e.message, true)); return true; }
+  if (d.act === 'usageweek') { S.usageDays = Number(t.dataset.days) || 7; loadWeekUsage(); return true; }
   if (d.evscore) { const [id, n] = d.evscore.split('|'); post(`/api/eval/results/${encodeURIComponent(id)}/score`, { score: Number(n) }).then(() => { toast('التقييم اتسجل'); loadEval(); }).catch((e) => toast(e.message, true)); return true; }
   if (d.act === 'set-discard') { S.set.draft = JSON.parse(S.set.orig); renderSettings(); goSection(S.set.section); return true; }
   return false;
@@ -1943,7 +1988,24 @@ function palItems(q) {
   const arts = ((S.sess && S.sess.artifacts) || []).filter((a) => hit(a.name)).slice(0, 8).map((a) => ({ g: 'ملفات المحادثة المفتوحة', ic: '📄', t: a.name, s: `v${a.version}`, run: () => previewFile(a.id) }));
   const props = pendingProposals().filter((p) => hit(p.title)).map((p) => ({ g: 'مستني قرارك', ic: '!', t: p.title || 'اقتراح', s: 'اقتراح', run: () => setWs(true, 'props') }));
   const team = S.sid && !ql ? [{ g: 'كلّم', ic: '@', t: '@claude … / @codex … / @agy …', s: 'اكتب الرسالة بعد الاسم', run: () => { $('palIn').value = '@claude '; renderPal(); } }] : [];
-  return [...props, ...cmds, ...sess, ...arts, ...team];
+  // 09-Nov: words inside every conversation's messages and files (server search; sensitive conversations are never searched)
+  const KW = { title: 'عنوان', message: 'في الكلام', file_name: 'اسم ملف', file_text: 'جوه ملف' };
+  const deep = PAL.deep && PAL.deep.q === q ? PAL.deep.results.filter((r) => r.kind !== 'title').slice(0, 12).map((r) => ({
+    g: 'في الكلام والملفات', ic: r.artifact_id ? '📄' : '💬', t: r.snippet || r.file_name || '', s: `${KW[r.kind] || ''} · ${cleanTitle(r.session_title)}`,
+    run: async () => { await openSession(r.session_id); if (r.artifact_id) previewFile(r.artifact_id); else if (r.seq) setTimeout(() => jumpTo(r.seq), 400); } })) : [];
+  const wait = ql.length >= 2 && !(PAL.deep && PAL.deep.q === q) ? [{ g: 'في الكلام والملفات', ic: '…', t: 'بيدوّر في الكلام والملفات…', s: '', run: () => {} }] : [];
+  return [...props, ...cmds, ...sess, ...arts, ...deep, ...wait, ...team];
+}
+let palT = 0;
+function palDeep() {
+  clearTimeout(palT);
+  const q = String($('palIn').value || '').trim();
+  if (q.length < 2 || q.startsWith('@')) return;
+  palT = setTimeout(async () => {
+    try { const r = await api('/api/search?q=' + encodeURIComponent(q) + '&limit=40'); PAL.deep = { q, results: r.results || [] }; }
+    catch (_) { PAL.deep = { q, results: [] }; }
+    if (!$('pal').hidden && String($('palIn').value || '').trim() === q) renderPal();
+  }, 280);
 }
 async function sendFromPal(agent, text) {
   try { await post(`/api/sessions/${S.sid}/messages`, { text, target: agent, kind: /[?؟]\s*$/.test(text) ? 'question' : 'message' }); toast(`اتبعتت لـ ${LABEL[agent]}`); setView('session'); scheduleRefresh(); }
@@ -1955,7 +2017,7 @@ function renderPal() {
   PAL.items.forEach((it, i) => { if (it.g !== g) { g = it.g; h += `<div class="pgh">${esc(g)}</div>`; } h += `<button class="pit${i === PAL.idx ? ' on' : ''}" type="button" role="option" data-pal="${i}"><span class="ic">${esc(it.ic)}</span><span class="x" dir="auto">${esc(it.t)}</span><small>${esc(it.s)}</small></button>`; });
   $('palRes').innerHTML = h || '<div class="pgh">مفيش نتايج</div>';
 }
-function openPal(pre = '') { $('pal').hidden = false; $('palIn').value = pre; PAL.idx = 0; renderPal(); setTimeout(() => $('palIn').focus(), 10); }
+function openPal(pre = '') { $('pal').hidden = false; $('palIn').value = pre; PAL.idx = 0; renderPal(); palDeep(); setTimeout(() => $('palIn').focus(), 10); }
 function closePal() { $('pal').hidden = true; }
 function runPal(i) { const it = PAL.items[i]; if (!it) return; closePal(); it.run(); }
 // ---------------------------------------------------------------- 08-Nov additions (Tarek: "ركبهم كلهم")
@@ -2085,6 +2147,22 @@ async function diffFiles(newId, oldId) {
 }
 // proposals: write an approved decision to the shared memory
 function remembered(pid) { return S.events.some((e) => e.type === 'proposal.remembered' && (e.meta || {}).proposal_id === pid); }
+// 09-Nov: house-rule findings on a file go back to the agent that wrote it, word for word, as a correction
+async function askHouseFix(name, btn) {
+  const f = S.reviews && S.reviews.sid === S.sid ? (S.reviews.d.files || []).find((x) => x.name === name) : null;
+  if (!f || !f.house_fix) return;
+  btn.disabled = true;
+  try { await post(`/api/sessions/${S.sid}/messages`, { text: f.house_fix, target: LABEL[f.owner] ? f.owner : 'all', kind: 'correction' }); toast(`اتبعت طلب التصحيح لـ ${LABEL[f.owner] || 'الفريق'}`); scheduleRefresh(); }
+  catch (e) { toast(e.message, true); btn.disabled = false; }
+}
+// 09-Nov: an approved decision becomes a reference of this conversation's project (Tarek's click only, server-checked)
+function referenced(pid) { const e = S.events.find((x) => x.type === 'proposal.referenced' && (x.meta || {}).proposal_id === pid); return e ? (e.meta.project || '') : ''; }
+async function referenceProposal(pid, btn) {
+  if (!S.sess.project) { toast('حط المحادثة دي تحت مشروع الأول (من قائمة ⋯ ← انقلها لمشروع)', true); return; }
+  btn.disabled = true;
+  try { const r = await post(`/api/sessions/${S.sid}/proposals/${pid}/reference`); toast(r.duplicate ? 'كان مرجع للمشروع قبل كده' : `اتضاف لمراجع «${r.project}»`); scheduleRefresh(); }
+  catch (e) { toast(PERR[e.code] || e.message, true); btn.disabled = false; }
+}
 async function rememberProposal(pid, btn) {
   btn.disabled = true;
   try { const r = await post(`/api/sessions/${S.sid}/proposals/${pid}/remember`); toast(r.duplicate ? 'كان محفوظ قبل كده في الذاكرة المشتركة' : 'اتحفظ في الذاكرة المشتركة (.ai-context)'); scheduleRefresh(); }
@@ -2237,6 +2315,13 @@ document.addEventListener('click', async (ev) => {
   if (d.tego) return teditGo(d.tego);
   if (d.diff) { const [n, o] = d.diff.split('|'); return diffFiles(n, o); }
   if (d.remember) return rememberProposal(d.remember, t);
+  if (d.proref) return referenceProposal(d.proref, t);
+  if (d.housefix) return askHouseFix(d.housefix, t);
+  if (d.hint) {
+    const h = S.modeHint; if (!h) return;
+    if (d.hint === 'yes') { if ($('optsPanel')) readOpts(); const o = S.newOpts || (S.newOpts = defaultOpts()); o.mode = h.mode; keepDraft(); renderNewBox(); previewRoute(); toast('اتغيّرت طريقة الشغل حسب نتايج التقييم'); return; }
+    S.hintOff = [...(S.hintOff || []), h.task_type]; if ($('modeHint')) $('modeHint').innerHTML = ''; return;
+  }
   if (d.tpl != null) return useTemplate(Number(d.tpl));
   if (d.tplDel != null) { deleteTemplate(Number(d.tplDel)); return; }
   if (d.projFilter != null) { S.proj = d.projFilter; pref('proj', S.proj || null); renderSessList(); return; }
@@ -2336,6 +2421,7 @@ document.addEventListener('click', async (ev) => {
     case 'cmpbranches': return compareDialog();
     case 'cmpgo': return compareGo();
     case 'closemodal': return closeModal();
+    case 'sincehide': S.sinceHidden = true; if ($('homeSince')) $('homeSince').innerHTML = ''; return;
     case 'send': return sendMessage();
     case 'attach': keepDraft(); return pickFiles();
     case 'voice': return VM.on ? VM.stop() : VM.start();
@@ -2393,7 +2479,7 @@ document.addEventListener('input', (ev) => {
     if (!S.sid) previewRoute();
   }
   if (el.id === 'homeSearch') { S.q = el.value; clearTimeout(S._qT); S._qT = setTimeout(loadSessions, 250); }
-  if (el.id === 'palIn') { PAL.idx = 0; renderPal(); }
+  if (el.id === 'palIn') { PAL.idx = 0; renderPal(); palDeep(); }
 });
 document.addEventListener('change', (ev) => {
   const el = ev.target;
@@ -2774,7 +2860,7 @@ function askedModel(tid) { const e = (S.events || []).find((x) => x.type === 'as
 function sameModel(asked, actual) { const a = String(asked).toLowerCase().replace(/\s*\(.*\)$/, ''), b = String(actual).toLowerCase(); return !a || b.includes(a) || a.includes(b); }
 
 // ---------------------------------------------------------------- 09-Nov files: change only this part, native diffs
-const TEDIT_RX = /\.(docx|xlsx|md|txt|csv|json|py|html|css|js|png|jpe?g)$/i;
+const TEDIT_RX = /\.(docx|xlsx|pptx|md|txt|csv|json|py|html|css|js|png|jpe?g)$/i;
 function clip2(v) { return (v != null && typeof v === 'object' ? JSON.stringify(v) : String(v ?? '')).slice(0, 220); }
 async function nativeDiff(newId, oldId) {
   try {
@@ -2795,6 +2881,7 @@ async function teditDialog(aid) {
   let pick = '';
   if (o.format === 'docx') pick = `<label class="fld">الفقرة<select id="teLoc">${(o.paragraphs || []).map((p, i) => `<option value="${p.index ?? i}">${esc(`${(p.index ?? i) + 1}. ${String(p.text || '').slice(0, 90)}`)}</option>`).join('')}</select></label>`;
   else if (o.format === 'xlsx') pick = `<label class="fld">الشيت<select id="teSheet">${(o.sheets || []).map((x) => `<option>${esc(x.name)}</option>`).join('')}</select></label><label class="fld">الخلايا<input id="teRange" type="text" dir="ltr" placeholder="B2:C4"></label>`;
+  else if (o.format === 'pptx') pick = `<label class="fld">الشريحة<select id="teLoc">${(o.slides || []).map((x, i) => `<option value="${x.index ?? i}">${esc(`${(x.index ?? i) + 1}. ${String(x.title || ((x.shapes || []).find((h) => h.text) || {}).text || '').slice(0, 90)}`)}</option>`).join('')}</select></label>`;
   else if (o.format === 'text') pick = `<label class="fld">من سطر<input id="teFrom" type="number" min="1" value="1"></label><label class="fld">لحد سطر<input id="teTo" type="number" min="1" value="1"></label><p class="sub">${esc(`الملف ${o.line_count} سطر.`)}</p>`;
   else if (o.format === 'image') pick = `<p class="sub" dir="ltr">${esc(`${o.width} x ${o.height}`)}</p>` + [['x', 0], ['y', 0], ['w', o.width], ['h', o.height]].map(([k, v]) => `<label class="fld" dir="ltr">${k}<input id="te_${k}" type="number" min="0" value="${v}"></label>`).join('');
   else { $('modalBody').innerHTML = '<p class="sub">الملف ده مينفعش فيه تعديل جزء بس؛ اطلب التعديل في رسالة عادية.</p>'; return; }
@@ -2804,6 +2891,7 @@ async function teditDialog(aid) {
 function teLocator() {
   const f = S.tedit.fmt, n = (id) => Number(($(id) || {}).value || 0);
   if (f === 'docx') return { kind: 'paragraph', index: n('teLoc') };
+  if (f === 'pptx') return { kind: 'slide', index: n('teLoc') };
   if (f === 'xlsx') return { kind: 'cells', sheet: ($('teSheet') || {}).value || '', range: (($('teRange') || {}).value || '').trim() };
   if (f === 'text') return { kind: 'lines', start: n('teFrom'), end: n('teTo') };
   return { kind: 'region', x: n('te_x'), y: n('te_y'), w: n('te_w'), h: n('te_h') };
@@ -2886,4 +2974,109 @@ async function elsewhereDialog() {
   $('modalBody').innerHTML = (blocks || `<p class="sub">${esc(r.native_history && r.native_history.startsWith('off') ? 'المحادثة دي حساسة، فالـ agents مش محتفظين بنسخة منها.' : 'لسه مفيش جلسات للـ agents في المحادثة دي.')}</p>`)
     + '<p class="sub">بتكمّل نفس الجلسة الأصلية. لما تخلّص هناك، رجّعها من «محادثات من برّه البرنامج».</p>';
   $('modalFoot').innerHTML = '<button class="btn" type="button" data-act="gooutside">محادثات من برّه البرنامج</button><button class="btn" type="button" data-act="closemodal">اقفل</button>';
+}
+// ---------------------------------------------------------------- 09-Nov: schedules, weekly usage, handover pack, out-of-bounds report
+function durAr(sec) {
+  if (sec == null) return 'مش متقاس';
+  const m = Math.round(sec / 60), h = Math.floor(m / 60), r = m % 60;
+  if (!h) return `${r} دقيقة`;
+  const hw = h === 1 ? 'ساعة' : h === 2 ? 'ساعتين' : h <= 10 ? `${h} ساعات` : `${h} ساعة`;
+  return r ? `${hw} و${r} دقيقة` : hw;
+}
+async function put(path, body) { return api(path, { method: 'PUT', body: JSON.stringify(body) }); }
+const WDAY = ['الاتنين', 'التلات', 'الأربع', 'الخميس', 'الجمعة', 'السبت', 'الحد'];
+function whenAr(w) { return !w ? '' : w.kind === 'daily' ? `كل يوم الساعة ${w.time}` : w.kind === 'weekly' ? `كل ${WDAY[w.weekday]} الساعة ${w.time}` : `كل ${w.hours} ساعة`; }
+function outcomeAr(o) {
+  o = String(o || '');
+  if (o === 'started') return 'بدأت';
+  if (o === 'missed') return 'فاتت: الجهاز أو البرنامج كان مقفول';
+  if (o.startsWith('skipped')) return 'اتخطّت: ' + o.replace(/^skipped:?\s*/, '');
+  if (o.startsWith('waiting')) return 'مستنية: ' + o.replace(/^waiting:?\s*/, '');
+  if (o.startsWith('failed')) return 'مابدأتش: ' + o.replace(/^failed to start:?\s*/, '');
+  return o;
+}
+async function loadSchedules() {
+  const box = $('schedBox'); if (!box) return;
+  let d; try { d = await api('/api/schedules'); } catch (e) { box.innerHTML = `<p class="sub">${esc(e.message)}</p>`; return; }
+  S.schedules = d;
+  const rows = d.schedules.map((x) => `<div class="schrow"><div class="x"><b dir="auto">${esc(x.name)}</b><span class="sub">${esc(whenAr(x.when))} · ${x.kind === 'team' ? 'فريق' : 'محادثة'} · أقصى ${esc(x.max_calls)} مكالمة${x.project ? ` · <span class="projtag" dir="auto">${esc(x.project)}</span>` : ''}</span>
+      <span class="sub">${x.enabled ? (x.next_run_local ? `الجاية: <span dir="ltr">${esc(x.next_run_local)}</span>` : '') : 'متوقفة'}${x.last_run_local ? ` · آخر مرة: <span dir="ltr">${esc(x.last_run_local)}</span> (${esc(outcomeAr(x.last_status))})` : ''}</span></div>
+    <span class="a"><button type="button" class="switch" role="switch" aria-checked="${!!x.enabled}" data-schedon="${esc(x.id)}|${x.enabled ? '0' : '1'}" aria-label="شغّل ${esc(x.name)}"><i></i></button>
+    <button class="tbtn" type="button" data-schedrun="${esc(x.id)}">شغّلها دلوقتي</button><button class="tbtn" type="button" data-schedhist="${esc(x.id)}">اللي حصل</button><button class="tbtn" type="button" data-schedit="${esc(x.id)}">عدّل</button><button class="tbtn stop" type="button" data-scheddel="${esc(x.id)}">امسح</button></span></div>`).join('');
+  box.innerHTML = `<p class="lead2">مهمة بتبدأ محادثة أو تشغيل فريق لوحدها في معاد ثابت. كل مهمة جديدة بتبدأ متوقفة لحد ما تشغّلها، وليها سقف مكالمات، ومابتتعملش حساسة، وبتتخطّى لو الـ agent اللي محتاجه خلص حده. لو الجهاز كان مقفول في المعاد، مابتتعوّضش.</p>
+    <div class="set-row"><div class="set-txt"><b>وقّف كل المهام المجدولة</b><span>زرار واحد يوقف أي بداية مجدولة. «شغّلها دلوقتي» بيفضل شغال لأنه ضغطتك إنت.</span></div><button type="button" class="switch" role="switch" aria-checked="${!!d.paused}" data-act="schedpause" aria-label="وقّف كل المهام المجدولة"><i></i></button></div>
+    <p class="sub">النهارده بدأ ${esc(d.limits.started_today)} من ${esc(d.limits.per_day)} كحد أقصى في اليوم.</p>
+    ${rows || '<p class="sub">لسه مفيش مهام مجدولة.</p>'}<button class="tbtn" type="button" data-act="schedadd">+ مهمة مجدولة</button>`;
+}
+async function scheduleDialog(id) {
+  const x = id ? ((S.schedules && S.schedules.schedules) || []).find((y) => y.id === id) : null;
+  let teams = []; try { teams = (await api('/api/teams')).filter((t) => !t.archived); } catch (_) {}
+  const w = (x && x.when) || { kind: 'weekly', weekday: 0, time: '09:00' };
+  const opt = (v, l, cur) => `<option value="${esc(v)}"${String(cur) === String(v) ? ' selected' : ''}>${esc(l)}</option>`;
+  modal(x ? 'عدّل المهمة المجدولة' : 'مهمة مجدولة جديدة', `<label>الاسم<input id="scName" type="text" dir="auto" maxlength="120" value="${esc(x ? x.name : '')}"></label>
+    <label>الطلب اللي بيتبعت كل مرة<textarea id="scReq" rows="4" dir="auto">${esc(x ? x.request : '')}</textarea></label>
+    <label>مين يشتغل<select id="scKind">${opt('conversation', 'محادثة عادية', x ? x.kind : 'conversation')}${teams.length ? opt('team', 'فريق محفوظ', x ? x.kind : '') : ''}</select></label>
+    <label id="scModeL">طريقة الشغل<select id="scMode">${MODES.map(([v, l]) => opt(v, l, x ? x.mode || 'auto' : 'auto')).join('')}</select></label>
+    <label id="scTeamL">الفريق<select id="scTeam">${teams.map((t) => opt(t.id, t.name, x ? x.team_id : '')).join('')}</select></label>
+    <label>إمتى<select id="scWhen">${opt('daily', 'كل يوم', w.kind)}${opt('weekly', 'كل أسبوع', w.kind)}${opt('interval', 'كل كام ساعة', w.kind)}</select></label>
+    <label id="scDayL">اليوم<select id="scDay">${WDAY.map((l, i) => opt(i, l, w.weekday ?? 0)).join('')}</select></label>
+    <label id="scTimeL">الساعة<input id="scTime" type="time" value="${esc(w.time || '09:00')}"></label>
+    <label id="scHoursL">كل كام ساعة<input id="scHours" type="number" min="1" max="168" value="${esc(w.hours || 24)}"></label>
+    <label>أقصى عدد مكالمات للمرة الواحدة<input id="scCalls" type="number" min="1" max="40" value="${esc(x ? x.max_calls : 10)}"></label>
+    <label>المشروع (اختياري)<select id="scProj">${opt('', 'من غير مشروع', x ? x.project : '')}${projects().map((p) => opt(p.name, p.name, x ? x.project : '')).join('')}</select></label>
+    ${x ? '' : '<p class="sub">هتتحفظ متوقفة؛ شغّلها من الزرار جنبها لما تكون جاهز.</p>'}`,
+  `<button class="btn primary" type="button" data-act="schedsave"${x ? ` data-id="${esc(x.id)}"` : ''}>احفظ</button><button class="btn" type="button" data-act="closemodal">إلغاء</button>`);
+  const sync = () => { const k = $('scKind').value, wk = $('scWhen').value; $('scModeL').hidden = k === 'team'; $('scTeamL').hidden = k !== 'team'; $('scDayL').hidden = wk !== 'weekly'; $('scTimeL').hidden = wk === 'interval'; $('scHoursL').hidden = wk !== 'interval'; };
+  $('scKind').addEventListener('change', sync); $('scWhen').addEventListener('change', sync); sync();
+}
+document.addEventListener('click', async (ev) => {
+  const b = ev.target.closest('[data-act="schedsave"]'); if (!b) return;
+  const wk = $('scWhen').value;
+  const when = wk === 'interval' ? { kind: 'interval', hours: Number($('scHours').value) } : wk === 'weekly' ? { kind: 'weekly', weekday: Number($('scDay').value), time: $('scTime').value } : { kind: 'daily', time: $('scTime').value };
+  const kind = $('scKind').value;
+  const body = { name: $('scName').value, request: $('scReq').value, kind, when, max_calls: Number($('scCalls').value), project: $('scProj').value,
+    ...(kind === 'team' ? { team_id: $('scTeam').value } : { mode: $('scMode').value }) };
+  b.disabled = true;
+  try { if (b.dataset.id) await put(`/api/schedules/${encodeURIComponent(b.dataset.id)}`, body); else await post('/api/schedules', body); closeModal(); toast(b.dataset.id ? 'اتعدّلت' : 'اتحفظت متوقفة'); loadSchedules(); }
+  catch (e) { b.disabled = false; toast((e.detail && e.detail.message) || e.message, true); }
+});
+async function scheduleHistory(id) {
+  try {
+    const h = await api(`/api/schedules/${encodeURIComponent(id)}/history`);
+    modal(`اللي حصل: ${h.name}`, h.history.length ? `<ul class="klist">${h.history.map((e) => `<li><span class="x" dir="ltr">${esc(e.at ? new Date(e.at * 1000).toLocaleString('en-GB') : '')}</span><span class="sub" dir="auto">${esc(outcomeAr(e.outcome))}${e.note ? ' · ' + esc(e.note) : ''}</span>${e.session_id ? `<button class="lnk" type="button" data-sid="${esc(e.session_id)}">افتح</button>` : ''}</li>`).join('')}</ul>` : '<p class="sub">لسه ماحصلش حاجة.</p>');
+  } catch (e) { toast(e.message, true); }
+}
+async function loadWeekUsage() {
+  const box = $('usageBox'); if (!box) return;
+  const days = S.usageDays || 7;
+  let u; try { u = await api(`/api/usage/week?days=${days}`); } catch (e) { box.innerHTML = `<p class="sub">${esc(e.message)}</p>`; return; }
+  const cell = (c) => c ? `${esc(c.calls.value)} مكالمة<br><span class="sub">${esc(durAr(c.busy_seconds.label === 'measured' ? c.busy_seconds.value : null))} · ${c.tokens.value == null ? 'التوكنز مش متقاسة' : `${esc(Number(c.tokens.value).toLocaleString('en-US'))} توكن`}</span>` : '<span class="sub">مفيش</span>';
+  const ag = (o) => AGENTS.map((a) => `<td>${cell((o || {})[a])}</td>`).join('');
+  box.innerHTML = `<p class="lead2">الأرقام المقاسة بس: عدد المكالمات من سجلها، والوقت من بداية ونهاية كل مكالمة، والتوكنز لما أداة الـ agent نفسها بتبلّغ عنها. مفيش أي رقم متقدّر، ولا فلوس. المحادثات الحساسة محسوبة من غير أسماء (${esc(u.sensitive_calls_included)} مكالمة).</p>
+    <div class="segc" role="group">${[7, 30].map((n) => `<button type="button" class="${days === n ? 'on' : ''}" data-act="usageweek" data-days="${n}">${n === 7 ? 'آخر أسبوع' : 'آخر 30 يوم'}</button>`).join('')}</div>
+    <div class="tblwrap"><table class="utbl"><thead><tr><th></th>${AGENTS.map((a) => `<th>${LABEL[a]}</th>`).join('')}</tr></thead><tbody>
+      <tr class="tot"><th>الإجمالي</th>${ag(u.totals)}</tr>
+      ${u.by_project.map((p) => `<tr><th dir="auto">${esc(p.private ? 'محادثات حساسة أو في الذاكرة بس (من غير اسم)' : (p.project || 'من غير مشروع'))}</th>${ag(p.agents)}</tr>`).join('')}
+    </tbody></table></div>
+    <details class="more"><summary>يوم بيوم</summary><div class="tblwrap"><table class="utbl"><tbody>${u.by_day.map((d) => `<tr><th dir="ltr">${esc(d.date)}</th>${ag(d.agents)}</tr>`).join('')}</tbody></table></div></details>`;
+}
+async function buildHandover(project, btn) {
+  btn.disabled = true;
+  try {
+    const r = await post(`/api/projects/${encodeURIComponent(project)}/handover`);
+    const ex = r.excluded || {};
+    modal(`حزمة تسليم: ${project}`, `<p>فيها ${esc(r.files.length)} ملف (آخر نسخة من كل ملف)، و${esc(r.decisions)} قرار اعتمدته، و${esc(r.references)} مرجع معتمد، من ${esc(r.conversations)} محادثة، وفهرس بيشرح كل حاجة.</p>
+      ${ex.sensitive_sessions || ex.memory_only_sessions ? `<p class="sub">اتشال منها ${esc(ex.sensitive_sessions || 0)} محادثة حساسة و${esc(ex.memory_only_sessions || 0)} محادثة محفوظة في الذاكرة بس.</p>` : ''}
+      ${(ex.missing_files || []).length ? `<p class="sub">ملفات مش موجودة على الجهاز: ${esc(ex.missing_files.length)}</p>` : ''}`,
+    `<a class="btn primary" href="${withToken(r.download)}" download>نزّل الحزمة</a><button class="btn" type="button" data-act="closemodal">قفل</button>`);
+  } catch (e) { toast(e.message, true); }
+  btn.disabled = false;
+}
+async function openOutsideReport(project) {
+  try {
+    const r = await api(`/api/projects/${encodeURIComponent(project)}/outside-report`);
+    const body = r.events ? r.agents.map((a) => `<h4>${esc(LABEL[a.agent] || a.agent)} · ${esc(a.events)} مرة</h4><ul class="klist">${a.folders.map((f) => `<li><span class="x mono" dir="ltr">${esc(f.folder)}</span><span class="sub">${esc(f.count)} مرة · من ${esc(when(f.first))} لـ ${esc(when(f.last))}</span>${f.session_ids[0] ? `<button class="lnk" type="button" data-sid="${esc(f.session_ids[0])}">افتح</button>` : ''}</li>`).join('')}</ul>${a.sensitive_events ? `<p class="sub">و${esc(a.sensitive_events)} مرة في محادثات حساسة (من غير مسارات).</p>` : ''}`).join('')
+      : '<p>مفيش ولا مرة: كل الشغل اللي اتشاف كان جوه فولدرات المشروع.</p>';
+    modal(`برا حدود «${project}»`, `<p class="sub">ده اللي اتشاف بعد ما حصل، مش منع: أداة agent لمست مسار برا فولدرات المشروع. اتراجعت ${esc(r.conversations)} محادثة.</p>${body}`);
+  } catch (e) { toast(e.message, true); }
 }

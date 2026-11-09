@@ -19,7 +19,7 @@ from pathlib import Path
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
 
-from . import (config, health, lifecycle, models, native, outside, privacy, references, reviews, router, scopes, taskstate,
+from . import (config, health, lifecycle, modehint, models, native, outside, privacy, references, reviews, router, scopes, taskstate,
                voice)
 from .adapters import CallSpec, load_adapter
 from .orchestrator import Manager, collab_request
@@ -114,7 +114,7 @@ def clean_settings(d, session=False):
         st["web"] = bool(d["web"])
     if "resume_sessions" in d:
         st["resume_sessions"] = bool(d["resume_sessions"])
-    for k in ("auto_join", "chat_parallel_open"):        # 09-Nov: shown in Settings > Advanced
+    for k in ("auto_join", "chat_parallel_open", "house_rules"):        # 09-Nov: shown in Settings > Advanced
         if k in d:
             st[k] = bool(d[k])
     if "chat_reaction_turns" in d:
@@ -411,6 +411,10 @@ async def route_preview(request: Request):
     if r["collab"]:   # drafts + merge + checks
         r["planned_calls"] = 2 * len(r.get("participants") or [])
     r["estimate"] = store.time_estimate(r["pattern"])
+    try:      # 09-Nov: a mode suggested only from measured evaluation trials; Tarek accepts or rejects it
+        r["mode_hint"] = modehint.suggest(d.get("request", ""))
+    except Exception:
+        r["mode_hint"] = None
     return r
 
 
@@ -1443,6 +1447,57 @@ async def remember_proposal(sid: str, pid: str, request: Request):
     return {"ok": True, "duplicate": "DUPLICATE" in out}
 
 
+PEER_BLOCK_RX = re.compile(r"```peer-result.*?```", re.S)
+
+
+@app.post("/api/sessions/{sid}/proposals/{pid}/reference")
+async def reference_proposal(sid: str, pid: str, request: Request):
+    """09-Nov: Tarek's approved decision becomes a reference of the conversation's project, so every later conversation
+    in that project starts from it. Same guards as remembering: his own click, approved only, never an arena run or a
+    sensitive conversation (a reference is stored permanently and shown to agents)."""
+    ok, via, why = decision_origin(request)
+    if not ok:
+        return JSONResponse({"error": "not_from_tarek", "detail": why}, status_code=403)
+    s = store.session(sid)
+    p = store.proposal(sid, pid)
+    if not s or not p:
+        raise HTTPException(404)
+    if (s.get("settings") or {}).get("arena"):
+        return JSONResponse({"error": "arena_run", "detail": "an arena comparison cannot change approved decisions"},
+                            status_code=409)
+    if p["status"] != "approved":
+        return JSONResponse({"error": "not_approved", "detail": "only an approved proposal can become a reference"},
+                            status_code=409)
+    if s.get("sensitive") or s.get("retention") == "ephemeral":     # 09-Nov (Codex review): memory-only too
+        return JSONResponse({"error": "sensitive", "detail": "a sensitive or memory-only conversation is never stored as a "
+                             "reference"}, status_code=409)
+    project = (s.get("project") or "").strip()
+    if not project:
+        return JSONResponse({"error": "no_project", "detail": "put this conversation under a project first"}, status_code=409)
+    evs = store.events(sid)
+    prev = next((e for e in evs if e["type"] == "proposal.referenced" and (e.get("meta") or {}).get("proposal_id") == pid), None)
+    if prev and references.get(prev["meta"].get("reference_id")):
+        return {"ok": True, "duplicate": True, "reference_id": prev["meta"]["reference_id"], "project": project}
+    src = next((e for e in evs if e["id"] == p.get("source_event_id")), None)
+    body = (src or {}).get("body")
+    text = body if isinstance(body, str) else ((body or {}).get("text") if isinstance(body, dict) else "") or ""
+    path = version = ""
+    if p.get("artifact_id"):
+        a = store.artifact(p["artifact_id"]) or {}
+        path, version = a.get("path") or "", str(p.get("version") or "")
+    day = time.strftime("%d-%b-%Y", time.localtime(p.get("decided_at") or time.time()))
+    try:
+        r = references.create(project, kind="decision", title=p.get("title") or "Approved decision",
+                              content=PEER_BLOCK_RX.sub("", text).strip(), path=path, version=version,
+                              source=f"approved in Agent Studio: {s.get('title') or sid}", ref_date=day)
+    except (ValueError, KeyError) as ex:
+        raise HTTPException(400, str(ex))
+    taskstate.forget()
+    store.add_event(sid, "proposal.referenced", sender="you", meta={"proposal_id": pid, "reference_id": r["id"],
+                                                                  "project": project})
+    return {"ok": True, "duplicate": False, "reference_id": r["id"], "project": project}
+
+
 # ---------------------------------------------------------------- artifacts
 def artifact_or_404(aid):
     a = store.artifact(aid)
@@ -1477,13 +1532,18 @@ def open_folder(aid: str):
 
 # ---------------------------------------------------------------- 09-Nov modules: teams, workflows, programs, arena,
 # backups, targeted artifact edits, evaluation. Each module's routes run behind the same guard middleware.
-from . import artifact_diff_api, backup_api, evaluation_api, teamrun_api, teams_api  # noqa: E402
+from . import (artifact_diff_api, backup_api, evaluation_api, insights_api, schedules_api, teamrun_api,  # noqa: E402
+               teams_api)
 
 _teams_router = teams_api.make_router(store, mgr)
 mgr.teams_registry = _teams_router.teams
 _run_router = teamrun_api.make_router(store, mgr, mgr.teams_registry)
+# 09-Nov: scheduled tasks (start disabled, call cap, global pause) and the cross-conversation insights
+_sched_router = schedules_api.make_router(store, mgr, mgr.teams_registry,
+                                          settings_fn=lambda: clean_settings({}, session=True))   # = a normal new conversation
 for _r in (_run_router, _teams_router, backup_api.make_router(store, mgr), artifact_diff_api.make_router(store),
-           evaluation_api.make_router(store, mgr)):
+           evaluation_api.make_router(store, mgr), insights_api.make_router(store, mgr), _sched_router):
     app.include_router(_r)
 if not getattr(adapter, "is_fixture", False):
     _run_router.programs.resume_all()
+    _sched_router.scheduler.start()

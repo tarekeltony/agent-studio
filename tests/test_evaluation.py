@@ -288,3 +288,17 @@ def test_cli_live_needs_yes_and_fixture_runs(tmp_path):
     assert r.returncode == 0 and "email_draft: not enough data" in r.stdout
     r = run_cli("--fixture", data=ROOT / "data")
     assert r.returncode != 0 and "refused" in (r.stdout + r.stderr)
+
+
+def test_mode_suggestion_only_from_clear_measured_results():
+    """09-Nov: the composer suggests a mode only when the trials for that kind of request show a clear difference."""
+    from studio import modehint
+    assert modehint.classify("Reply to the supplier email about the delay") == "email_draft"
+    assert modehint.classify("راجع سياسة العمل عن بعد") == "policy_review"
+    assert modehint.classify("ارسم هيكل قسم المالية") is None and modehint.suggest("ارسم هيكل قسم المالية") is None
+    recs = fake("excel_analysis", "direct", 0.4, n=3) + fake("excel_analysis", "review", 1.0, t=60, calls=8, n=3)
+    s = modehint.suggest("Totals from the sales workbook", records=recs)
+    assert s["mode"] == "review" and s["n"] == 6 and "pass rate" in s["basis"]
+    thin = fake("excel_analysis", "direct", 0.4, n=2) + fake("excel_analysis", "review", 1.0, n=2)
+    s2 = modehint.suggest("Totals from the sales workbook", records=thin)
+    assert s2["mode"] is None and "not enough data" in s2["basis"]
