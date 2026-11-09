@@ -19,7 +19,7 @@ from pathlib import Path
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
 
-from . import config, health, lifecycle, models, native, outside, router, taskstate, voice
+from . import config, health, lifecycle, models, native, outside, reviews, router, taskstate, voice
 from .adapters import CallSpec, load_adapter
 from .orchestrator import Manager, collab_request
 from .store import ProposalError, Store
@@ -531,6 +531,14 @@ def get_session(sid: str):
     return s
 
 
+# ---------------------------------------------------------------- reviews bound to exact versions (09-Nov)
+@app.get("/api/sessions/{sid}/reviews")
+def get_reviews(sid: str):
+    if not store.session(sid):
+        raise HTTPException(404)
+    return {"files": reviews.view(store, sid)}
+
+
 # ---------------------------------------------------------------- what the team knows (task state, 09-Nov)
 @app.get("/api/sessions/{sid}/state")
 def get_state(sid: str, upto: int = 0, scope: str = ""):
@@ -780,6 +788,10 @@ async def control(sid: str, request: Request):
         r.cancel()
     elif act == "synthesize":
         r.request_synthesis()
+    elif act == "recheck":      # 09-Nov: verify the current final version again (reviews are bound to exact content)
+        if r.busy:
+            raise HTTPException(409, "the conversation is busy; check again when it is idle")
+        r.start(recheck=True)
     elif act == "stop_mandate":
         r.stop_mandate()
     elif act == "confirm":

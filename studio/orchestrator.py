@@ -19,7 +19,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from . import config, native, outside, recovery, router, taskstate
+from . import config, native, outside, recovery, reviews, router, taskstate
 from . import plan as planmod
 from .adapters import CallSpec
 
@@ -362,11 +362,19 @@ class SessionRunner:
                   allow_consult=allow_consult, follow_up=follow_up, thread=thread, perm_override=perm_override, voice=voice,
                   chat=chat)
         reuse = self.store.find_step(self.sid, step_key)
+        rerun_failed = False
         if reuse and not follow_up and reuse["status"] == "failed":
             # 09-Nov: "Resume remaining work" runs a FAILED step again (it is remaining work), at most twice in all, so a
             # step that keeps failing becomes Tarek's decision instead of a loop. Completed and blocked steps are reused.
+            # With external-action authorization a failed step may have acted before failing: never automatic then
+            # (security review, 09-Nov); Tarek re-runs it explicitly after checking the target system.
             fails = sum(1 for t in self.store.tasks(self.sid) if t["step_key"] == step_key and t["status"] == "failed")
-            if fails < 2:
+            if (self.s["settings"].get("external_authorization") or ""):
+                self.ev("dispatch.refused", round=round, meta={"step": step_key, "failed_task": reuse["id"],
+                        "note": "this step failed in a conversation with external-action authorization; it may have acted "
+                                "before failing. Check the target system, then re-run it explicitly."})
+            elif fails < 2:
+                rerun_failed = True
                 self.ev("checkpoint.rerun_failed", task_id=reuse["id"], round=round, meta={
                     "agent": agent, "step": step_key, "note": "this step failed before; it is remaining work, so it runs again"})
                 reuse = None
@@ -440,12 +448,13 @@ class SessionRunner:
             else:
                 lines += ["", "## Your earlier conversation with Tarek outside Agent Studio (from your own history)",
                           f"Continue from where it stopped.{where}", outside.context_text(agent, cn.get("id") or "")]
-        if prior and retry_brief is None:
-            # an earlier attempt of this exact step was interrupted with an unknown outcome: it may have done part of the
-            # work. Reconcile before repeating anything (Tarek, 09-Nov).
-            lines += ["", "## An earlier attempt of this step was interrupted",
-                      "Agent Studio stopped while an earlier attempt of this same step was running, so its outcome is "
-                      "unknown. Before doing anything, check what already exists (files in your working folder, changes "
+        if (prior or rerun_failed) and retry_brief is None:
+            # an earlier attempt of this exact step was interrupted (unknown outcome) or failed: it may have done part of
+            # the work. Reconcile before repeating anything (Tarek, 09-Nov).
+            lines += ["", "## An earlier attempt of this step was interrupted" if prior else
+                      "## An earlier attempt of this step failed",
+                      "An earlier attempt of this same step did not finish cleanly, so it may have done part of the work. "
+                      "Before doing anything, check what already exists (files in your working folder, changes "
                       "already made). Continue from there; do not repeat an action that may already have happened. Say in "
                       "your answer what you found already done."]
         if context:
@@ -703,6 +712,12 @@ class SessionRunner:
 
     def save_deliverable(self, task_id, owner, name, data: bytes, kind="file", src=""):
         name = re.sub(r"[^\w.\- ]", "_", name)[:120] or "file"
+        same = hashlib.sha256(data).hexdigest()
+        prev = [a for a in self.store.artifacts(self.sid) if a["name"] == name]
+        if prev and max(prev, key=lambda a: a["version"])["sha256"] == same:
+            # 09-Nov: identical content is not a new version (a resumed run re-saving the same result must not create
+            # v2, v3... of unchanged bytes, which would also make its review look stale)
+            return max(prev, key=lambda a: a["version"])["id"]
         v = self.store.next_version(self.sid, name)
         d = config.DATA / "deliverables" / self.sid
         d.mkdir(parents=True, exist_ok=True)
@@ -716,6 +731,10 @@ class SessionRunner:
                                       "not verified", pii, kind)
         self.ev("artifact.created", task_id=task_id, meta={"artifact_id": aid, "name": name, "version": v, "owner": owner,
                 "pii": pii, "kind": kind, "source_path": src, "bytes": path.stat().st_size})
+        try:   # 09-Nov: deterministic checks bound to this exact version; older versions' reviews become stale
+            reviews.run_auto(self.store, self.sid, self.store.artifact(aid))
+        except Exception as ex:
+            self.store.diag("auto checks failed", s=self.sid, err=str(ex))
         return aid
 
     # ------------------------------------------------------------------ user participation
@@ -1230,7 +1249,7 @@ class SessionRunner:
             self.start(follow_up=True, synth_only=True)
 
     # ------------------------------------------------------------------ lifecycle
-    def start(self, follow_up=False, synth_only=False, merge=False):
+    def start(self, follow_up=False, synth_only=False, merge=False, recheck=False):
         with self.lock:
             if self.busy:
                 return
@@ -1245,14 +1264,16 @@ class SessionRunner:
             self.ev("dispatch.held", meta={"reason": "stopping: this starts once the stopped agent processes have ended"})
             return
         self.halted = None
-        threading.Thread(target=self._run, args=(follow_up, synth_only, None, merge), daemon=True).start()
+        threading.Thread(target=self._run, args=(follow_up, synth_only, None, merge, recheck), daemon=True).start()
 
-    def _run(self, follow_up, synth_only, retry=None, merge=False):
+    def _run(self, follow_up, synth_only, retry=None, merge=False, recheck=False):
         self.store.update_session(self.sid, status="running")
         try:
-            if retry or merge:
+            if retry or merge or recheck:
                 self.current_final()
-            if retry:
+            if recheck:
+                self.run_recheck()
+            elif retry:
                 self.run_retry(retry)
             elif merge:
                 pass
@@ -1280,6 +1301,19 @@ class SessionRunner:
                 self.start(follow_up=True)
             elif late and not self.cancelled:     # a retry beside this run finished after it had merged
                 self.start(merge=True)
+
+    def run_recheck(self):
+        """09-Nov: Tarek asked to check the CURRENT final version again (it changed after its review, or was never
+        checked): a fresh independent verification bound to exactly this content."""
+        final = self.current_final()
+        if not final or not final.text:
+            self.ev("recheck.skipped", meta={"note": "there is no final answer to check yet"})
+            return
+        route = self.s.get("routing") or {}
+        verifier = route.get("verifier") or next(a for a in config.AGENTS if a != final.agent)
+        self.ev("recheck.started", sender="you", meta={"verifier": verifier, "final_task": final.task_id,
+                "note": f"{config.AGENT_LABEL.get(verifier, verifier)} checks the current final version"})
+        self.verify(verifier, final, 95)
 
     def run_pattern(self):
         route = self.s["routing"]
@@ -2149,6 +2183,12 @@ class SessionRunner:
             issues += [f"verifier: not met: {c.get('criterion')} ({c.get('evidence', '')})" for c in crit if c.get("met") is False]
             unchecked = [c.get("criterion") for c in crit if c.get("met") is None]
             issues += [f"verifier could not check: {c}" for c in unchecked]
+            # 09-Nov: "met" without evidence is agreement, not proof: it does not count as checked
+            bare = [c.get("criterion") for c in crit if c.get("met") is True and not reviews.has_evidence(c.get("evidence"))]
+            issues += [f"verifier said met without evidence: {c}" for c in bare]
+            unchecked += bare
+            if verdict == "PASS" and not crit:
+                unchecked.append("(the verifier gave PASS without per-criterion evidence)")
             issues += [f"{config.AGENT_LABEL[ver.agent]} (verifier): {u}" for u in (ver.pr.get("unresolved") or [])]
         issues += [f"input files changed during task {t}" for t in tripwire_bad]
         if stale:
@@ -2194,6 +2234,12 @@ class SessionRunner:
             # only the verified deliverable carries the verdict; other files keep their own status
             self.store.set_artifact_verification(self.sid, "verified" if status == "verified" else (
                 "verification failed" if verdict == "FAIL" else "not verified"), task_id=final.task_id)
+            if ver and not stale and final_aid:
+                try:     # the verifier's criteria, bound to the exact final version it checked
+                    reviews.record_verifier(self.store, self.sid, self.store.artifact(final_aid), ver.agent, ver.task_id,
+                                            [c for c in ver.pr.get("criteria") or [] if isinstance(c, dict)], verdict)
+                except Exception as ex:
+                    self.store.diag("review record failed", s=self.sid, err=str(ex))
         outcome = {"status": status, "final_task": final.task_id if final else None, "final_agent": final.agent if final else None,
                    "final_label": getattr(self, "final_label", None), "final_artifact": final_aid,
                    "verification": {"by": ver.agent, "task": ver.task_id, "verdict": verdict or "none",
