@@ -1460,7 +1460,7 @@ async function startSession() {
   if (o.cap) settings.max_calls_hard = Number(o.cap);
   const body = { request: text, mode: o.mode, coordinator: o.coordinator, attachments: S.newAtts, settings, acceptance: o.acceptance || '',
     sensitive: !!o.sensitive, sensitive_authorization: o.sensitive ? o.sensAuth : '', native_history_authorization: o.sensitive ? o.nativeAuth : '', unenforced_ack: true,
-    spoken: !!S.spokenNext };
+    spoken: !!S.spokenNext, project: o.project || '' };
   S.spokenNext = false;
   const btn = document.querySelector('[data-act=start]'); if (btn) btn.disabled = true;
   try {

@@ -177,6 +177,16 @@ class Store:
                 self.meta.execute("UPDATE sessions SET pinned=? WHERE id=?", (1 if pinned else 0, sid))
             self.meta.commit()
 
+    def set_branch(self, sid, parent_id, branch_seq, label):
+        """09-Nov: this conversation is a branch of `parent_id` from its event `branch_seq` (the main path has none)."""
+        with self.lock:
+            self.meta.execute("UPDATE sessions SET parent_id=?, branch_seq=?, branch_label=? WHERE id=?",
+                              (parent_id, int(branch_seq), label, sid))
+            self.meta.commit()
+
+    def branches(self, sid):
+        return [r[0] for r in self.meta.execute("SELECT id FROM sessions WHERE parent_id=? ORDER BY created", (sid,))]
+
     def delete_session(self, sid):
         with self.lock:
             for t in ("events", "tasks", "artifacts", "proposals", "sessions"):

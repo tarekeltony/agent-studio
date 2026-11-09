@@ -187,6 +187,25 @@ def _build(store, sid, upto):
             if not redone:
                 open_fail.append({"task_id": t["id"], "agent": t["agent"], "role": t["role"], "status": t["status"],
                                   "error": (t["outcome"] or {}).get("error")})
+    inherited = None
+    if s.get("parent_id") and upto is None:
+        # 09-Nov: a branch starts from its parent's state at the branch point (instructions, decisions, references, files)
+        try:
+            inherited = build(store, s["parent_id"], int(s.get("branch_seq") or 0) or None)
+        except Exception:
+            inherited = None
+    if inherited:
+        for i in reversed(inherited["instructions"]):
+            if i["status"] == "active":
+                instructions.insert(0, dict(i, inherited=True, seq=f"main#{i['seq']}"))
+        approved = [dict(d, title=d["title"] + " (from the main path)") for d in inherited["decisions"]["approved"]] + approved
+        rejected = inherited["decisions"]["rejected"] + rejected
+        references = references + [{"kind": "file from the main path", "name": f"{d['name']} v{d['version']}",
+                                     "path": d["path"], "status": "current"} for d in inherited["deliverables"]]
+        if not objective["acceptance"]:
+            objective["acceptance"] = inherited["objective"]["acceptance"]
+        objective["branch_of"] = {"session": s["parent_id"], "at_seq": s.get("branch_seq"), "label": s.get("branch_label"),
+                                  "main_request": inherited["objective"]["request"][:1500]}
     refs_extra = []
     if project:
         try:
@@ -222,6 +241,11 @@ def render(st, scope="full", budget=6000):
     sections = []   # (priority name, lines, mandatory)
     if scope != "chat":
         obj = ["### Objective", _short(o["request"], 2500)]
+        if o.get("branch_of"):
+            bo = o["branch_of"]
+            obj.append(f"This conversation explores an ALTERNATIVE ('{bo.get('label') or 'alternative'}') branched from "
+                       f"another conversation at message #{bo.get('at_seq')}. The main path is not changed by this work. "
+                       "Main path's request: " + _short(bo.get("main_request"), 800))
         if o["constraints"]:
             obj.append("Constraints: " + _short(o["constraints"], 1200))
         if o["acceptance"]:
@@ -252,7 +276,8 @@ def render(st, scope="full", budget=6000):
         sections.append(("references", ["### Reference files and sources (current versions only)"] + [
             f"- {r.get('name') or r.get('title')} ({r.get('kind', 'reference')}"
             + (f", version {r['version']}" if r.get("version") else "") + ")"
-            + (f": {r['path']}" if r.get("path") else "") for r in st["references"][:20]], False))
+            + (f": {r['path']}" if r.get("path") else (": " + _short(r["content"], 400) if r.get("content") else ""))
+            for r in st["references"][:20]], False))
     if scope == "full":
         rj = st["decisions"]["rejected"]
         if rj:

@@ -19,7 +19,8 @@ from pathlib import Path
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
 
-from . import config, health, lifecycle, models, native, outside, reviews, router, taskstate, voice
+from . import (config, health, lifecycle, models, native, outside, privacy, references, reviews, router, scopes, taskstate,
+               voice)
 from .adapters import CallSpec, load_adapter
 from .orchestrator import Manager, collab_request
 from .store import ProposalError, Store
@@ -103,7 +104,11 @@ def clean_settings(d, session=False):
                 name = " ".join(str(pj.get("name") or "").split())[:60]
                 if name and name.lower() not in seen:
                     seen.add(name.lower())
-                    out.append({"name": name, "criteria": str(pj.get("criteria") or "").strip()[:1500]})
+                    row = {"name": name, "criteria": str(pj.get("criteria") or "").strip()[:1500]}
+                    sc = scopes.clean(pj.get("scope"))
+                    if sc:      # 09-Nov: execution scope (studio/scopes.py); absent when the project has none
+                        row["scope"] = sc
+                    out.append(row)
         st["projects"] = out
     if "web" in d:
         st["web"] = bool(d["web"])
@@ -499,9 +504,13 @@ async def create_session(request: Request):
     retention = d.get("retention") if d.get("retention") in ("persist", "ephemeral") else None
     if sensitive and retention == "persist" and not d.get("persistence_approved"):
         retention = "ephemeral"
+    project = " ".join(str(d.get("project") or "").split())[:60]
     sid = mgr.create(req, mode, coord, d.get("constraints", ""), d.get("acceptance", ""),
                      check_attachments(d.get("attachments")), st, sensitive, retention, title=title,
-                     confirmed=bool(d.get("confirmed")))
+                     confirmed=bool(d.get("confirmed")), start=not project)
+    if project:   # 09-Nov: filed under its project BEFORE the first call, so the project's scope and references apply
+        store.set_session_meta(sid, project=project)
+        mgr.begin(sid)
     return {"id": sid}
 
 
@@ -533,6 +542,167 @@ def get_session(sid: str):
     s["last_seq"] = store.last_seq(sid)
     s["live"] = live
     return s
+
+
+# ---------------------------------------------------------------- project references, privacy, scopes (09-Nov)
+references.bind(store)
+
+
+@app.get("/api/privacy")
+def get_privacy():
+    """What a sensitive conversation actually guarantees, area by area (studio/privacy.py)."""
+    return privacy.guarantees()
+
+
+@app.get("/api/projects/{project}/scope")
+def get_scope(project: str):
+    sc = scopes.for_project(load_settings(), project)
+    return {"project": project, "scope": sc,
+            "enforcement": [{"part": p, "value": v, "how": h} for p, v, h in scopes.enforcement(sc)]}
+
+
+@app.get("/api/projects/{project}/references")
+def list_refs(project: str):
+    return {"references": references.list_project(project), "conflicts": references.conflicts(project)}
+
+
+@app.post("/api/projects/{project}/references")
+async def add_ref(project: str, request: Request):
+    """Only Tarek's own screen reaches this (token + same origin): agents cannot promote their conclusions to references."""
+    d = await request.json()
+    try:
+        r = references.create(project, kind=d.get("kind") or "document", title=d.get("title"), content=d.get("content") or "",
+                              path=d.get("path") or "", source=d.get("source") or "", ref_date=d.get("date") or "",
+                              version=d.get("version") or "", applies_to=d.get("applies_to") or "",
+                              topic=d.get("topic") or "", supersedes=d.get("supersedes") or None,
+                              status=d.get("status") or "current")
+    except (ValueError, KeyError) as ex:
+        raise HTTPException(400, str(ex))
+    taskstate.forget()
+    return r
+
+
+@app.put("/api/references/{rid}")
+async def edit_ref(rid: str, request: Request):
+    d = await request.json()
+    try:
+        r = references.update(rid, **d)
+    except KeyError:
+        raise HTTPException(404)
+    except ValueError as ex:
+        raise HTTPException(400, str(ex))
+    taskstate.forget()
+    return r
+
+
+@app.post("/api/references/{rid}/supersede")
+async def supersede_ref(rid: str, request: Request):
+    d = await request.json()
+    try:
+        r = references.supersede(rid, d.get("by"))
+    except KeyError:
+        raise HTTPException(404)
+    except ValueError as ex:
+        raise HTTPException(400, str(ex))
+    taskstate.forget()
+    return r
+
+
+# ---------------------------------------------------------------- branches: explore alternatives (09-Nov)
+@app.post("/api/sessions/{sid}/branch")
+async def make_branch(sid: str, request: Request):
+    """A new conversation that starts from this one at event `seq` with that point's task state (instructions, decisions,
+    references, files). The main path is untouched; nothing in it is overwritten."""
+    s = store.session(sid)
+    if not s:
+        raise HTTPException(404)
+    d = await request.json()
+    seq = int(d.get("seq") or store.last_seq(sid))
+    label = " ".join(str(d.get("label") or "").split())[:60] or "alternative"
+    req = str(d.get("request") or "").strip()
+    if not req:
+        raise HTTPException(400, "say what this alternative should explore")
+    st = clean_settings(d.get("settings") or {}, session=True)
+    nid = mgr.create(req, d.get("mode") or "auto", d.get("coordinator") or "auto", "", d.get("acceptance") or "",
+                     check_attachments(d.get("attachments")), st, bool(s.get("sensitive")), None,
+                     title=("\u2442 " + label + ": " + (s.get("title") or ""))[:80], confirmed=bool(d.get("confirmed")),
+                     start=False)
+    store.set_branch(nid, sid, seq, label)
+    if s.get("project"):
+        store.set_session_meta(nid, project=s["project"])
+    store.add_event(nid, "branch.created", sender="you", meta={"parent": sid, "at_seq": seq, "label": label})
+    store.add_event(sid, "branch.started", sender="you", meta={"branch": nid, "at_seq": seq, "label": label})
+    taskstate.forget(nid)
+    mgr.begin(nid)
+    return {"id": nid}
+
+
+@app.get("/api/sessions/{sid}/branches")
+def list_branches(sid: str):
+    s = store.session(sid)
+    if not s:
+        raise HTTPException(404)
+    root = s.get("parent_id") or sid
+    out = []
+    for b in [root] + store.branches(root):
+        x = store.session(b)
+        if x:
+            out.append({"id": b, "title": x["title"], "status": x["status"], "main": b == root,
+                        "label": x.get("branch_label") or ("main path" if b == root else ""), "at_seq": x.get("branch_seq"),
+                        "final_task": (x.get("outcome") or {}).get("final_task")})
+    return {"main": root, "branches": out}
+
+
+def _final_artifact(sid):
+    return next((a for a in sorted(store.artifacts(sid), key=lambda a: -a["version"]) if a["name"] == "final_result.md"), None)
+
+
+@app.post("/api/sessions/{sid}/branches/compare")
+async def compare_branches(sid: str, request: Request):
+    """Compare alternatives on shared criteria: a real agent compares the final results side by side (a new direct
+    conversation, so neither path is changed)."""
+    d = await request.json()
+    ids = [x for x in (d.get("ids") or []) if store.session(x)]
+    crit = [str(c).strip() for c in (d.get("criteria") or []) if str(c).strip()][:12]
+    if len(ids) < 2 or not crit:
+        raise HTTPException(400, "pick at least two paths and at least one criterion")
+    atts = []
+    for x in ids:
+        fin = _final_artifact(x)
+        if not fin:
+            raise HTTPException(409, f"'{store.session(x)['title']}' has no final result yet")
+        atts.append({"path": fin["path"], "name": f"{(store.session(x).get('branch_label') or 'main path')}.md"})
+    req = ("Compare these alternative results (one file per path) against the SAME criteria. For each criterion give a short "
+           "verdict per path with the evidence (quote or cite the line). Do not pick an overall winner from speed or "
+           "agreement; say where the evidence is thin. Criteria:\n" + "\n".join(f"- {c}" for c in crit))
+    nid = mgr.create(req, "direct", d.get("agent") or "claude", "", "\n".join(crit), atts,
+                     clean_settings({}, session=True), False, None, title="\u2442 comparison of alternatives", confirmed=True)
+    store.add_event(nid, "branch.compare", sender="you", meta={"paths": ids, "criteria": crit})
+    return {"id": nid}
+
+
+@app.post("/api/sessions/{sid}/adopt")
+async def adopt_branch(sid: str, request: Request):
+    """Adopt a whole alternative or selected parts into this (main) path: it becomes a PROPOSAL here, with provenance;
+    nothing is decided until Tarek approves it."""
+    d = await request.json()
+    src = store.session(d.get("from") or "")
+    if not store.session(sid) or not src:
+        raise HTTPException(404)
+    parts = str(d.get("parts") or "").strip()
+    fin = _final_artifact(src["id"])
+    e = store.add_event(sid, "branch.adopt_proposed", sender="you", meta={
+        "from": src["id"], "from_title": src["title"], "label": src.get("branch_label"), "parts": parts or "all",
+        "artifact": fin and {"id": fin["id"], "version": fin["version"], "sha256": fin["sha256"]}, "has_body": True},
+        body={"text": ("Adopt from '" + (src.get("branch_label") or src["title"]) + "': " + (parts or "the whole alternative"))})
+    ev = store.events(sid, after=e["seq"] - 1, limit=1)[0]
+    title = ("Adopt " + (("these parts: " + parts) if parts else "the whole alternative") + " from '"
+             + (src.get("branch_label") or src["title"]) + "'")[:480]
+    try:
+        p = store.add_proposal(sid, ev["id"], title, "you", None)
+    except Exception as ex:
+        raise HTTPException(400, str(ex))
+    return {"proposal": p, "provenance": {"from": src["id"], "artifact": fin and fin["id"]}}
 
 
 # ---------------------------------------------------------------- reviews bound to exact versions (09-Nov)
@@ -1144,7 +1314,45 @@ def inbox():
                if s["status"] in ("awaiting_confirmation", "paused", "interrupted")]
     props = [{**p, "session_title": title(p["session_id"])} for p in store.all_pending_proposals()]
     failed = [{**t, "session_title": title(t["session_id"])} for t in store.recent_failed_tasks(time.time() - 2 * 86400)]
-    return {"waiting": waiting, "proposals": props, "failed": failed, "count": len(waiting) + len(props) + len(failed)}
+    # 09-Nov: "Separate Decisions needed from Operational issues. Do not present every execution failure as something
+    # requiring my decision. Replace generic titles such as 'agy failed' with the task name, an understandable cause and
+    # the recommended next action."
+    decisions, operational = [], []
+    for w in waiting:
+        if w["status"] == "awaiting_confirmation":
+            decisions.append({"kind": "confirm", "session_id": w["session_id"], "title": w["title"],
+                              "why": "the plan needs more agent calls than your confirmation threshold", "next": "start or cancel"})
+        else:
+            operational.append({"kind": w["status"], "session_id": w["session_id"], "title": w["title"], "needs": "you",
+                                "why": "Agent Studio restarted while it ran" if w["status"] == "interrupted" else "you paused it",
+                                "next": "resume the remaining work" if w["status"] == "interrupted" else "resume"})
+    for p in props:
+        decisions.append({"kind": "proposal", "session_id": p["session_id"], "title": p.get("title") or "proposal",
+                          "session_title": p["session_title"], "proposal_id": p["id"], "why": "a proposal waits for your approval",
+                          "next": "approve or reject"})
+    since = time.time() - 2 * 86400
+    for sid in {x["session_id"] for x in failed} | {x["id"] for x in store.sessions(None, "all") if x["updated"] >= since}:
+        evs = store.events(sid)
+        last_user = max([e["seq"] for e in evs if e["type"] == "user.message"] or [0])
+        for e in evs:
+            if e["type"] == "decision.needed" and e["seq"] > last_user:
+                decisions.append({"kind": "agent_needs_decision", "session_id": sid, "title": title(sid),
+                                  "agent": (e.get("meta") or {}).get("agent"), "why": (e.get("meta") or {}).get("text"),
+                                  "next": "answer in the conversation", "seq": e["seq"]})
+    meta_by_task = {}
+    for f in failed:
+        ev = next((e for e in reversed(store.events(f["session_id"])) if e.get("task_id") == f["task_id"]
+                   and e["type"] == f"task.{f['status']}"), None)
+        m = (ev or {}).get("meta") or {}
+        t = store.task(f["task_id"]) or {}
+        operational.append({"kind": "failed_call", "session_id": f["session_id"], "title": f["session_title"],
+                            "task_id": f["task_id"], "agent": f["agent"], "role": t.get("role"), "status": f["status"],
+                            "needs": m.get("needs") or "you", "why": m.get("why") or f["status"],
+                            "next": m.get("next_action") or "retry it, or give it to another agent",
+                            "error": ((t.get("outcome") or {}).get("error") or "")[:200]})
+    need_you = sum(1 for o in operational if o.get("needs") == "you")
+    return {"waiting": waiting, "proposals": props, "failed": failed, "decisions": decisions, "operational": operational,
+            "count": len(decisions) + need_you, "decision_count": len(decisions), "operational_count": len(operational)}
 
 
 @app.get("/api/usage")

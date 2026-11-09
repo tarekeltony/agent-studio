@@ -19,7 +19,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from . import config, native, outside, recovery, reviews, router, taskstate
+from . import config, native, outside, recovery, reviews, router, scopes, taskstate
 from . import plan as planmod
 from .adapters import CallSpec
 
@@ -486,6 +486,9 @@ class SessionRunner:
                       "Before doing anything, check what already exists (files in your working folder, changes "
                       "already made). Continue from there; do not repeat an action that may already have happened. Say in "
                       "your answer what you found already done."]
+        pscope = scopes.for_project(config.app_settings(), s.get("project"))
+        if pscope:   # 09-Nov: the project's execution scope (what is enforced and what is only audited: scopes.py)
+            lines += ["", scopes.brief_block(pscope, s.get("project"))]
         if context:
             lines += ["", "## Context provided by the router (only what this task needs)", context]
         if updates:
@@ -553,12 +556,14 @@ class SessionRunner:
                      f"new {config.AGENT_LABEL[agent]} session; it knows this task only from the task state and "
                      "context Agent Studio gave it")})
         spec = CallSpec(agent=agent, brief=brief_json, task_id=task_id, caller=f"studio-{s['coordinator']}",
-                        perm_mode=perm, timeout_s=int(st["timeout_s"]), web=bool(st.get("web")),
-                        allow_mcp=list(st["allow_mcp"].get(agent) or []),
+                        perm_mode=perm, timeout_s=int(st["timeout_s"]),
+                        web=bool(st.get("web")) if not pscope or pscope.get("web") is None else bool(pscope["web"]),
+                        allow_mcp=list((pscope.get("mcp") or {}).get(agent) if pscope and agent in (pscope.get("mcp") or {})
+                                       else st["allow_mcp"].get(agent) or []),
                         sensitive_ok=self.sensitive_ok(),
                         boundary_ok=(config.BOUNDARY_STANDING_AUTH
                                      if config.app_settings().get("full_access_standing", True) else ""),
-                        external_ok=(s["settings"].get("external_authorization") or ""),
+                        external_ok=(s["settings"].get("external_authorization") or (pscope or {}).get("external") or ""),
                         resume_session=ns["resume"], budget_usd=st.get("claude_budget_usd") if agent == "claude" else None,
                         new_session_id=ns["new_id"], workspace=str(ns["folder"]), title=ns["title"],
                         no_native_history=ns["no_native"], model=am["model"], effort=am["effort"])
@@ -586,6 +591,11 @@ class SessionRunner:
             elif t in ("tool.started", "tool.completed", "runtime.denial", "runtime.error", "runtime.reasoning_step"):
                 if t == "tool.started":
                     self.audit_independence(agent, task_id, round, (e.get("summary") or "") + " " + str(e.get("output") or ""))
+                    out_paths = scopes.outside_paths(pscope, (e.get("summary") or "") + " " + str(e.get("output") or ""))
+                    if out_paths:     # observed, not prevented: full access can reach any folder (scopes.py)
+                        self.ev("scope.outside", task_id=task_id, round=round, sender=agent, meta={
+                            "agent": agent, "paths": out_paths, "project": s.get("project"),
+                            "note": "a tool call touched a path outside the project's working folders (reported, not blocked)"})
                 self.ev(t, kind="runtime", sender=agent, round=round, task_id=task_id,
                         meta={k: e.get(k) for k in ("tool", "tool_id", "status", "exit_code", "note")} | {"has_body": True},
                         body={"summary": e.get("summary", ""), "output": e.get("output", "")})
@@ -669,6 +679,10 @@ class SessionRunner:
                 "off in Settings, or start the conversation with an authorization, then send again.")})
             raise Halted()
         res = Result(task_id, agent, status, text, pr, env)
+        if pr.get("needs_decision"):   # 09-Nov: an agent reached the edge of its scope and needs Tarek
+            self.ev("decision.needed", task_id=task_id, round=round, sender=agent, meta={
+                "agent": agent, "text": str(pr.get("needs_decision"))[:600], "has_body": False,
+                "note": "the agent stopped at something only you can decide"})
         if (recovery.is_transient(status, env) and not text.strip() and not self.cancelled
                 and step_key.count("-auto") < recovery.AUTO_RETRY_LIMIT):
             # 09-Nov: a temporary connection or provider problem: one automatic retry after a short wait, then it is
@@ -2370,7 +2384,7 @@ class Manager:
         return self.runners[sid]
 
     def create(self, request, mode="auto", coordinator="auto", constraints="", acceptance="", attachments=(),
-               settings=None, sensitive=False, retention=None, title=None, confirmed=False):
+               settings=None, sensitive=False, retention=None, title=None, confirmed=False, start=True):
         st = copy.deepcopy({**config.DEFAULT_SETTINGS, **(settings or {})})
         route = router.decide(request, attachments, mode, coordinator, constraints, acceptance,
                               auto_join=bool(st.get("auto_join", True)),
@@ -2407,6 +2421,10 @@ class Manager:
         if (route.get("plan") or {}).get("explicit"):
             self.store.add_event(sid, "plan.understood", meta={**route["plan"], "pattern": route["pattern"],
                                  "note": "read from your request; correct it with a message if this is not what you meant"})
+        if not start:      # 09-Nov: the caller links it first (a branch), then calls begin()
+            self._pending_start = getattr(self, "_pending_start", {})
+            self._pending_start[sid] = (planned, int(st["confirm_calls"]), confirmed, route["pattern"])
+            return sid
         if planned > int(st["confirm_calls"]) and not confirmed:
             self.store.update_session(sid, status="awaiting_confirmation")
             self.store.add_event(sid, "confirmation.required", meta={
@@ -2415,6 +2433,17 @@ class Manager:
         else:
             self.runner(sid).start()
         return sid
+
+    def begin(self, sid):
+        """Start a conversation created with start=False (after the caller linked it, e.g. to its parent branch)."""
+        planned, threshold, confirmed, pattern = (getattr(self, "_pending_start", {}) or {}).pop(sid, (0, 1, True, ""))
+        if planned > threshold and not confirmed:
+            self.store.update_session(sid, status="awaiting_confirmation")
+            self.store.add_event(sid, "confirmation.required", meta={
+                "planned_calls": planned, "threshold": threshold, "estimate": self.store.time_estimate(pattern),
+                "note": "planned agent calls exceed your confirmation threshold; this is a call count, not a cost estimate"})
+        else:
+            self.runner(sid).start()
 
     def confirm(self, sid):
         s = self.store.session(sid)
