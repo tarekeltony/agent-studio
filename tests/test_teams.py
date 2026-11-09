@@ -184,6 +184,8 @@ def _keys(o):
 
 
 def test_export_scrubs_secrets_and_import_checks(tmp_path):
+    tmp_path = config.DATA / "uploads" / tmp_path.name     # 09-Nov: references must sit in an allowed folder
+    tmp_path.mkdir(parents=True, exist_ok=True)
     ref = tmp_path / "brand guide.txt"
     ref.write_text("Brand rules v1", encoding="utf-8")
     p = mkprofile(name="Pkg Writer", model="opus", references=[{"name": "Brand", "path": str(ref), "note": "rules"}],
@@ -251,6 +253,8 @@ def test_export_scrubs_secrets_and_import_checks(tmp_path):
 
 
 def test_import_restores_included_reference_content(tmp_path):
+    tmp_path = config.DATA / "uploads" / tmp_path.name     # 09-Nov: references must sit in an allowed folder
+    tmp_path.mkdir(parents=True, exist_ok=True)
     ref = tmp_path / "notes.md"
     ref.write_text("hello", encoding="utf-8")
     p = mkprofile(name="Ref Carrier", references=[{"name": "Notes", "path": str(ref)}])

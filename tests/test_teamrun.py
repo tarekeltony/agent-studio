@@ -1,7 +1,9 @@
 """Team runs on real agent calls (fixture adapter): workflow steps, review loops, communication rules, decisions,
 pinned versions, temporary specialists, member replacement, programs with contracts, the blind arena (09-Nov-2026).
 Run: cd tests && python -m pytest -q -p no:cacheprovider test_teamrun.py"""
+import json
 import time
+from pathlib import Path
 
 from test_studio import H, c, events, server  # noqa: F401
 from studio import config
@@ -339,3 +341,21 @@ def test_a_team_with_markup_in_step_ids_or_route_names_is_refused():
     r = c.post("/api/teams", json={"data": {"name": "Injected 2", "members": [{"id": "a", "profile_id": w, "role": "w"}],
                                             "workflow": bad2}}, headers=H)
     assert r.status_code == 400 and "step ids" in r.text
+
+
+def test_packages_never_read_or_point_at_files_outside_the_allowed_folders(tmp_path):
+    import os
+    secret = Path(os.path.expanduser("~")) / ".ssh" / "id_rsa_fixture_never_created"
+    outside = tmp_path / "notes.md"
+    outside.write_text("OUTSIDE-FILE-MARKER", encoding="utf-8")
+    pid = profile("Ref Writer", "claude", references=[{"name": "key", "path": str(secret)},
+                                                       {"name": "notes", "path": str(outside)}])
+    t = team("Ref team", [{"id": "a", "profile_id": pid, "role": "writer"}], leader="a")
+    pkg = ok(c.get(f"/api/teams/{t['id']}/export?include_refs=1", headers=H))
+    assert "OUTSIDE-FILE-MARKER" not in json.dumps(pkg) and not (pkg.get("references") or {})
+    # a package pointing a member at a secret: imported, but the path is removed and reported
+    pkg2 = json.loads(json.dumps(pkg))
+    rep = ok(c.post("/api/teams/import", json={"package": pkg2, "dry_run": False}, headers=H))
+    assert {r["why"] for r in rep["reference_paths_removed"]} >= {"inside a hidden settings folder"}
+    prof = ok(c.get(f"/api/profiles/{rep['created']['profiles'][next(iter(rep['created']['profiles']))]}", headers=H))
+    assert all(not r.get("path") for r in prof["references"])

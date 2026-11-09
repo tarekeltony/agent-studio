@@ -567,6 +567,38 @@ def _local_path(p):
     return Path(os.path.expanduser(p)) if p else None
 
 
+SECRET_FILE_RX = re.compile(r"^id_[a-z0-9]+|\.(pem|key|pfx|p12|ppk|kdbx|keychain)$|^\.env|credential|secret|password|token|cookie",
+                            re.I)
+
+
+def ref_allowed(p):
+    """(ok, why): may this reference file be read into a package, or kept from one? Only files inside the folders Tarek
+    allowed for attachments (Settings > Access), the app's uploads and its own team_refs folder; never a hidden
+    settings folder under the home folder (.ssh, .aws, .claude, ...) and never a key or credential file
+    (09-Nov security review: an imported package could otherwise point a member, or a later export, at a secret)."""
+    try:
+        rp = Path(os.path.expanduser(str(p))).resolve()
+    except (OSError, ValueError):
+        return False, "not a usable path"
+    try:
+        rel = rp.relative_to(config.HOME.resolve())
+        if any(part.startswith(".") for part in rel.parts[:-1]):
+            return False, "inside a hidden settings folder"
+    except ValueError:
+        pass
+    if SECRET_FILE_RX.search(rp.name):
+        return False, "looks like a key or credential file"
+    roots = [config.DATA / "team_refs", config.DATA / "uploads"] + [Path(r) for r in
+                                                                     (config.app_settings().get("approved_roots") or [])]
+    for root in roots:
+        try:
+            rp.relative_to(Path(root).resolve())
+            return True, ""
+        except (OSError, ValueError):
+            continue
+    return False, "outside the folders allowed for attachments (Settings > Access)"
+
+
 def scrub(obj, path="", found=None):
     """A deep copy with every secret-looking key removed and secret-looking values masked. Returns (clean, found)."""
     found = [] if found is None else found
@@ -944,6 +976,11 @@ class Teams:
                     continue
                 lp = _local_path(path)
                 entry = {"name": r.get("name", ""), "path": path, "included": False, "sha256": None, "found": False}
+                ok, why = ref_allowed(path)
+                if not ok:              # never read: not hashed, not embedded
+                    entry["note"] = "not included: " + why
+                    refs[path] = entry
+                    continue
                 try:
                     if lp and lp.is_file():
                         entry["found"] = True
@@ -1083,14 +1120,19 @@ class Teams:
         for rp in (pkg.get("requirements") or {}).get("reference_files") or []:
             if isinstance(rp, dict) and rp.get("path") and rp["path"] not in ref_paths:
                 ref_paths.append(rp["path"])
-        restore_refs = {}
+        restore_refs, dropped = {}, set()
+        report["reference_paths_removed"] = []
         for path in ref_paths:
             lp = _local_path(path)
-            exists = bool(lp and lp.is_file())
-            if not exists and path not in included:
-                report["missing_reference_files"].append(path)
+            ok, why = ref_allowed(path)
+            exists = bool(ok and lp and lp.is_file())
+            if path in included and not exists:
+                restore_refs[path] = included[path]     # written into this app's own team_refs folder only
             elif not exists:
-                restore_refs[path] = included[path]
+                dropped.add(path)                       # a member is never pointed at a file outside the allowed folders
+                report["missing_reference_files"].append(path)
+                if not ok:
+                    report["reference_paths_removed"].append({"path": path, "why": why})
         report["missing_providers"] = sorted(missing_prov)
         report["unavailable_models"] = list(unavail.values())
         report["unverified_models"] = list(unverified.values())
@@ -1160,6 +1202,8 @@ class Teams:
             for r in refs or []:
                 if isinstance(r, dict) and r.get("path") in relocated:
                     r["path"] = relocated[r["path"]]
+                elif isinstance(r, dict) and r.get("path") in dropped:
+                    r["path"] = ""
         id_map = {}
         for old_id, fields in new_profiles:      # models were already mapped by check_model
             relocate(fields.get("references"))
