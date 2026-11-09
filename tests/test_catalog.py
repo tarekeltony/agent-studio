@@ -93,9 +93,12 @@ def test_agent_text_is_fenced_and_token_shaped_secrets_make_it_restricted(tmp_pa
     pii = finished(f"Pii {u}", "Clean the file")
     st.add_artifact(pii, None, "claude", "list.xlsx", 1, tmp_path / "list.xlsx", "sha", 1, "", True, "agent file")
     catalog.sync(st, tmp_path)
-    for x in (key, jwt, pii):
+    for x in (key, jwt):
         txt = (tmp_path / "summaries" / f"{x}.md").read_text(encoding="utf-8")
         assert "Restricted Agent Studio conversation" in txt and "sk-a1B2" not in txt and "eyJhbGci" not in txt
+    # the coarse pii flag alone does not restrict (it trips on dates in names); only the file name is written, never content
+    txt = (tmp_path / "summaries" / f"{pii}.md").read_text(encoding="utf-8")
+    assert "Restricted" not in txt and "list.xlsx" in txt
 
 
 def test_a_sensitive_word_late_in_a_long_answer_still_makes_it_restricted(tmp_path):
