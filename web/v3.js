@@ -1501,17 +1501,41 @@ async function releaseHold() {
   await sendMessage();
   renderComposer();
 }
+async function uploadFiles(files, refocus = false) {
+  for (const f of files) {
+    const fd = new FormData(); fd.append('file', f, f.name);
+    try { const r = await api('/api/uploads', { method: 'POST', body: fd }); (S.sid ? S.msgAtts : S.newAtts).push(r); } catch (e) { toast(e.message, true); }
+  }
+  if (S.sid) renderComposer(); else { renderNewBox(); previewRoute(); }
+  const b = refocus && $('box'); if (b) { b.focus(); b.selectionStart = b.selectionEnd = b.value.length; }
+}
 function pickFiles() {
   const inp = document.createElement('input'); inp.type = 'file'; inp.multiple = true;
-  inp.onchange = async () => {
-    for (const f of inp.files) {
-      const fd = new FormData(); fd.append('file', f);
-      try { const r = await api('/api/uploads', { method: 'POST', body: fd }); (S.sid ? S.msgAtts : S.newAtts).push(r); } catch (e) { toast(e.message, true); }
-    }
-    if (S.sid) renderComposer(); else { renderNewBox(); previewRoute(); }
-  };
+  inp.onchange = () => uploadFiles([...inp.files]);
   inp.click();
 }
+// 09-Nov (Tarek: "لصق الصور من خلال ctrl v لا يعمل"): a picture pasted into the message box becomes an attachment.
+// Only when the clipboard holds no text: cells copied from Excel or Word carry a picture of themselves too, and there
+// the text is what Tarek means to paste.
+let pasteN = 0;
+function pastedPictures(cd) {
+  if (!cd || (cd.getData('text/plain') || '').trim()) return [];
+  const d = new Date(), two = (n) => String(n).padStart(2, '0');
+  const stamp = `${d.getFullYear()}${two(d.getMonth() + 1)}${two(d.getDate())}-${two(d.getHours())}${two(d.getMinutes())}${two(d.getSeconds())}`;
+  return [...(cd.items || [])].filter((it) => it.kind === 'file' && /^image\//.test(it.type)).map((it) => {
+    const f = it.getAsFile(); if (!f) return null;
+    const ext = (it.type.split('/')[1] || 'png').replace('jpeg', 'jpg').replace(/[^a-z0-9]/g, '') || 'png';
+    return new File([f], `pasted-${stamp}-${++pasteN}.${ext}`, { type: it.type });   // local time; the number keeps names apart
+  }).filter(Boolean);
+}
+document.addEventListener('paste', (ev) => {
+  if (!ev.target || ev.target.id !== 'box') return;
+  const pics = pastedPictures(ev.clipboardData);
+  if (!pics.length) return;
+  ev.preventDefault(); keepDraft();
+  toast(pics.length === 1 ? 'بنرفع الصورة…' : 'بنرفع الصور…');
+  uploadFiles(pics, true);
+});
 async function sendSteer() {
   const text = $('box').value.trim();
   if (!text) { toast('اكتب الاتجاه الجديد الأول، وبعدين دوس «وجّه».', true); return; }

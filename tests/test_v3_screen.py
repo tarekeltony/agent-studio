@@ -3,7 +3,7 @@ default Arabic screen, every action of the earlier screens still reachable throu
 model built only from recorded events (positions, hand-offs and files come from the event log, nothing is invented)."""
 import re
 
-from test_studio import c, server  # noqa: F401  (same app, same temp data, same token)
+from test_studio import H, c, server  # noqa: F401  (same app, same temp data, same token)
 
 
 def test_v3_served_with_token_and_no_inline_script():
@@ -80,6 +80,19 @@ def test_sending_empties_the_box_even_when_the_composer_is_kept():
     for fn in ("async function sendMessage()", "async function sendSteer()"):
         body = js.split(fn)[1].split("\nasync function ")[0].split("\nfunction ")[0]
         assert "clearBox();" in body and "S.draft = ''" not in body, fn
+
+
+def test_a_pasted_picture_becomes_an_attachment():
+    """09-Nov ("لصق الصور من خلال ctrl v لا يعمل داخل التطبيق"): the box took text only. A paste holding pictures and no
+    text uploads them like the attach button; text (cells from Excel carry a picture too) still pastes as text."""
+    js = c.get("/static/v3.js").text
+    paste = js.split("document.addEventListener('paste'")[1].split("\n});")[0]
+    assert "ev.target.id !== 'box'" in paste and "ev.preventDefault()" in paste and "uploadFiles(" in paste
+    pics = js.split("function pastedPictures(cd) {")[1].split("\n}")[0]
+    assert "getData('text/plain')" in pics and "image" in pics
+    assert "uploadFiles([...inp.files])" in js                       # the attach button uses the same upload path
+    r = c.post("/api/uploads", files={"file": ("pasted-20261109-085733-1.png", b"\x89PNG\r\n", "image/png")}, headers=H)
+    assert r.status_code == 200 and r.json()["name"] == "pasted-20261109-085733-1.png"
 
 
 def test_event_text_is_stored_before_the_event_is_visible():
