@@ -70,9 +70,14 @@ def build(store, sid, upto=None):
     return st
 
 
-def forget(sid):
+def forget(sid=None):
+    """Drop the cached state (one conversation, or all when sid is None). Called when content is deleted or cleared, so
+    no copy of a purged conversation stays in memory (security review, 09-Nov)."""
     with _cache_lock:
-        _cache.pop(sid, None)
+        if sid is None:
+            _cache.clear()
+        else:
+            _cache.pop(sid, None)
 
 
 def _build(store, sid, upto):

@@ -19,7 +19,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from . import config, native, outside, router, taskstate
+from . import config, native, outside, recovery, router, taskstate
 from . import plan as planmod
 from .adapters import CallSpec
 
@@ -362,6 +362,14 @@ class SessionRunner:
                   allow_consult=allow_consult, follow_up=follow_up, thread=thread, perm_override=perm_override, voice=voice,
                   chat=chat)
         reuse = self.store.find_step(self.sid, step_key)
+        if reuse and not follow_up and reuse["status"] == "failed":
+            # 09-Nov: "Resume remaining work" runs a FAILED step again (it is remaining work), at most twice in all, so a
+            # step that keeps failing becomes Tarek's decision instead of a loop. Completed and blocked steps are reused.
+            fails = sum(1 for t in self.store.tasks(self.sid) if t["step_key"] == step_key and t["status"] == "failed")
+            if fails < 2:
+                self.ev("checkpoint.rerun_failed", task_id=reuse["id"], round=round, meta={
+                    "agent": agent, "step": step_key, "note": "this step failed before; it is remaining work, so it runs again"})
+                reuse = None
         if reuse and not follow_up:
             io = self.store.task_io(self.sid, reuse["id"])
             if io and io.get("result") is not None:
@@ -432,6 +440,14 @@ class SessionRunner:
             else:
                 lines += ["", "## Your earlier conversation with Tarek outside Agent Studio (from your own history)",
                           f"Continue from where it stopped.{where}", outside.context_text(agent, cn.get("id") or "")]
+        if prior and retry_brief is None:
+            # an earlier attempt of this exact step was interrupted with an unknown outcome: it may have done part of the
+            # work. Reconcile before repeating anything (Tarek, 09-Nov).
+            lines += ["", "## An earlier attempt of this step was interrupted",
+                      "Agent Studio stopped while an earlier attempt of this same step was running, so its outcome is "
+                      "unknown. Before doing anything, check what already exists (files in your working folder, changes "
+                      "already made). Continue from there; do not repeat an action that may already have happened. Say in "
+                      "your answer what you found already done."]
         if context:
             lines += ["", "## Context provided by the router (only what this task needs)", context]
         if updates:
@@ -594,8 +610,10 @@ class SessionRunner:
                     meta={"status": status, "self_reported_status": pr.get("status"), "observed": observed, "role": role,
                           "has_body": True},
                     body={"text": text, "peer_result": pr})
+        fk = recovery.failure_kind(status, env, quota=bool(quota))
         self.ev(f"task.{status}", task_id=task_id, round=round, sender="router", meta={
             "agent": agent, "observed": observed, "self_reported_status": pr.get("status"),
+            "needs": fk["needs"], "why": fk["why"], "next_action": fk["next"],
             "note": {"completed": "process ended and the agent reported done (self-report; not yet verified)",
                      "partial": "answer incomplete or without the result contract",
                      "blocked": "refused before or during execution (permission, boundary or missing tool)",
@@ -613,6 +631,20 @@ class SessionRunner:
                 "off in Settings, or start the conversation with an authorization, then send again.")})
             raise Halted()
         res = Result(task_id, agent, status, text, pr, env)
+        if (recovery.is_transient(status, env) and not text.strip() and not self.cancelled
+                and step_key.count("-auto") < recovery.AUTO_RETRY_LIMIT):
+            # 09-Nov: a temporary connection or provider problem: one automatic retry after a short wait, then it is
+            # Tarek's decision (bounded; never a loop)
+            self.ev("retry.auto", task_id=task_id, round=round, meta={
+                "agent": agent, "step": step_key, "wait_s": recovery.AUTO_RETRY_WAIT_S,
+                "note": f"{config.AGENT_LABEL[agent]} hit a temporary problem ({short_error(env) or 'connection'}); "
+                        f"Agent Studio tries once more in {recovery.AUTO_RETRY_WAIT_S} s"})
+            t_end = time.time() + recovery.AUTO_RETRY_WAIT_S
+            while time.time() < t_end and not self.cancelled:
+                time.sleep(0.3)
+            if not self.cancelled:
+                return self.call(agent, role, msg_type, task, round, f"{step_key}-auto1", avoid=avoid, force=force,
+                                 retry_brief=retry_brief, retry_of=task_id if retry_brief is not None else retry_of, **kw)
         if quota and not text.strip() and not force:      # a retry Tarek aimed at this agent stays with it
             sub = self.substitute(agent, role, avoid)
             self.ev("agent.unavailable", task_id=task_id, round=round, meta={"agent": agent, "until": quota["until"],
@@ -1085,9 +1117,24 @@ class SessionRunner:
         for t in lost:
             self.store.update_task(t, status="interrupted")
         self.paused = False
+        requeued = []
+        if self.s["status"] == "interrupted" and not self.busy:
+            # 09-Nov: messages Tarek sent that no agent received before the restart (the queue lived in memory) are
+            # queued again, so "Resume remaining work" does not lose them
+            with self.lock:
+                have = {m["event_seq"] for m in self.inbox}
+                for m in recovery.undelivered(self.store, self.sid):
+                    if m["event_seq"] not in have:
+                        self.inbox.append(m)
+                        requeued.append(m["event_seq"])
         self.ev("control.resumed", sender="you", meta={
             "checkpoint": {"completed_steps": sorted({t["step_key"] for t in tasks if t["status"] in ("completed", "partial")}),
-                           "still_running": running, "marked_interrupted": lost}})
+                           "still_running": running, "marked_interrupted": lost,
+                           "uncertain": sorted({t["step_key"] for t in tasks if t["status"] == "interrupted"}),
+                           "failed_to_rerun": sorted({t["step_key"] for t in tasks if t["status"] == "failed"}),
+                           "messages_requeued": requeued},
+            "note": "remaining work resumes: completed steps are reused, failed steps run again, interrupted steps are "
+                    "checked first"})
         if self.s["status"] in ("interrupted", "paused") and not self.busy:
             self.start()
         elif self.busy:
@@ -2277,6 +2324,36 @@ class Manager:
                 if t["status"] not in ("running", "queued"):
                     continue
                 pid = (t["outcome"] or {}).get("pid")
+                # 09-Nov: reconcile before anything is repeated: the call may have finished inside the agent's own CLI
+                # after the studio stopped. Its own transcript is the evidence (never an invented answer).
+                text = (recovery.recovered_answer(t["agent"], t.get("runtime_session"), t.get("started"))
+                        if s["content_available"] and t["status"] == "running" else None)
+                if text:
+                    pr = {}
+                    m = CONTRACT_BLOCK.search(text)
+                    if m:
+                        try:
+                            pr = json.loads(m.group(0).strip("`").replace("peer-result", "", 1))
+                        except ValueError:
+                            pr = {}
+                    st_ = "completed" if pr.get("status") == "done" else "partial"
+                    self.store.put_task_io(s["id"], t["id"], result={"text": text, "peer_result": pr})
+                    self.store.update_task(t["id"], status=st_, ended=time.time(),
+                                           outcome={**(t["outcome"] or {}), "recovered": "from the agent's own history"})
+                    self.store.add_event(s["id"], "agent.message", kind="agent", sender=t["agent"], task_id=t["id"],
+                                         round=t["round"], msg_type="response", observed=False,
+                                         meta={"status": st_, "role": t["role"], "recovered": True, "has_body": True},
+                                         body={"text": text, "peer_result": pr})
+                    self.store.add_event(s["id"], "checkpoint.recovered", task_id=t["id"], meta={
+                        "agent": t["agent"], "step": t["step_key"],
+                        "note": f"{config.AGENT_LABEL[t['agent']]} finished this step in its own history after Agent Studio "
+                                "stopped; its answer was read back from there, so the step is not run again"})
+                    notes.append(f"{t['id']}: reconciled from {config.AGENT_LABEL[t['agent']]}'s own history (finished)")
+                    continue
+                self.store.add_event(s["id"], "checkpoint.uncertain", task_id=t["id"], meta={
+                    "agent": t["agent"], "step": t["step_key"],
+                    "note": "outcome unknown: Agent Studio stopped while this step ran and no finished answer was found in "
+                            "the agent's own history. If it runs again, the agent is told to check what already exists first"})
                 found = self.find_log(t["id"])
                 if found:
                     notes.append(f"{t['id']}: ask_peer logged '{found.get('task_status')}' after the studio stopped; "

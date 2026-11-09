@@ -69,6 +69,10 @@ class FakeHandle:
                                           'reached. Please upgrade your subscription to increase your limits. Resets in '
                                           '120h39m44s.","code":429}'}
             return
+        if f"[fixture:transient-{s.agent}]" in obj and "auto1" not in s.task_id:   # a provider hiccup, gone on retry
+            self.result = {"transport": "exit_1", "task_status": "unreported", "result_text": "",
+                           "stderr_tail": "FIXTURE: 503 Service Unavailable (upstream overloaded)"}
+            return
         if "[fixture:fail]" in obj or f"[fixture:fail-{s.agent}]" in obj:
             self.result = {"transport": "exit_1", "task_status": "unreported", "result_text": "", "stderr_tail": "FIXTURE failure"}
             return

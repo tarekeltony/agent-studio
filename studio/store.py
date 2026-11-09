@@ -186,6 +186,16 @@ class Store:
             self.meta.commit()
             self.content.commit()
             self.mem.pop(sid, None)
+        self._forget_derived(sid)
+
+    @staticmethod
+    def _forget_derived(sid=None):
+        """Purge in-memory copies derived from content (the task-state cache) along with the content itself."""
+        try:
+            from . import taskstate
+            taskstate.forget(sid)
+        except Exception:
+            pass
 
     def clear_content(self, sid=None):
         """Removes conversation content but keeps metadata (history then shows 'content not retained')."""
@@ -199,6 +209,7 @@ class Store:
                     self.content.execute(f"DELETE FROM {t}")
                 self.mem.clear()
             self.content.commit()
+        self._forget_derived(sid)
 
     # ---------------------------------------------------------------- content helpers
     def _put(self, sid, table, key, body):
