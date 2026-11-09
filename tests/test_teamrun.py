@@ -356,6 +356,16 @@ def test_packages_never_read_or_point_at_files_outside_the_allowed_folders(tmp_p
     # a package pointing a member at a secret: imported, but the path is removed and reported
     pkg2 = json.loads(json.dumps(pkg))
     rep = ok(c.post("/api/teams/import", json={"package": pkg2, "dry_run": False}, headers=H))
-    assert {r["why"] for r in rep["reference_paths_removed"]} >= {"inside a hidden settings folder"}
+    assert {r["why"] for r in rep["reference_paths_removed"]} >= {"inside a hidden settings folder or a hidden file"}
     prof = ok(c.get(f"/api/profiles/{rep['created']['profiles'][next(iter(rep['created']['profiles']))]}", headers=H))
     assert all(not r.get("path") for r in prof["references"])
+
+
+def test_dotfiles_in_home_and_home_as_a_root_are_never_allowed(monkeypatch):
+    import os
+    from studio import teams as T
+    home = os.path.expanduser("~")
+    assert not T.ref_allowed(os.path.join(home, ".netrc"))[0]
+    monkeypatch.setattr(config, "app_settings", lambda: {"approved_roots": [home]})
+    ok_, why = T.ref_allowed(os.path.join(home, "Documents", "brand.docx"))
+    assert not ok_ and "outside" in why

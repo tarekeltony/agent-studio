@@ -580,19 +580,19 @@ def ref_allowed(p):
         rp = Path(os.path.expanduser(str(p))).resolve()
     except (OSError, ValueError):
         return False, "not a usable path"
-    try:
-        rel = rp.relative_to(config.HOME.resolve())
-        if any(part.startswith(".") for part in rel.parts[:-1]):
-            return False, "inside a hidden settings folder"
-    except ValueError:
-        pass
+    if any(part.startswith(".") for part in rp.parts):      # hidden folder or dotfile anywhere (.ssh, .netrc, .git)
+        return False, "inside a hidden settings folder or a hidden file"
     if SECRET_FILE_RX.search(rp.name):
         return False, "looks like a key or credential file"
+    home = config.HOME.resolve()
     roots = [config.DATA / "team_refs", config.DATA / "uploads"] + [Path(r) for r in
                                                                      (config.app_settings().get("approved_roots") or [])]
     for root in roots:
         try:
-            rp.relative_to(Path(root).resolve())
+            rr = Path(root).resolve()
+            if rr == home or rr in home.parents:              # the whole home folder (or a drive) is never a root
+                continue
+            rp.relative_to(rr)
             return True, ""
         except (OSError, ValueError):
             continue
