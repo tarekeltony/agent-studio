@@ -75,3 +75,25 @@ def test_health_and_outside_handle_hermes():
 def test_status_endpoint_is_plain():
     st = c.get("/api/hermes", headers=H).json()
     assert set(st) == {"installed", "enabled", "ready"} and all(isinstance(v, bool) for v in st.values())
+
+
+def test_settings_offer_hermes_models_from_its_own_catalog(tmp_path, monkeypatch):
+    """10-Nov: Settings and per-conversation pickers list the models of Hermes' configured provider; its own default
+    model and effort come from its config.yaml."""
+    home = tmp_path / "hermes"
+    (home / "bin").mkdir(parents=True)
+    (home / "config.yaml").write_text("model:\n  default: gpt-x-sol\n  provider: openai-codex\nagent:\n  max_turns: 90\n"
+                                      "  reasoning_effort: high\n", encoding="utf-8")
+    (home / "provider_models_cache.json").write_text(
+        '{"openai-codex": {"models": ["gpt-x-sol", "gpt-x-luna", "bad id!"]}, "anthropic": {"models": ["other"]}}',
+        encoding="utf-8")
+    monkeypatch.setattr(config, "HERMES_BIN", home / "bin" / "hermes.exe")
+    e = models._hermes_entry()
+    assert e["own_model"] == "gpt-x-sol" and e["own_effort"] == "high" and e["provider"] == "openai-codex"
+    assert [m["id"] for m in e["models"]] == ["gpt-x-sol", "gpt-x-luna"]      # only its provider, only valid ids
+
+
+def test_a_chosen_model_and_effort_reach_the_hermes_call():
+    from studio import server as S
+    st = S.clean_settings({"agent_models": {"hermes": {"model": "gpt-6-luna", "effort": "low"}}})
+    assert st["agent_models"]["hermes"] == {"model": "gpt-6-luna", "effort": "low"}

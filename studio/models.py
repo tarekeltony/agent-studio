@@ -106,20 +106,35 @@ def _agy_entry():
 
 
 def _hermes_entry():
-    """Hermes runs the model in its own config (hermes/config.yaml under LOCALAPPDATA, model.default) unless a call
-    passes -m. No model list is fetched: any id Hermes' provider accepts can be typed."""
-    cur, eff = None, None
+    """Hermes runs the model in its own config (hermes/config.yaml under LOCALAPPDATA: model.default, model.provider,
+    agent.reasoning_effort) unless a call passes -m / --reasoning (10-Nov: Settings and per-conversation choices do).
+    The list is Hermes' own cached catalog for its CONFIGURED provider (provider_models_cache.json), so every choice
+    runs on the same account Hermes already uses; switching provider stays in Hermes itself."""
+    home = config.HERMES_BIN.parent.parent
+    cur = eff = prov = None
+    models = []
     try:
-        txt = (config.HERMES_BIN.parent.parent / "config.yaml").read_text(encoding="utf-8")
-        m = re.search(r"^model:\s*\n(?:[ \t]+.*\n)*?[ \t]+default:\s*([^\s#]+)", txt, re.M)
-        cur = m.group(1) if m else None
-        e = re.search(r"^[ \t]+reasoning_effort:\s*(\w+)", txt, re.M)
+        txt = (home / "config.yaml").read_text(encoding="utf-8")
+        block = re.search(r"^model:\s*\n((?:[ \t]+.*\n?)*)", txt, re.M)
+        body = block.group(1) if block else ""
+        m = re.search(r"^[ \t]+default:\s*([^\s#]+)", body, re.M)
+        p = re.search(r"^[ \t]+provider:\s*([^\s#]+)", body, re.M)
+        cur, prov = (m.group(1) if m else None), (p.group(1) if p else None)
+        e = re.search(r"^agent:\s*\n(?:[ \t]+.*\n)*?[ \t]+reasoning_effort:\s*(\w+)", txt, re.M)
         eff = e.group(1).lower() if e and e.group(1).lower() in EFFORTS else None
     except Exception:
         pass
-    return {"own_model": cur, "own_effort": eff, "models": [], "efforts": EFFORTS,
+    try:
+        cache = json.loads((home / "provider_models_cache.json").read_text(encoding="utf-8"))
+        for mid in (cache.get(prov) or {}).get("models") or []:
+            if isinstance(mid, str) and MODEL_RX.match(mid):
+                models.append({"id": mid, "label": mid})
+    except Exception:
+        pass
+    return {"own_model": cur, "own_effort": eff, "models": models, "efforts": EFFORTS,
             "default_model": cur or "Hermes' own default", "default_effort": eff or "Hermes' own default",
-            "source": "Hermes config.yaml (model.default); effort is Hermes' own setting"}
+            "provider": prov,
+            "source": f"Hermes' model catalog for its provider ({prov or 'unknown'}); effort is passed as --reasoning"}
 
 
 def catalog():
