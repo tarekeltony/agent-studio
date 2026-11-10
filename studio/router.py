@@ -101,16 +101,16 @@ def members(route, sensitive=False, native_auth="", ephemeral=False):
     without keeping their own history, so a sensitive conversation without written authorization leaves them out.
     Hermes (Tarek, 10-Nov) is a core member: a conversation that had all three earlier core agents gets it too.
     DeepSeek (Tarek, 10-Nov): while it is turned on, it is a member of every conversation that has all the core agents,
-    and never of a sensitive or memory-only one."""
+    sensitive and memory-only ones included (same permissions as the others)."""
     m = list(route.get("members") or config.AGENTS)
     if all(a in m for a in ("claude", "codex", "agy")):   # 10-Nov: Hermes joined the core after these were stored
         m += [a for a in config.AGENTS if a not in m]
-    if sensitive or ephemeral or not config.deepseek_status()["ready"]:
+    if not config.deepseek_status()["ready"]:
         m = [a for a in m if a not in config.OPTIONAL_AGENTS]
     elif all(a in m for a in config.AGENTS):
         m += [a for a in config.OPTIONAL_AGENTS if a not in m]
     if sensitive and not native_auth:   # agy, Hermes and Kimi (10-Nov) cannot run without keeping their own history
-        m = [a for a in m if a not in ("agy", "hermes", "kimi")]
+        m = [a for a in m if a not in ("agy", "hermes", "kimi", "deepseek")]
     elif "agy" not in m and any("agy is left out" in r for r in route.get("reasons") or []):
         m.append("agy")      # left out only for history; now authorized (Tarek's standing choice, 02-Nov): back in
     return m
@@ -139,7 +139,7 @@ def decide(request, attachments=(), mode="auto", coordinator="auto", constraints
     cap, hits = capability(text)
     # the agents this conversation can use: the three core ones, plus DeepSeek when it is turned on and the conversation
     # is not private (sensitive or memory-only). Tarek, 10-Nov: it works with the others and gives its own view.
-    pool = list(config.AGENTS) + ([] if private or not config.deepseek_status()["ready"] else list(config.OPTIONAL_AGENTS))
+    pool = list(config.AGENTS) + ([] if not config.deepseek_status()["ready"] else list(config.OPTIONAL_AGENTS))
     roles = {**DEFAULT_ROLES, **{k: v for k, v in (roles or {}).items() if k in DEFAULT_ROLES and v in pool}}
     unavailable = [a for a in (unavailable or ()) if a in pool]
     mats = material(attachments)

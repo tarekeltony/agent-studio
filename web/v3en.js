@@ -11,7 +11,7 @@ const FIXTURE = document.querySelector('meta[name=studio-fixture]').content === 
 const AGENTS = ['claude', 'codex', 'agy', 'hermes', 'kimi'];   // Hermes and Kimi: full members (10-Nov)
 const LABEL = { claude: 'Claude', codex: 'Codex', agy: 'agy', deepseek: 'DeepSeek', hermes: 'Hermes', kimi: 'Kimi', you: 'You', all: 'Everyone', router: 'Agent Studio' };
 const INI = { claude: 'C', codex: 'X', agy: 'A', deepseek: 'D', hermes: 'H', kimi: 'K', you: 'T' };
-// 10-Nov: DeepSeek is optional: only when turned on with a saved key, and never in a sensitive or memory-only conversation
+// 10-Nov: DeepSeek is optional (turned on with a saved key); while on it has the same permissions as the others
 const DSERR = { deepseek_private: 'DeepSeek never joins sensitive or memory only conversations.', deepseek_off: 'DeepSeek is off; turn it on in Settings > Advanced.',
   deepseek_nokey: 'The DeepSeek key is not saved on this computer yet.', deepseek_missing: 'DeepSeek is not installed on this computer.' };
 function dsOk(s) { return !!(S.ds && S.ds.ready) && !(s && (s.sensitive || s.retention === 'ephemeral')); }
@@ -683,7 +683,7 @@ function optionsHtml() {
   const o = S.newOpts || (S.newOpts = defaultOpts());
   return `<div class="options" id="optsPanel">
     <label>How they work together${selHtml('optMode', o.mode, [['auto', 'Auto (recommended)'], ['group', 'Group chat: everyone replies'], ['direct', 'One agent replies'], ['discussion', 'Discussion'], ['review', 'Independent review'], ['team', 'Split into workstreams']])}</label>
-    <label>Who writes the final answer${selHtml('optCoord', o.coordinator, [['auto', 'Auto'], ['claude', 'Claude'], ['codex', 'Codex'], ['agy', 'agy'], ['hermes', 'Hermes'], ['kimi', 'Kimi'], ...(dsOk(null) && !o.sensitive ? [['deepseek', 'DeepSeek']] : [])])}</label>
+    <label>Who writes the final answer${selHtml('optCoord', o.coordinator, [['auto', 'Auto'], ['claude', 'Claude'], ['codex', 'Codex'], ['agy', 'agy'], ['hermes', 'Hermes'], ['kimi', 'Kimi'], ...(dsOk(null) ? [['deepseek', 'DeepSeek']] : [])])}</label>
     <label>Max rounds<input id="optRounds" type="number" min="1" max="99" placeholder="From your request, otherwise 2" value="${esc(o.rounds)}"></label>
     <label>Project${selHtml('optProject', o.project || '', [['', 'No project'], ...projects().map((x) => [x.name, x.name])])}</label>
     <label>Most calls per message<input id="optCap" type="number" min="1" max="80" placeholder="${esc((S.appSt && S.appSt.max_calls_hard) || 40)}" value="${esc(o.cap || '')}"></label>
@@ -1802,7 +1802,7 @@ function num(path, val, min, max, unit) {
 function dsHelp() {
   const d = S.ds || {};
   const st = !d.installed ? 'Not installed on this computer.' : !d.key ? 'The key is not saved yet.' : 'Installed, and the key is saved.';
-  return `It works only when you call it by name (@DeepSeek) or pick it, in its own folder without full access, and it never joins a sensitive conversation or receives data that looks confidential. Its data goes to DeepSeek servers. ${st}`;
+  return `While it is on with its key saved, it works with the same permissions as the other members: full access and all its tools, sensitive conversations included. Its data goes to DeepSeek servers. ${st}`;
 }
 function renderSettings() {
   const v = $('vSettings'); if (!v || !S.set) return;
@@ -1868,7 +1868,7 @@ function renderSettings() {
       <div class="set-row"><div class="set-txt"><b>Teams you build yourself</b><span>Agent profiles with roles, models and tools, and teams with a structure and workflow steps that actually run.</span></div><button class="tbtn" type="button" data-act="openteams">Open teams</button></div>`,
     advanced: `${sw('web', d.web !== false, 'Web search for agents', 'The project can close it for its conversations.')}
       ${sw('resume_sessions', d.resume_sessions !== false, 'The agent continues its same session', 'Claude and agy continue their session in the same conversation when possible; Codex always starts a new session.')}
-      ${sw('auto_join', d.auto_join !== false, 'All agents in every conversation', 'Short messages go to the group chat. DeepSeek joins them when it is on, except in sensitive conversations.')}
+      ${sw('auto_join', d.auto_join !== false, 'All agents in every conversation', 'Short messages go to the group chat. DeepSeek joins them when it is on.')}
       ${sw('chat_parallel_open', d.chat_parallel_open !== false, 'The open question is answered by everyone at once', 'Then a short reply round.')}
       ${sw('house_rules', d.house_rules !== false, 'My standing rules on every file', 'No em dash, the Arabic brand spelling, legacy grade codes flagged, the job title standards, and the Floward brand check on Word and PowerPoint. Agents are told these rules and every file version is checked.')}
       ${sw('deepseek_enabled', !!d.deepseek_enabled, 'DeepSeek as a fourth agent', dsHelp())}

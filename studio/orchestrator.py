@@ -479,7 +479,7 @@ class SessionRunner:
         self.wait_boundary()
         if getattr(self, "halted", None):
             raise Halted()
-        if agent in config.OPTIONAL_AGENTS:   # 10-Nov: DeepSeek/Hermes only when turned on, never in a private conversation
+        if agent in config.OPTIONAL_AGENTS:   # 10-Nov: DeepSeek only when turned on and its key is saved
             why = config.optional_refusal(agent, bool(self.s.get("sensitive")), self.s.get("retention") == "ephemeral")
             if why:
                 self.ev("agent.unavailable", round=round, meta={"agent": agent, "to": None, "code": why,
@@ -596,8 +596,8 @@ class SessionRunner:
         else:
             brief_json = {k: v for k, v in brief_json.items() if v}
         perm = "full"   # Tarek 08-Nov: every call in every conversation has full access (no read-only turns)
-        if perm_override == "work" or agent in config.OPTIONAL_AGENTS:   # arena runs (09-Nov) and DeepSeek (10-Nov):
-            perm = "work"                                                # an own folder only, never full access
+        if perm_override == "work":   # arena runs (09-Nov): an own folder only. DeepSeek has full access like the others
+            perm = "work"             # (Tarek, 10-Nov-2026: "اعطي ديبسيك نفس الصلاحيات")
         self.store.create_task(self.sid, task_id, agent, role, round, step_key, perm, b.get("version", 1),
                                state_rev=tstate["revision"])
         self.store.put_task_io(self.sid, task_id, brief=brief_json)

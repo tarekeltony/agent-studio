@@ -1808,5 +1808,7 @@
  "✓ بقى مرجع لمشروع «": "✓ Now a reference of «",
  "✓ راجعها": "✓ Reviewed by",
  "✓ وصلت لـ": "✓ Delivered to",
- "✕ رفضته": "✕ Rejected"
+ "✕ رفضته": "✕ Rejected",
+ "لما يكون شغال ومفتاحه محفوظ، بيشتغل بنفس صلاحيات باقي الأعضاء: صلاحيات كاملة وكل أدواته، وبيدخل المحادثات الحساسة كمان. بياناته بتروح لسيرفرات DeepSeek.": "While it is on with its key saved, it works with the same permissions as the other members: full access and all its tools, sensitive conversations included. Its data goes to DeepSeek servers.",
+ "الرسايل القصيرة بتروح للدردشة الجماعية. DeepSeek معاهم لما يكون شغال.": "Short messages go to the group chat. DeepSeek joins them when it is on."
 }

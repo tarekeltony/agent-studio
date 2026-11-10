@@ -1,5 +1,5 @@
-"""DeepSeek as an optional fourth agent (10-Nov-2026): off until turned on, never in a sensitive or memory-only
-conversation, never with full access, never a default member.
+"""DeepSeek as an optional agent (10-Nov-2026): off until turned on; while on it has the same permissions as the
+others (Tarek: "اعطي ديبسيك نفس الصلاحيات"): full access, sensitive and memory-only conversations included.
 Run: cd tests && python -m pytest -q -p no:cacheprovider test_deepseek.py"""
 from test_studio import H, c, server, wait  # noqa: F401
 from studio import config, router
@@ -28,28 +28,31 @@ def test_turned_off_or_without_key_it_is_refused_with_a_reason(monkeypatch):
     assert r.status_code == 409 and r.json()["detail"] == "deepseek_nokey"
 
 
-def test_never_in_a_sensitive_or_memory_only_conversation(monkeypatch):
+def test_sensitive_and_memory_only_conversations_take_deepseek_like_the_others(monkeypatch):
     ready(monkeypatch)
     r = c.post("/api/sessions", json={"request": "x", "mode": "direct", "coordinator": "deepseek", "sensitive": True}, headers=H)
-    assert r.status_code == 409 and r.json()["detail"] == "deepseek_private"
+    assert r.status_code == 200, r.text
     r = c.post("/api/sessions", json={"request": "x", "mode": "direct", "coordinator": "deepseek", "retention": "ephemeral"},
                headers=H)
-    assert r.status_code == 409 and r.json()["detail"] == "deepseek_private"
+    assert r.status_code == 200, r.text
     sid = c.post("/api/sessions", json={"request": "x", "mode": "direct", "coordinator": "claude", "sensitive": True},
                  headers=H).json()["id"]
     wait(sid)
     r = c.post(f"/api/sessions/{sid}/messages", json={"text": "@DeepSeek what do you think", "target": "all"}, headers=H)
-    assert r.status_code == 409 and r.json()["detail"] == "deepseek_private"
+    assert r.status_code == 200, r.text
+    auth = config.native_auth({}, "deepseek")
+    assert auth and "deepseek" in router.members({"members": ["claude", "codex", "agy", "deepseek"]}, sensitive=True,
+                                                   native_auth=auth)
     assert "deepseek" not in router.members({"members": ["claude", "codex", "agy", "deepseek"]}, sensitive=True)
 
 
-def test_when_ready_it_runs_in_its_own_folder_never_full_access(monkeypatch):
+def test_when_ready_it_has_full_access_like_the_others(monkeypatch):
     ready(monkeypatch)
     sid = c.post("/api/sessions", json={"request": "Summarise the public notes", "mode": "direct",
                                         "coordinator": "deepseek"}, headers=H).json()["id"]
     wait(sid)
     tasks = c.get(f"/api/sessions/{sid}", headers=H).json()["tasks"]
-    assert tasks and {t["agent"] for t in tasks} == {"deepseek"} and {t["perm_mode"] for t in tasks} == {"work"}
+    assert tasks and {t["agent"] for t in tasks} == {"deepseek"} and {t["perm_mode"] for t in tasks} == {"full"}
 
 
 def test_the_status_endpoint_never_returns_the_key():
@@ -57,15 +60,15 @@ def test_the_status_endpoint_never_returns_the_key():
     assert set(st) == {"installed", "key", "enabled", "ready"} and all(isinstance(v, bool) for v in st.values())
 
 
-def test_when_on_deepseek_joins_everyone_conversations_but_never_private_ones(monkeypatch):
-    """Tarek 10-Nov: DeepSeek works with the others and gives its view; sensitive and memory-only stay closed."""
+def test_when_on_deepseek_joins_every_conversation_private_ones_included(monkeypatch):
+    """Tarek 10-Nov: DeepSeek works with the others and gives its view, with the same permissions."""
     ready(monkeypatch)
     r = router.decide("ايه رأيكم في الفكرة دي")
     assert "deepseek" in r["members"]
-    assert "deepseek" not in router.decide("ايه رأيكم", private=True)["members"]
+    assert "deepseek" in router.decide("ايه رأيكم", private=True)["members"]
     old = {"members": ["claude", "codex", "agy"]}
     assert "deepseek" in router.members(old)
-    assert "deepseek" not in router.members(old, sensitive=True) and "deepseek" not in router.members(old, ephemeral=True)
+    assert "deepseek" in router.members(old, sensitive=True, native_auth="standing") and "deepseek" in router.members(old, ephemeral=True)
     ready(monkeypatch, False)
     assert "deepseek" not in router.members({"members": ["claude", "codex", "agy", "deepseek"]})
 

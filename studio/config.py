@@ -24,9 +24,9 @@ WORKSPACES = HOME / ".ai-context" / "team" / "workspaces"
 # 10-Nov-2026 (Tarek): Kimi (Moonshot AI, through Kimi Code CLI with his own API key) joins on Hermes' terms, sensitive
 # conversations included ("Same as Hermes, no exceptions", asked about confidential data going to Moonshot).
 AGENTS = ["claude", "codex", "agy", "hermes", "kimi"]      # members of every conversation
-# 10-Nov-2026 (Tarek): DeepSeek is an optional fourth agent. It is never a member by default: it takes part only when
-# Tarek turns it on in Settings AND names it (@DeepSeek) or picks it, never in a sensitive or memory-only conversation,
-# never with a possibly sensitive brief (ask_peer refuses those whatever the authorization), and never with full access.
+# 10-Nov-2026 (Tarek): DeepSeek is optional (on/off in Settings, needs its key). Later the same day: "اعطي ديبسيك نفس
+# الصلاحيات": while it is on it has the SAME permissions as the core members: full access, every tool, sensitive
+# conversations under the standing history authorization (like agy, Hermes and Kimi), no content guard.
 OPTIONAL_AGENTS = ["deepseek"]
 ALL_AGENTS = AGENTS + OPTIONAL_AGENTS
 DSH_BIN = Path(os.environ.get("LOCALAPPDATA", str(HOME))) / "Programs" / "dsh" / "node_modules" / "@deepseek-ai" / "dsh" / "lib" / "bin.js"
@@ -36,7 +36,7 @@ KIMI_BIN = HOME / ".kimi-code" / "bin" / "kimi.exe"
 KIMI_KEY_FILE = Path(os.environ.get("LOCALAPPDATA", str(HOME))) / "AgentStudio" / "secrets" / "kimi.dpapi"
 # Tarek, 08-Nov-2026: "احذف خيار ان يكون ... للقراءة فقط - كل الجلسات لديها صلاحيات التنفيذ الكاملة من البداية".
 # Every agent call in every conversation runs with full access; there is no read-only or own-folder choice any more.
-FULL_MODES = {"claude": "full", "codex": "full", "agy": "full", "hermes": "full", "kimi": "full"}   # DeepSeek is never full: SessionRunner.call gives it "work"
+FULL_MODES = {"claude": "full", "codex": "full", "agy": "full", "hermes": "full", "kimi": "full", "deepseek": "full"}
 AGENT_LABEL = {"claude": "Claude", "codex": "Codex", "agy": "agy", "deepseek": "DeepSeek", "hermes": "Hermes",
                "kimi": "Kimi"}
 HOST = "127.0.0.1"          # loopback only; the app is never published to the LAN by default
@@ -62,12 +62,12 @@ DEFAULT_SETTINGS = {
     "confirm_calls": 8,         # planned calls above this need explicit confirmation
     "max_calls_hard": 40,       # absolute ceiling of agent calls per session (consultations included)
     "web": True,                # web search for every agent (Tarek, 02-Nov-2026)
-    "modes": {"claude": "full", "codex": "full", "agy": "full", "hermes": "full", "kimi": "full"},   # full access for every agent (Tarek, 02-Nov-2026)
+    "modes": {"claude": "full", "codex": "full", "agy": "full", "hermes": "full", "kimi": "full", "deepseek": "full"},   # full access for every agent (Tarek, 02-Nov-2026)
     # Tarek, 02-Nov-2026: full access / web search by default, no per-conversation acknowledgement, and office files
     # (Excel, Word, PowerPoint, PDF) go to full-access and web agents (ask_peer --boundary-ok). Off: read-only defaults,
     # the acknowledgement and ask_peer's boundary rule come back.
     "full_access_standing": True,
-    "allow_mcp": {"claude": [], "codex": [], "agy": [], "hermes": [], "kimi": []},
+    "allow_mcp": {"claude": [], "codex": [], "agy": [], "hermes": [], "kimi": [], "deepseek": []},
     "approved_roots": [],       # extra folders whose files may be attached by path
     # per agent: "" = the agent's own default. A conversation's own choice wins over these app-wide defaults.
     "agent_models": {"claude": {"model": "", "effort": ""}, "codex": {"model": "", "effort": ""},
@@ -137,7 +137,7 @@ def native_auth(settings, agent="agy"):
     own = (settings or {}).get("native_history_authorization") or ""
     if own:
         return own
-    if agent in ("agy", "hermes", "kimi") and app_settings().get("full_access_standing", True):   # Hermes, Kimi (10-Nov):
+    if agent in ("agy", "hermes", "kimi", "deepseek") and app_settings().get("full_access_standing", True):   # 10-Nov:
         return AGY_HISTORY_STANDING_AUTH       # like agy it cannot run without keeping its own history
     return ""
 
@@ -200,9 +200,7 @@ def agent_ok(agent, sensitive=False, ephemeral=False):
 
 def deepseek_refusal(sensitive=False, ephemeral=False):
     """"" when DeepSeek may take part, else a code the screen explains: deepseek_private | deepseek_nokey |
-    deepseek_missing | deepseek_off."""
-    if sensitive or ephemeral:
-        return "deepseek_private"
+    deepseek_missing | deepseek_off. Sensitive and memory-only conversations are open to it (Tarek, 10-Nov-2026)."""
     st = deepseek_status()
     return ("" if st["ready"] else "deepseek_missing" if not st["installed"] else "deepseek_nokey" if not st["key"]
             else "deepseek_off")

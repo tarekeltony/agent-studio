@@ -314,7 +314,7 @@ def test_every_conversation_has_full_access_from_the_start():
     r = c.post("/api/sessions", json={"request": "x", "mode": "direct", "coordinator": "codex", "settings": {"modes": {"codex": "read", "claude": "work"}}}, headers=H)
     assert r.status_code == 200
     sid = r.json()["id"]
-    assert c.get(f"/api/sessions/{sid}", headers=H).json()["settings"]["modes"] == {"claude": "full", "codex": "full", "agy": "full", "hermes": "full", "kimi": "full"}
+    assert c.get(f"/api/sessions/{sid}", headers=H).json()["settings"]["modes"] == {"claude": "full", "codex": "full", "agy": "full", "hermes": "full", "kimi": "full", "deepseek": "full"}
     wait(sid)
     assert {t["perm_mode"] for t in c.get(f"/api/sessions/{sid}", headers=H).json()["tasks"]} == {"full"}
     st = c.put("/api/settings", json={"modes": {"claude": "read"}, "full_access_standing": False}, headers=H).json()

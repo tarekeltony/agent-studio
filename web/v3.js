@@ -10,7 +10,7 @@ const FIXTURE = document.querySelector('meta[name=studio-fixture]').content === 
 const AGENTS = ['claude', 'codex', 'agy', 'hermes', 'kimi'];   // Hermes and Kimi: full members (10-Nov)
 const LABEL = { claude: 'Claude', codex: 'Codex', agy: 'agy', deepseek: 'DeepSeek', hermes: 'Hermes', kimi: 'Kimi', you: 'إنت', all: 'الكل', router: 'Agent Studio' };
 const INI = { claude: 'C', codex: 'X', agy: 'A', deepseek: 'D', hermes: 'H', kimi: 'K', you: 'ط' };
-// 10-Nov: DeepSeek is optional: only when turned on with a saved key, and never in a sensitive or memory-only conversation
+// 10-Nov: DeepSeek is optional (turned on with a saved key); while on it has the same permissions as the others
 const DSERR = { deepseek_private: 'DeepSeek مبيدخلش المحادثات الحساسة ولا اللي على الذاكرة بس.', deepseek_off: 'DeepSeek مقفول؛ افتحه من الإعدادات > متقدم.',
   deepseek_nokey: 'مفتاح DeepSeek لسه متحفظش على الجهاز.', deepseek_missing: 'DeepSeek مش متسطب على الجهاز ده.' };
 function dsOk(s) { return !!(S.ds && S.ds.ready) && !(s && (s.sensitive || s.retention === 'ephemeral')); }
@@ -682,7 +682,7 @@ function optionsHtml() {
   const o = S.newOpts || (S.newOpts = defaultOpts());
   return `<div class="options" id="optsPanel">
     <label>طريقة شغلهم مع بعض${selHtml('optMode', o.mode, [['auto', 'Auto (المقترح)'], ['group', 'دردشة جماعية: كل واحد يرد'], ['direct', 'agent واحد يرد'], ['discussion', 'نقاش'], ['review', 'مراجعة مستقلة'], ['team', 'تقسيم لمسارات شغل']])}</label>
-    <label>مين يكتب الإجابة النهائية${selHtml('optCoord', o.coordinator, [['auto', 'Auto'], ['claude', 'Claude'], ['codex', 'Codex'], ['agy', 'agy'], ['hermes', 'Hermes'], ['kimi', 'Kimi'], ...(dsOk(null) && !o.sensitive ? [['deepseek', 'DeepSeek']] : [])])}</label>
+    <label>مين يكتب الإجابة النهائية${selHtml('optCoord', o.coordinator, [['auto', 'Auto'], ['claude', 'Claude'], ['codex', 'Codex'], ['agy', 'agy'], ['hermes', 'Hermes'], ['kimi', 'Kimi'], ...(dsOk(null) ? [['deepseek', 'DeepSeek']] : [])])}</label>
     <label>أقصى عدد جولات<input id="optRounds" type="number" min="1" max="99" placeholder="من طلبك، وإلا 2" value="${esc(o.rounds)}"></label>
     <label>المشروع${selHtml('optProject', o.project || '', [['', 'من غير مشروع'], ...projects().map((x) => [x.name, x.name])])}</label>
     <label>أقصى عدد مكالمات لكل رسالة<input id="optCap" type="number" min="1" max="80" placeholder="${esc((S.appSt && S.appSt.max_calls_hard) || 40)}" value="${esc(o.cap || '')}"></label>
@@ -1801,7 +1801,7 @@ function num(path, val, min, max, unit) {
 function dsHelp() {
   const d = S.ds || {};
   const st = !d.installed ? 'مش متسطب على الجهاز.' : !d.key ? 'المفتاح لسه متحفظش.' : 'متسطب والمفتاح محفوظ.';
-  return `بيشتغل بس لما تناديه باسمه (@DeepSeek) أو تختاره، في فولدره بس من غير صلاحيات كاملة، وعمره ما بيدخل محادثة حساسة ولا بياخد بيانات شكلها سرية. بياناته بتروح لسيرفرات DeepSeek. ${st}`;
+  return `لما يكون شغال ومفتاحه محفوظ، بيشتغل بنفس صلاحيات باقي الأعضاء: صلاحيات كاملة وكل أدواته، وبيدخل المحادثات الحساسة كمان. بياناته بتروح لسيرفرات DeepSeek. ${st}`;
 }
 function renderSettings() {
   const v = $('vSettings'); if (!v || !S.set) return;
@@ -1867,7 +1867,7 @@ function renderSettings() {
       <div class="set-row"><div class="set-txt"><b>فرق بتبنيها بنفسك</b><span>ملفات agents بأدوار وموديلات وأدوات، وفرق بهيكل وخطوات شغل بتتنفذ فعلًا.</span></div><button class="tbtn" type="button" data-act="openteams">افتح الفرق</button></div>`,
     advanced: `${sw('web', d.web !== false, 'بحث الويب للـ agents', 'المشروع يقدر يقفله لمحادثاته.')}
       ${sw('resume_sessions', d.resume_sessions !== false, 'الـ agent يكمّل نفس جلسته', 'Claude وagy بيكمّلوا جلستهم في نفس المحادثة لما ينفع؛ Codex دايمًا بيبدأ جلسة جديدة.')}
-      ${sw('auto_join', d.auto_join !== false, 'كل الـ agents في كل محادثة', 'الرسايل القصيرة بتروح للدردشة الجماعية. DeepSeek معاهم لما يكون شغال، إلا في المحادثات الحساسة.')}
+      ${sw('auto_join', d.auto_join !== false, 'كل الـ agents في كل محادثة', 'الرسايل القصيرة بتروح للدردشة الجماعية. DeepSeek معاهم لما يكون شغال.')}
       ${sw('chat_parallel_open', d.chat_parallel_open !== false, 'السؤال المفتوح يتجاوب من الكل مرة واحدة', 'وبعدين جولة رد قصيرة.')}
       ${sw('house_rules', d.house_rules !== false, 'قواعدي الثابتة على كل ملف', 'من غير em-dash، و«فلاورد» مش «فلورد»، والأكواد القديمة للدرجات تتعلّم عليها، ومعايير المسميات، وفحص هوية فلاورد على Word وPowerPoint. بتتقال للـ agents وبتتفحص على كل نسخة ملف.')}
       ${sw('deepseek_enabled', !!d.deepseek_enabled, 'DeepSeek كـ agent رابع', dsHelp())}
