@@ -283,6 +283,8 @@ function noteFor(e) {
     case 'native.user_continued': return ['warn', `${LABEL[m.agent]}: محادثته الأصلية اتكملت برّه Agent Studio، فبدأنا محادثة جديدة مربوطة.`];
     case 'native.mismatch': return ['warn', `${LABEL[m.agent]} رجّع رقم محادثة مختلف، واتسجّل لوحده.`];
     case 'native.rollover': return ['', `${LABEL[m.agent]}: محادثته كبرت، فبدأنا محادثة جديدة مربوطة بيها.`];
+    case 'status.reply': return ['status', statusReplyText(m)];
+    case 'checkpoint.continued': return ['warn', `${LABEL[m.agent] || m.agent} وصل للحد الأقصى للوقت وهو لسه شغال، فبيكمّل مرة كمان من مكان ما وقف (بيشوف الأول إيه اللي اتعمل).`];
     case 'independence.at_risk': return ['warn', `${LABEL[m.agent]} لمس مكان فيه شغل agents تانيين في الجولة المستقلة، فاستقلالها مش مضمون.`];
     case 'consult.routed': return ['', `${LABEL[m.from]} سأل ${LABEL[e.recipient]} سؤال، والبرنامج وصّله.`];
     case 'consult.refused': return ['', 'طلب استشارة agent تاني ماتوصلش: ' + (m.reason || '')];
@@ -295,6 +297,10 @@ function noteFor(e) {
     case 'settings.changed': return ['', `غيّرت: ${(m.changes || []).join('؛ ')}. هيطبّق من المكالمة الجاية.`];
     default: return null;
   }
+}
+// 10-Nov: Agent Studio's own instant answer when Tarek asks whether a busy agent is still working
+function statusReplyText(m) {
+  return (m.agents || []).map((r) => `${LABEL[r.agent] || r.agent} شغال ومش واقف: ${r.tool ? `بيشغّل أداة (${r.tool}) بقالها ${approx(r.tool_s)}` : 'بيفكر أو بيكتب'}، والرد ده بدأ من ${approx(r.call_s)}. لو ماخلصش هيوصل للحد الأقصى الساعة ${clock(r.deadline)}، وبعدها بيكمّل مرة لوحده من مكان ما وقف. رسالتك هتوصله أول ما يخلص الرد ده.`).join(' ');
 }
 function modelRaw() {
   const items = [], byTask = new Map(), users = new Map();
@@ -311,8 +317,8 @@ function modelRaw() {
       case 'output.chunk': { const it = byTask.get(e.task_id); if (it && e.body && e.body.text) {   // 09-Nov: a tool call between two texts starts a new block
         if (it.brk || !it.blocks.length) it.blocks.push(e.body.text); else it.blocks[it.blocks.length - 1] += e.body.text;
         it.brk = false; it.chunks = it.blocks.join('\n\n'); it.activity = 'writing'; } break; }
-      case 'tool.started': { const it = byTask.get(e.task_id); if (it) { it.tool = m.tool || 'أداة'; it.activity = 'tool'; it.brk = true; } break; }
-      case 'tool.completed': { const it = byTask.get(e.task_id); if (it) { it.tool = null; it.activity = 'thinking'; it.brk = true; } break; }
+      case 'tool.started': { const it = byTask.get(e.task_id); if (it) { it.tool = m.tool || 'أداة'; it.activity = 'tool'; it.brk = true; it.toolAt = e.ts; } break; }
+      case 'tool.completed': { const it = byTask.get(e.task_id); if (it) { it.tool = null; it.activity = 'thinking'; it.brk = true; it.toolAt = 0; } break; }
       case 'agent.message': { const it = byTask.get(e.task_id); if (it) it.msg = e; break; }
       case 'retry.requested': { const it = byTask.get(e.task_id); if (it) it.retried = true; items.push({ kind: 'note', cls: '', text: m.note, seq: e.seq }); break; }
       case 'agent.unavailable': { const it = byTask.get(e.task_id); if (it && m.to) it.handedTo = m.to; items.push({ kind: 'note', cls: 'warn', text: m.note, seq: e.seq }); break; }
@@ -975,7 +981,13 @@ function ribbon(c, n) {
   const cls = (t) => { const s = (taskOf(t.task) || {}).status || 'queued'; return s === 'completed' ? 'ok' : s === 'running' || s === 'queued' ? 'run' : ['failed', 'blocked', 'timeout'].includes(s) ? 'bad' : 'warn'; };
   const word = (t) => TASK_WORD[(taskOf(t.task) || {}).status || 'queued'] || '';
   let h = steps.map((st, i) => `${i ? `<span class="arrow" aria-hidden="true">${ARW}</span>` : ''}<span class="step">${st.label ? `<span>${esc(st.label)}</span>` : ''}<span class="nodes">${st.tasks.map((t) => `<span class="node ${cls(t)}" title="${esc(LABEL[t.agent])}: ${esc(word(t))}">${av(t.agent)}</span>`).join('')}</span></span>`).join('');
-  if (!c.tasks.length) h = '<span>محدش اتنده في الدور ده</span>';
+  if (!c.tasks.length) {
+    // 10-Nov: the message is queued behind a reply that is still running (an agent cannot read it mid-reply)
+    const q = c.user && S.events.find((e) => e.type === 'user.queued' && (e.meta || {}).message_seq === c.user.seq);
+    const busy = ((q && q.meta.in_flight) || []).map((id) => (S.sess.tasks || []).find((x) => x.id === id)).filter((x) => x && x.status === 'running');
+    h = busy.length ? `<span>رسالتك مستنية: هتوصل لـ ${esc(busy.map((x) => LABEL[x.agent] || x.agent).join(', '))} أول ما يخلص الرد اللي شغال دلوقتي.</span> <button type="button" class="lnk" data-stop-reply="${esc(busy[0].id)}">وقّفه ورد دلوقتي</button>`
+      : '<span>محدش اتنده في الدور ده</span>';
+  }
   const lastRound = c.rounds[c.rounds.length - 1];
   if (lastRound) h += Object.entries(lastRound.positions || {}).map(([a, p]) => `<span class="pos ${POS_CLS[p] || 'partial'}" title="الموقف المسجّل بعد المقارنة">${esc(LABEL[a] || a)} ${esc(POS_WORD[p] || p)}</span>`).join('');
   h += c.handoffs.filter((x) => x.status === 'requested' || x.status === 'unavailable').map((x) => `<span class="${x.status === 'unavailable' ? 'pos partial' : 'ho'}" title="${x.status === 'unavailable' ? 'الطلب ماوصلش' : 'طلب مسجّل من agent لـ agent'}">${esc(LABEL[x.from] || x.from)} سأل ${esc(LABEL[x.to] || x.to)}</span>`).join('');
@@ -1034,11 +1046,15 @@ function contrib(it) {
     const liveText = blocks.length ? blocks[blocks.length - 1] : '';
     const earlier = blocks.slice(0, -1);
     const steps = earlier.length ? `<details class="livesteps"><summary>${esc(nAr(earlier.length, 'خطوة قبل كده', 'خطوتين قبل كده', 'خطوات قبل كده', 'خطوة قبل كده'))}</summary><ol>${earlier.map((b) => `<li dir="auto">${esc(b.replace(/\s+/g, ' ').slice(0, 260))}${b.length > 260 ? '…' : ''}</li>`).join('')}</ol></details>` : '';
-    const what = status === 'queued' ? (it.waiting ? 'مستني: ' + esc(it.waiting) : 'مستني دوره') : it.activity === 'tool' ? `بيستخدم أداة (${esc(it.tool)})` : it.activity === 'writing' ? 'بيكتب' : 'بيفكر';
-    const idle = status === 'running' ? idleFor(it.task, t.started) : 0;
+    const toolS = it.activity === 'tool' && it.toolAt ? Date.now() / 1000 - it.toolAt : 0;
+    const what = status === 'queued' ? (it.waiting ? 'مستني: ' + esc(it.waiting) : 'مستني دوره') : it.activity === 'tool' ? `بيستخدم أداة (${esc(it.tool)})${toolS >= 60 ? ` بقالها ${esc(approx(toolS))}` : ''}` : it.activity === 'writing' ? 'بيكتب' : 'بيفكر';
+    // 10-Nov: a long tool run is work, not silence: no "idle" and no "stuck" warning while a tool is running
+    const idle = status === 'running' && it.activity !== 'tool' ? idleFor(it.task, t.started) : 0;
+    const limS = ((S.sess && S.sess.settings && S.sess.settings.timeout_s) || (S.appSt && S.appSt.timeout_s) || 1800) + 60;
+    const limHint = status === 'running' && t.started && Date.now() / 1000 - t.started > 300 ? ` <span class="sub">· الحد الأقصى الساعة ${esc(clock(t.started + limS))}</span>` : '';
     const stuck = idle >= STUCK_AFTER ? `<div class="stuck">مفيش أي نشاط من ${Math.round(idle / 60)} دقيقة. ممكن يكون علِق: وقّفه، وبعدها «اديها لـ» agent تاني.</div>` : '';
     const usual = status === 'running' ? usualFor(it) : 0;
-    const hint = status === 'running' ? `${usual ? ` <span class="sub">· عادةً حوالي ${esc(approx(usual))}</span>` : ''}${idle >= 60 && idle < STUCK_AFTER ? ` <span class="sub">· آخر حركة من ${esc(approx(idle))}</span>` : ''}` : '';
+    const hint = status === 'running' ? `${usual ? ` <span class="sub">· عادةً حوالي ${esc(approx(usual))}</span>` : ''}${idle >= 60 && idle < STUCK_AFTER ? ` <span class="sub">· آخر حركة من ${esc(approx(idle))}</span>` : ''}${limHint}` : '';
     return `<article class="${cls} live">${head}<div class="livebar"><span class="spin"></span>${what}…${status === 'running' ? ' ' + since(t.started) : ''}${hint}</div>${stuck}${steps}${liveText ? `<div class="cb">${rich(liveText.slice(-6000))}</div>` : ''}${status === 'running' ? `<div class="ct"><button class="lnk retry" data-stop-reply="${esc(it.task)}" type="button">وقّف الرد ده</button></div>` : ''}</article>`;
   }
   const err = (t.outcome && t.outcome.error) || '';
@@ -1049,8 +1065,8 @@ function contrib(it) {
 }
 function chapBody(c) {
   let h = '';
-  const flags = c.notes.filter((n) => n.cls === 'bad' || n.cls === 'warn');
-  const quiet = c.notes.filter((n) => !(n.cls === 'bad' || n.cls === 'warn'));
+  const flags = c.notes.filter((n) => n.cls === 'bad' || n.cls === 'warn' || n.cls === 'status');
+  const quiet = c.notes.filter((n) => !(n.cls === 'bad' || n.cls === 'warn' || n.cls === 'status'));
   let curStep = null, group = [];
   const steps = new Set(c.tasks.map((t) => phase(t.step))).size;
   const flush = () => { if (!group.length) return; h += group.length > 1 && S.compare.has(c.key) ? `<div class="compare">${group.join('')}</div>` : group.join(''); group = []; };
@@ -1062,7 +1078,7 @@ function chapBody(c) {
     } else if (it.kind === 'user') { flush(); h += `<div class="flag" id="e${it.seq}" style="background:var(--surface-2);color:var(--ink-2)" dir="auto"><b>ملحوظتك:</b> ${markMentions(esc(it.text))}</div>`; }
   }
   flush();
-  h += flags.map((n) => `<div class="flag ${n.cls === 'bad' ? 'bad' : ''}" dir="auto">${esc(n.text)}</div>`).join('');
+  h += flags.map((n) => `<div class="flag ${n.cls === 'bad' ? 'bad' : n.cls === 'status' ? 'ok' : ''}" dir="auto">${n.cls === 'status' ? '<b>Agent Studio:</b> ' : ''}${esc(n.text)}</div>`).join('');
   if (quiet.length) h += `<details class="more events" data-dk="ev:${esc(c.key)}"${S.detOpen.has('ev:' + c.key) ? ' open' : ''}><summary>${quiet.length} ${quiet.length === 1 ? 'حدث' : 'أحداث'} من البرنامج</summary>${quiet.map((n) => `<div class="note" dir="auto">${esc(n.text)}</div>`).join('')}</details>`;
   return h;
 }

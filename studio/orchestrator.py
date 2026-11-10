@@ -100,6 +100,10 @@ OPEN_QUESTION = re.compile(r"(رأيكم|رايكم|ايه رأي|إيه رأي|
 AGENT_NAME = {"claude": re.compile(r"\bclaude\b|كلود", re.I), "codex": re.compile(r"\bcodex\b|كودكس|كوديكس", re.I),
               "agy": re.compile(r"\bagy\b", re.I), "deepseek": re.compile(r"\bdeepseek\b|ديب ?سيك", re.I),
               "hermes": re.compile(r"\bhermes\b|هيرمس|هرمس", re.I), "kimi": re.compile(r"\bkimi\b|كيمي", re.I)}
+# Tarek asks whether a busy agent is still working (10-Nov): Agent Studio answers that at once (status_reply)
+STATUS_Q = re.compile(r"شغال|بتشتغل|تعمل|بيعمل|بتعمل|توقفت|توقف|وقفت|واقف|علقت|معلق|عالق|خلصت|لسه|فينك|اتأخرت|"
+                      r"وقت كتير|وقت كثير|اخذت? وقت|أخذت? وقت|\bstatus\b|still (working|there|running)|"
+                      r"are you (working|there|stuck|done)|\bstuck\b|taking (so )?long", re.I)
 _QUESTION = re.compile(r"[?؟]|سؤال|عايز اعرف|عاوز اعرف|قولي|قوللي|\bquestion\b|\bwhat do you think\b", re.I)
 
 
@@ -653,6 +657,7 @@ class SessionRunner:
         t0 = time.time()
         self.store.update_task(task_id, status="running", started=t0)
         usage = {}
+        worked = [0]          # tool calls in this call: a time-out after real work continues once (10-Nov)
 
         def on_event(e):
             t = e.get("type")
@@ -671,6 +676,7 @@ class SessionRunner:
                         body=None if e.get("withheld") else {"text": e.get("text", "")})
             elif t in ("tool.started", "tool.completed", "runtime.denial", "runtime.error", "runtime.reasoning_step"):
                 if t == "tool.started":
+                    worked[0] += 1
                     self.audit_independence(agent, task_id, round, (e.get("summary") or "") + " " + str(e.get("output") or ""))
                     out_paths = scopes.outside_paths(pscope, (e.get("summary") or "") + " " + str(e.get("output") or ""))
                     if out_paths:     # observed, not prevented: full access can reach any folder (scopes.py)
@@ -778,6 +784,20 @@ class SessionRunner:
             if not self.cancelled:
                 return self.call(agent, role, msg_type, task, round, f"{step_key}-auto1", avoid=avoid, force=force,
                                  retry_brief=retry_brief, retry_of=task_id if retry_brief is not None else retry_of, **kw)
+        if (status == "timeout" and worked[0] and not self.cancelled and "-cont" not in step_key and not voice
+                and not (s["settings"].get("external_authorization") or "")):
+            # 10-Nov (Tarek: "ايضا حل هذه المشكلة", a 31-minute call stopped at the 30-minute limit mid-work): one
+            # automatic continuation, in the agent's own session where it can continue it, checking first what is done.
+            # Never with external-action authorization (an action may have happened), never twice.
+            self.ev("checkpoint.continued", task_id=task_id, round=round, meta={
+                "agent": agent, "step": step_key, "note": f"{config.AGENT_LABEL[agent]} reached the time limit while "
+                f"working; Agent Studio lets it continue once from where it stopped"})
+            more = (task + "\n\n## Continue: your previous attempt reached the time limit\nYour previous attempt at this "
+                    "task was stopped at the time limit before it finished. Do NOT start over: first check what already "
+                    "exists (files in your working folder, steps already done on devices or systems), say briefly what you "
+                    "found, then finish the remaining work. Never repeat an action that may already have happened.")
+            return self.call(agent, f"{role} (continued)", msg_type, more, round, f"{step_key}-cont", avoid=avoid,
+                             force=True, **{**kw, "follow_up": True})
         if quota and not text.strip() and not force:      # a retry Tarek aimed at this agent stays with it
             sub = self.substitute(agent, role, avoid)
             self.ev("agent.unavailable", task_id=task_id, round=round, meta={"agent": agent, "until": quota["until"],
@@ -920,9 +940,35 @@ class SessionRunner:
         self.ev("user.queued", meta={"message_seq": e["seq"], "target": target, "in_flight": running,
                 "note": "queued for the next dispatch boundary; calls already running cannot receive it (no runtime "
                         "supports mid-generation input)" if running else "queued; it will be sent with the next dispatch"})
+        if running and STATUS_Q.search(text or ""):
+            self.status_reply(running, target, e["seq"])
         if not self.busy:
             self.start(follow_up=True)
         return e
+
+    def status_reply(self, running, target, seq):
+        """10-Nov (Tarek: "هل كلود يعمل ام توقف - اخذ وقت كثير"): he asks a busy agent whether it is still working. The
+        agent cannot read his message until its reply ends, so Agent Studio answers at once from what it can see: what
+        each running call is doing, for how long, and when it reaches the time limit. Facts only, no content."""
+        tasks = {t["id"]: t for t in self.store.tasks(self.sid) if t["id"] in running}
+        if target in config.ALL_AGENTS:
+            tasks = {k: t for k, t in tasks.items() if t["agent"] == target} or tasks
+        limit = int(self.settings().get("timeout_s", 1800)) + 60       # ask_peer stops the process at timeout_s + 60
+        last = {}
+        for ev in self.store.events(self.sid, after=max(0, seq - 800)):
+            if ev.get("task_id") in tasks and ev["type"] in ("tool.started", "tool.completed"):
+                last[ev["task_id"]] = ev
+        now, rows = time.time(), []
+        for tid, t in tasks.items():
+            lt = last.get(tid)
+            tool = (lt.get("meta") or {}).get("tool") if lt and lt["type"] == "tool.started" else None
+            rows.append({"agent": t["agent"], "task_id": tid, "tool": tool,
+                         "tool_s": int(now - lt["ts"]) if tool else 0, "call_s": int(now - (t.get("started") or now)),
+                         "deadline": int((t.get("started") or now) + limit)})
+        if rows:
+            self.ev("status.reply", sender="router", meta={"asked": seq, "agents": rows,
+                    "note": "Agent Studio answered at once from the live state; the agent reads the message when its "
+                            "current reply ends"})
 
     def update_brief(self, constraints=None, acceptance=None):
         b = self.brief()

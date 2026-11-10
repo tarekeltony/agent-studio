@@ -133,3 +133,45 @@ def test_room_to_talk_setting_and_a_call_ceiling_per_message():
     r = server.mgr.runner(sid)
     r.call_count, r.msg_base = 57, 50
     assert r.calls_used() == 7
+
+
+def test_a_call_that_hits_the_time_limit_while_working_continues_once():
+    """Tarek 10-Nov: a 31-minute Claude call stopped at the 30-minute limit mid-work. It now continues once."""
+    sid = c.post("/api/sessions", json={"request": "set up the phone [fixture:work-timeout]", "mode": "direct",
+                                        "coordinator": "claude"}, headers=H).json()["id"]
+    wait(sid)
+    s = c.get(f"/api/sessions/{sid}", headers=H).json()
+    st = {t["step_key"]: t["status"] for t in s["tasks"]}
+    assert any(k.endswith("-cont") and v == "completed" for k, v in st.items()), st
+    assert any(v == "timeout" for v in st.values()), st
+    ev = [e["type"] for e in c.get(f"/api/sessions/{sid}/events", headers=H).json()]
+    assert "checkpoint.continued" in ev
+    sid2 = c.post("/api/sessions", json={"request": "think quietly [fixture:timeout]", "mode": "direct",
+                                         "coordinator": "codex"}, headers=H).json()["id"]
+    import time as _t
+    _t.sleep(1.0)
+    c.post(f"/api/sessions/{sid2}/control", json={"action": "cancel"}, headers=H)
+    wait(sid2)
+    assert not any(t["step_key"].endswith("-cont") for t in c.get(f"/api/sessions/{sid2}", headers=H).json()["tasks"])
+
+
+def test_asking_a_busy_agent_whether_it_works_gets_an_instant_answer():
+    """Tarek 10-Nov: "هل كلود يعمل ام توقف" waited 30 minutes in the queue; Agent Studio now answers at once."""
+    import time as _t
+    sid = c.post("/api/sessions", json={"request": "long job [fixture:timeout]", "mode": "direct",
+                                        "coordinator": "claude"}, headers=H).json()["id"]
+    for _ in range(50):
+        if any(t["status"] == "running" for t in c.get(f"/api/sessions/{sid}", headers=H).json()["tasks"]):
+            break
+        _t.sleep(0.1)
+    c.post(f"/api/sessions/{sid}/messages", json={"text": "@Claude هل تعمل ام توقفت - اخذت وقت كثير", "target": "claude"},
+           headers=H)
+    st = [e for e in c.get(f"/api/sessions/{sid}/events", headers=H).json() if e["type"] == "status.reply"]
+    assert st and st[0]["meta"]["agents"][0]["agent"] == "claude" and st[0]["meta"]["agents"][0]["deadline"] > _t.time()
+    c.post(f"/api/sessions/{sid}/messages", json={"text": "add a heading too", "target": "claude"}, headers=H)
+    assert len([e for e in c.get(f"/api/sessions/{sid}/events", headers=H).json() if e["type"] == "status.reply"]) == 1
+    for _ in range(40):      # the queued follow-ups carry the fixture marker too: stop until the conversation rests
+        c.post(f"/api/sessions/{sid}/control", json={"action": "cancel"}, headers=H)
+        if c.get(f"/api/sessions/{sid}", headers=H).json()["status"] not in ("running", "created"):
+            break
+        _t.sleep(0.5)
