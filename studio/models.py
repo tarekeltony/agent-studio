@@ -193,9 +193,9 @@ def _kimi_entry():
             threading.Thread(target=_load_kimi, daemon=True).start()
         models, loading, err, dflt = _km["models"] or [], _km["loading"], _km["error"], _km.get("default")
     return {"own_model": dflt, "own_effort": None, "models": models, "loading": loading and not models,
-            "error": err if config.KIMI_KEY_FILE.is_file() else "Kimi API key not saved yet", "efforts": EFFORTS,
-            "default_model": dflt or "Kimi's default", "default_effort": "thinking on",
-            "source": "api.moonshot.ai/v1/models (your key); effort low turns thinking off"}
+            "error": err if config.KIMI_KEY_FILE.is_file() else "Kimi API key not saved yet", "efforts": [],
+            "default_model": dflt or "kimi-k3.1-pro", "default_effort": "Kimi always thinks",
+            "source": "api.moonshot.ai/v1/models (your key); Kimi Code has no effort setting"}
 
 
 def catalog():

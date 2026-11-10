@@ -29,7 +29,7 @@ WHERE = {
     "hermes": "Hermes Agent, in Hermes' own session store (hidden from its pickers: Studio calls are tagged 'tool'). "
               "Each Studio call is a new Hermes session; what Hermes learns goes to its own long-term memory.",
     "kimi": "Kimi Code CLI, in Agent Studio's own Kimi home (AgentStudio/kimi-home under LOCALAPPDATA), not your own "
-            "Kimi Code sessions. Each Studio call is a new Kimi session.",
+            "Kimi Code sessions. It is continued from Agent Studio only.",
 }
 CONTINUATION = {
     "claude": "Studio continues it with plan mode and read-only tools passed again on every call (verified: writes stay blocked).",
@@ -40,7 +40,8 @@ CONTINUATION = {
                 "confined to its folder; reads not confined on Windows).",
     "hermes": "Not continued: Hermes ids are not UUIDs, so each call is a new Hermes session with the conversation context "
               "passed in (ask_peer can resume one with --resume-session; a resumed session keeps the tools it started with).",
-    "kimi": "Not continued: each call is a new Kimi session with the conversation context passed in.",
+    "kimi": "Studio continues it with kimi -S in the same folder (verified 10-Nov: the resumed session remembered its "
+            "earlier work); full access, approvals off.",
 }
 
 
@@ -65,6 +66,9 @@ def locate(agent, native_id):
     elif agent == "codex":
         hits = glob.glob(str(HOME / ".codex" / "sessions" / "*" / "*" / "*" / f"rollout-*{native_id}.jsonl"))
         hits += glob.glob(str(HOME / ".codex" / "archived_sessions" / f"*{native_id}*.jsonl"))
+    elif agent == "kimi":      # Agent Studio's own Kimi home (10-Nov): sessions/<workdir>/session_<uuid>/state.json
+        root = Path(os.environ.get("LOCALAPPDATA", str(HOME))) / "AgentStudio" / "kimi-home" / "sessions"
+        hits = glob.glob(str(root / "*" / f"session_{native_id}" / "state.json"))
     elif agent == "deepseek":
         root = Path(os.environ.get("LOCALAPPDATA", str(HOME))) / "AgentStudio" / "dsh-home" / "sessions"
         hits = glob.glob(str(root / "*" / f"session-{native_id}" / "session.*"))
@@ -91,7 +95,7 @@ def commands(agent, native_id):
                 "desktop": f"claude --desktop --resume {native_id}"}
     if agent == "codex":
         return {"open": f"codex resume {native_id}", "list": "codex resume --all --include-non-interactive"}
-    if agent == "deepseek":
+    if agent in ("deepseek", "kimi"):
         return {}      # no terminal session to open: continued from Agent Studio only
     return {"open": f"agy --conversation {native_id}", "list": "agy, then type /resume"}
 

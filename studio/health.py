@@ -96,7 +96,7 @@ def snapshot(force=False):
                                 "hermes": "text deltas and tool calls", "kimi": "messages and tool calls"}[a],
                   "continuity": {"claude": "--resume (read boundary kept)", "agy": "--conversation (read boundary kept)",
                                  "hermes": "a new Hermes session per call; its long-term memory carries over",
-                                 "kimi": "a new Kimi session per call, in Agent Studio's own Kimi home",
+                                 "kimi": "kimi -S <session> in Agent Studio's own Kimi home (full access)",
                                  "codex": "read mode: 'codex exec resume -c sandbox_mode=\"read-only\"' (write denied, verified 01-Nov-2026); "
                                           "work/full mode: new linked conversation plus an explicit context packet"}[a],
                   "registry": registry(a), "history": last_calls(a)}
