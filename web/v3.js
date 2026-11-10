@@ -284,6 +284,7 @@ function noteFor(e) {
     case 'native.mismatch': return ['warn', `${LABEL[m.agent]} رجّع رقم محادثة مختلف، واتسجّل لوحده.`];
     case 'native.rollover': return ['', `${LABEL[m.agent]}: محادثته كبرت، فبدأنا محادثة جديدة مربوطة بيها.`];
     case 'status.reply': return ['status', statusReplyText(m)];
+    case 'followup.side': return ['', `${(m.agents || []).map((a) => LABEL[a] || a).join(', ')} كان فاضي، فرسالتك راحتله على طول وهو بيرد جنب اللي لسه شغال.`];
     case 'checkpoint.continued': return ['warn', `${LABEL[m.agent] || m.agent} وصل للحد الأقصى للوقت وهو لسه شغال، فبيكمّل مرة كمان من مكان ما وقف (بيشوف الأول إيه اللي اتعمل).`];
     case 'independence.at_risk': return ['warn', `${LABEL[m.agent]} لمس مكان فيه شغل agents تانيين في الجولة المستقلة، فاستقلالها مش مضمون.`];
     case 'consult.routed': return ['', `${LABEL[m.from]} سأل ${LABEL[e.recipient]} سؤال، والبرنامج وصّله.`];
@@ -300,7 +301,12 @@ function noteFor(e) {
 }
 // 10-Nov: Agent Studio's own instant answer when Tarek asks whether a busy agent is still working
 function statusReplyText(m) {
-  return (m.agents || []).map((r) => `${LABEL[r.agent] || r.agent} شغال ومش واقف: ${r.tool ? `بيشغّل أداة (${r.tool}) بقالها ${approx(r.tool_s)}` : 'بيفكر أو بيكتب'}، والرد ده بدأ من ${approx(r.call_s)}. لو ماخلصش هيوصل للحد الأقصى الساعة ${clock(r.deadline)}، وبعدها بيكمّل مرة لوحده من مكان ما وقف. رسالتك هتوصله أول ما يخلص الرد ده.`).join(' ');
+  // 10-Nov: say what is SEEN. A running tool is work; a long silence without a tool may be a stuck call
+  return (m.agents || []).map((r) => {
+    const who = LABEL[r.agent] || r.agent, quiet = !r.tool && (r.last_s || 0) >= 300;
+    const now = r.tool ? `${who} شغال: بيشغّل أداة (${r.tool}) بقالها ${approx(r.tool_s)}` : quiet ? `${who} مفيش منه أي نشاط من ${approx(r.last_s)} ومفيش أداة شغالة، فممكن يكون علِق. لو عايز، وقّفه وادي الشغل لحد تاني` : `${who} شغال: بيفكر أو بيكتب، وآخر حركة منه من ${approx(r.last_s || 0)}`;
+    return `${now}. الرد ده بدأ من ${approx(r.call_s)}، والحد الأقصى الساعة ${clock(r.deadline)}. رسالتك هتوصله أول ما يخلص الرد ده.`;
+  }).join(' ');
 }
 function modelRaw() {
   const items = [], byTask = new Map(), users = new Map();
@@ -985,7 +991,9 @@ function ribbon(c, n) {
     // 10-Nov: the message is queued behind a reply that is still running (an agent cannot read it mid-reply)
     const q = c.user && S.events.find((e) => e.type === 'user.queued' && (e.meta || {}).message_seq === c.user.seq);
     const busy = ((q && q.meta.in_flight) || []).map((id) => (S.sess.tasks || []).find((x) => x.id === id)).filter((x) => x && x.status === 'running');
-    h = busy.length ? `<span>رسالتك مستنية: هتوصل لـ ${esc(busy.map((x) => LABEL[x.agent] || x.agent).join(', '))} أول ما يخلص الرد اللي شغال دلوقتي.</span> <button type="button" class="lnk" data-stop-reply="${esc(busy[0].id)}">وقّفه ورد دلوقتي</button>`
+    const to = String((c.user && c.user.target) || '').split(',').filter((a) => LABEL[a]).map((a) => LABEL[a]);
+    const by = [...new Set(busy.map((x) => LABEL[x.agent] || x.agent))].join(', ');
+    h = busy.length ? `<span>رسالتك مستنية: هتوصل لـ ${esc(to.length ? to.join(', ') : 'الفريق')} أول ما ${esc(by)} يخلص الرد اللي شغال دلوقتي.</span> <button type="button" class="lnk" data-stop-reply="${esc(busy[0].id)}">وقّف رد ${esc(by)} وابعت دلوقتي</button>`
       : '<span>محدش اتنده في الدور ده</span>';
   }
   const lastRound = c.rounds[c.rounds.length - 1];

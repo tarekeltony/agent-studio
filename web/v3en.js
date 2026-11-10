@@ -285,6 +285,7 @@ function noteFor(e) {
     case 'native.mismatch': return ['warn', `${LABEL[m.agent]} returned a different conversation number, and it was recorded separately.`];
     case 'native.rollover': return ['', `${LABEL[m.agent]}: its conversation grew too large, so we started a new linked one.`];
     case 'status.reply': return ['status', statusReplyText(m)];
+    case 'followup.side': return ['', `${(m.agents || []).map((a) => LABEL[a] || a).join(', ')} was free, so your message went to it at once; it answers beside the reply still running.`];
     case 'checkpoint.continued': return ['warn', `${LABEL[m.agent] || m.agent} reached the time limit while still working, so it continues once more from where it stopped (it first checks what is already done).`];
     case 'independence.at_risk': return ['warn', `${LABEL[m.agent]} touched a place with other agents’ work during the independent round, so its independence is not guaranteed.`];
     case 'consult.routed': return ['', `${LABEL[m.from]} asked ${LABEL[e.recipient]} a question, and the app passed it on.`];
@@ -301,7 +302,12 @@ function noteFor(e) {
 }
 // 10-Nov: Agent Studio's own instant answer when Tarek asks whether a busy agent is still working
 function statusReplyText(m) {
-  return (m.agents || []).map((r) => `${LABEL[r.agent] || r.agent} is working, not stuck: ${r.tool ? `running a tool (${r.tool}) for ${approx(r.tool_s)}` : 'thinking or writing'}, and this reply started ${approx(r.call_s)}. If it does not finish, it reaches the time limit at ${clock(r.deadline)}, then it continues once on its own from where it stopped. Your message reaches it as soon as this reply ends.`).join(' ');
+  // 10-Nov: say what is SEEN. A running tool is work; a long silence without a tool may be a stuck call
+  return (m.agents || []).map((r) => {
+    const who = LABEL[r.agent] || r.agent, quiet = !r.tool && (r.last_s || 0) >= 300;
+    const now = r.tool ? `${who} is working: running a tool (${r.tool}) for ${approx(r.tool_s)}` : quiet ? `${who} has shown no activity for ${approx(r.last_s)} and no tool is running, so it may be stuck. If you like, stop it and give the work to someone else` : `${who} is working: thinking or writing, last activity ${approx(r.last_s || 0)}`;
+    return `${now}. This reply started ${approx(r.call_s)}, time limit at ${clock(r.deadline)} ago. Your message reaches it as soon as this reply ends.`;
+  }).join(' ');
 }
 function modelRaw() {
   const items = [], byTask = new Map(), users = new Map();
@@ -986,7 +992,9 @@ function ribbon(c, n) {
     // 10-Nov: the message is queued behind a reply that is still running (an agent cannot read it mid-reply)
     const q = c.user && S.events.find((e) => e.type === 'user.queued' && (e.meta || {}).message_seq === c.user.seq);
     const busy = ((q && q.meta.in_flight) || []).map((id) => (S.sess.tasks || []).find((x) => x.id === id)).filter((x) => x && x.status === 'running');
-    h = busy.length ? `<span>Your message is waiting: it reaches ${esc(busy.map((x) => LABEL[x.agent] || x.agent).join(', '))} as soon as the reply running now ends.</span> <button type="button" class="lnk" data-stop-reply="${esc(busy[0].id)}">Stop it and answer now</button>`
+    const to = String((c.user && c.user.target) || '').split(',').filter((a) => LABEL[a]).map((a) => LABEL[a]);
+    const by = [...new Set(busy.map((x) => LABEL[x.agent] || x.agent))].join(', ');
+    h = busy.length ? `<span>Your message is waiting: it reaches ${esc(to.length ? to.join(', ') : 'Team')} as soon as ${esc(by)} finishes the reply running now.</span> <button type="button" class="lnk" data-stop-reply="${esc(busy[0].id)}">Stop the reply of ${esc(by)} and send now</button>`
       : '<span>No one was called in this round</span>';
   }
   const lastRound = c.rounds[c.rounds.length - 1];

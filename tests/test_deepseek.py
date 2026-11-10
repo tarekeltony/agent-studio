@@ -175,3 +175,28 @@ def test_asking_a_busy_agent_whether_it_works_gets_an_instant_answer():
         if c.get(f"/api/sessions/{sid}", headers=H).json()["status"] not in ("running", "created"):
             break
         _t.sleep(0.5)
+
+
+def test_a_message_to_a_free_agent_goes_out_while_another_is_busy():
+    """Tarek 10-Nov: his message to a free Claude waited behind a silent Kimi. A free agent now answers at once."""
+    import time as _t
+    sid = c.post("/api/sessions", json={"request": "slow work [fixture:slow-claude]", "mode": "direct",
+                                        "coordinator": "claude"}, headers=H).json()["id"]
+    for _ in range(50):
+        if any(t["status"] == "running" for t in c.get(f"/api/sessions/{sid}", headers=H).json()["tasks"]):
+            break
+        _t.sleep(0.05)
+    c.post(f"/api/sessions/{sid}/messages", json={"text": "@Codex quick check please", "target": "codex"}, headers=H)
+    got = None
+    for _ in range(60):
+        ev = c.get(f"/api/sessions/{sid}/events", headers=H).json()
+        msgs = [e["sender"] for e in ev if e["type"] == "agent.message"]
+        if "codex" in msgs:
+            got = msgs
+            break
+        _t.sleep(0.1)
+    assert got and got[0] == "codex", got                       # Codex answered before the busy Claude finished
+    assert any(e["type"] == "followup.side" for e in ev)
+    wait(sid)
+    s = c.get(f"/api/sessions/{sid}", headers=H).json()
+    assert [t["agent"] for t in s["tasks"]].count("codex") == 1   # answered once, not again after Claude

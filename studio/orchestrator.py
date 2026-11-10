@@ -935,16 +935,54 @@ class SessionRunner:
         item = {"target": target, "kind": kind, "text": sent, "reply_to": reply_to, "event_seq": e["seq"], "spoken": spoken}
         self.spoken_mode = bool(spoken)    # the latest message decides: talking by voice, or typing again
         running = [t["id"] for t in self.store.tasks(self.sid) if t["status"] == "running"]
+        side = self._side_targets(target) if self.busy and kind != "note" else []
+        if side:
+            item["side"] = True          # answered now by a free agent; run_followups leaves it alone
         with self.lock:
             self.inbox.append(item)
         self.ev("user.queued", meta={"message_seq": e["seq"], "target": target, "in_flight": running,
                 "note": "queued for the next dispatch boundary; calls already running cannot receive it (no runtime "
                         "supports mid-generation input)" if running else "queued; it will be sent with the next dispatch"})
-        if running and STATUS_Q.search(text or ""):
+        if running and STATUS_Q.search(text or "") and not side:
             self.status_reply(running, target, e["seq"])
-        if not self.busy:
+        if side:
+            threading.Thread(target=self._side_followup, args=(item, side), daemon=True).start()
+        elif not self.busy:
             self.start(follow_up=True)
         return e
+
+    def _side_targets(self, target):
+        """The agents a message names when NONE of them has a call running (10-Nov): they answer now, beside the busy
+        one, instead of waiting for an unrelated reply to end. Everyone/coordinator messages keep the old order."""
+        names = target.split(",") if "," in target else [target]
+        if not names or not all(a in config.ALL_AGENTS for a in names):
+            return []
+        busy = {t["agent"] for t in self.store.tasks(self.sid) if t["status"] == "running"}
+        return [] if busy & set(names) else names
+
+    def _side_followup(self, item, agents):
+        self.ev("followup.side", meta={"agents": agents, "message_seq": item["event_seq"],
+                "note": "the agent(s) you wrote to were free, so they answer now, beside the reply still running"})
+        chat = (self.s.get("routing") or {}).get("pattern") in ("group", "direct")
+        try:
+            for a in agents:
+                if chat:
+                    self.group_turn(a, self.GROUP_NOTE + "\nIt is your turn: answer Tarek's latest message; he wrote it "
+                                    "to you, while another member is still busy with its own reply.", 50,
+                                    f"follow-{item['event_seq']}-{a}")
+                else:
+                    self.call(a, "follow-up", "response", "Respond to Tarek's message. If it changes the deliverable, give "
+                              "the revised deliverable in full.", 50, f"follow-{item['event_seq']}-{a}", follow_up=True)
+        except (Cancelled, Halted):
+            pass
+        except Exception as ex:
+            self.ev("session.error", meta={"error": f"message answered beside a running reply: {type(ex).__name__}: {ex}"})
+        finally:
+            with self.lock:
+                self.inbox = [m for m in self.inbox if m is not item]
+                more = not self.busy and any(not m.get("side") for m in self.inbox) and not self.stopping
+        if more:       # messages that waited for this side reply: answer them now
+            self.start(follow_up=True)
 
     def status_reply(self, running, target, seq):
         """10-Nov (Tarek: "هل كلود يعمل ام توقف - اخذ وقت كثير"): he asks a busy agent whether it is still working. The
@@ -954,16 +992,19 @@ class SessionRunner:
         if target in config.ALL_AGENTS:
             tasks = {k: t for k, t in tasks.items() if t["agent"] == target} or tasks
         limit = int(self.settings().get("timeout_s", 1800)) + 60       # ask_peer stops the process at timeout_s + 60
-        last = {}
+        last, seen = {}, {}
         for ev in self.store.events(self.sid, after=max(0, seq - 800)):
-            if ev.get("task_id") in tasks and ev["type"] in ("tool.started", "tool.completed"):
-                last[ev["task_id"]] = ev
+            if ev.get("task_id") in tasks:
+                seen[ev["task_id"]] = ev["ts"]          # any sign of life: text, tool, reasoning step
+                if ev["type"] in ("tool.started", "tool.completed"):
+                    last[ev["task_id"]] = ev
         now, rows = time.time(), []
         for tid, t in tasks.items():
             lt = last.get(tid)
             tool = (lt.get("meta") or {}).get("tool") if lt and lt["type"] == "tool.started" else None
             rows.append({"agent": t["agent"], "task_id": tid, "tool": tool,
                          "tool_s": int(now - lt["ts"]) if tool else 0, "call_s": int(now - (t.get("started") or now)),
+                         "last_s": int(now - (seen.get(tid) or t.get("started") or now)),
                          "deadline": int((t.get("started") or now) + limit)})
         if rows:
             self.ev("status.reply", sender="router", meta={"asked": seq, "agents": rows,
@@ -2310,7 +2351,7 @@ class SessionRunner:
         mem = self.members_now()
         chat = route.get("pattern") in ("group", "direct")
         for it in items:
-            if it not in self.inbox:
+            if it not in self.inbox or it.get("side"):
                 continue
             self.msg_base = self.call_count       # a new message from Tarek: a fresh call allowance
             listed = ([a for a in it["target"].split(",") if a in config.ALL_AGENTS] if "," in it["target"] else
