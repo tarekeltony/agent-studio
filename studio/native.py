@@ -26,6 +26,8 @@ WHERE = {
            "from their content (Studio's title is not used), so look for the time shown here.",
     "deepseek": "DeepSeek Harness, kept in AgentStudio/dsh-home/sessions under LOCALAPPDATA (Agent Studio's own copy of "
                 "dsh, not a terminal you open). It is continued from Agent Studio only.",
+    "hermes": "Hermes Agent, in Hermes' own session store (hidden from its pickers: Studio calls are tagged 'tool'). "
+              "Each Studio call is a new Hermes session; what Hermes learns goes to its own long-term memory.",
 }
 CONTINUATION = {
     "claude": "Studio continues it with plan mode and read-only tools passed again on every call (verified: writes stay blocked).",
@@ -34,6 +36,8 @@ CONTINUATION = {
     "agy": "Studio continues it with --conversation in default headless mode (verified: writes auto-denied).",
     "deepseek": "Studio continues it with dsh headless --session-id in the same folder, workspace-write sandbox (writes "
                 "confined to its folder; reads not confined on Windows).",
+    "hermes": "Not continued: Hermes ids are not UUIDs, so each call is a new Hermes session with the conversation context "
+              "passed in (ask_peer can resume one with --resume-session; a resumed session keeps the tools it started with).",
 }
 
 

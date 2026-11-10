@@ -98,7 +98,8 @@ OPEN_QUESTION = re.compile(r"(رأيكم|رايكم|ايه رأي|إيه رأي|
                            r"any ideas|suggestions\?)", re.I)
 # an agent addressed by name in another agent's reply (Latin or Arabic spelling)
 AGENT_NAME = {"claude": re.compile(r"\bclaude\b|كلود", re.I), "codex": re.compile(r"\bcodex\b|كودكس|كوديكس", re.I),
-              "agy": re.compile(r"\bagy\b", re.I), "deepseek": re.compile(r"\bdeepseek\b|ديب ?سيك", re.I)}
+              "agy": re.compile(r"\bagy\b", re.I), "deepseek": re.compile(r"\bdeepseek\b|ديب ?سيك", re.I),
+              "hermes": re.compile(r"\bhermes\b|هيرمس|هرمس", re.I)}
 # Tarek asks several agents for ONE piece of work ("اشتركوا مع بعض واعملولي ملف فيه مقارنة"). Imperative forms only, with an
 # optional و/ف prefix, so everyday words (حضرتك، سواء، هنعمل) never trigger it.
 _PRE = r"(?<![\w])(?:و|ف)?"
@@ -461,15 +462,13 @@ class SessionRunner:
         self.wait_boundary()
         if getattr(self, "halted", None):
             raise Halted()
-        if agent in config.OPTIONAL_AGENTS:   # 10-Nov: DeepSeek only when turned on, never in a private conversation
-            why = config.deepseek_refusal(bool(self.s.get("sensitive")), self.s.get("retention") == "ephemeral")
+        if agent in config.OPTIONAL_AGENTS:   # 10-Nov: DeepSeek/Hermes only when turned on, never in a private conversation
+            why = config.optional_refusal(agent, bool(self.s.get("sensitive")), self.s.get("retention") == "ephemeral")
             if why:
-                self.ev("agent.unavailable", round=round, meta={"agent": agent, "to": None, "code": why, "note": {
-                    "deepseek_private": "DeepSeek does not take part in a sensitive or memory-only conversation",
-                    "deepseek_off": "DeepSeek is turned off in Settings",
-                    "deepseek_nokey": "DeepSeek has no saved key yet",
-                    "deepseek_missing": "DeepSeek is not installed on this computer"}[why] + "; nobody runs this part for it."})
-                return Result(None, agent, "blocked", "", {}, {"error": f"DeepSeek cannot take part ({why})"})
+                self.ev("agent.unavailable", round=round, meta={"agent": agent, "to": None, "code": why,
+                                                                "note": config.OPTIONAL_NOTE[why] + "; nobody runs this part for it."})
+                return Result(None, agent, "blocked", "", {},
+                              {"error": f"{config.AGENT_LABEL[agent]} cannot take part ({why})"})
         lim = None if force else self.mgr.limited(agent)
         if lim and member:   # 09-Nov: a team member's step never moves to another provider behind its name
             self.ev("agent.unavailable", round=round, meta={"agent": agent, "until": lim["until"], "to": None,
@@ -1033,7 +1032,7 @@ class SessionRunner:
     # ------------------------------------------------------------------ quota hand-over and retries
     # nobody hands work TO DeepSeek (it is optional and never sees work it was not given by name)
     SUBSTITUTES = {"agy": ["codex", "claude"], "codex": ["claude", "agy"], "claude": ["codex", "agy"],
-                   "deepseek": ["claude", "codex"]}
+                   "deepseek": ["claude", "codex"], "hermes": ["claude", "codex"]}
 
     def substitute(self, agent, role, avoid=()):
         """Who takes over a piece of work from an agent that is out of quota: a participant of this conversation that

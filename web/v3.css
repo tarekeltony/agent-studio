@@ -32,7 +32,7 @@
   --shadow-1: 0 1px 2px rgba(0, 49, 60, .06);
   --shadow-2: 0 1px 2px rgba(0, 49, 60, .05), 0 6px 18px rgba(0, 49, 60, .06);
   --shadow-3: 0 18px 48px rgba(0, 49, 60, .18);
-  --claude: #B97A6C; --codex: #00313C; --agy: #3F7D8C; --deepseek: #4D6BFE; --you: #6F7F82;
+  --claude: #B97A6C; --codex: #00313C; --agy: #3F7D8C; --deepseek: #4D6BFE; --hermes: #8A6D3B; --you: #6F7F82;
 }
 :root[data-theme="dark"] {
   color-scheme: dark;
@@ -49,7 +49,7 @@
   --side-bg: #0E1C1F; --side-hover: rgba(236, 230, 221, .05); --side-on: #18292D;
   --scrim: rgba(0, 0, 0, .55);
   --shadow-1: 0 1px 2px rgba(0, 0, 0, .3); --shadow-2: 0 1px 2px rgba(0, 0, 0, .3), 0 6px 18px rgba(0, 0, 0, .25); --shadow-3: 0 18px 48px rgba(0, 0, 0, .55);
-  --claude: #D9A797; --codex: #8FD3CC; --agy: #7FB8C6; --deepseek: #9AADFF;
+  --claude: #D9A797; --codex: #8FD3CC; --agy: #7FB8C6; --deepseek: #9AADFF; --hermes: #D8BF8A;
 }
 /* English screen (/en, generated from the Arabic source): Latin face first, slightly tighter reading line */
 :root[lang="en"] { --font: "Noto Sans", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; --lh-read: 1.7; }
@@ -90,8 +90,8 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 
 /* avatars: one identity per agent everywhere */
 .av { width: 28px; height: 28px; border-radius: 9px; display: inline-grid; place-items: center; font: 700 12px var(--font); color: #fff; flex: none; background: var(--you); }
-.av.claude { background: var(--claude); } .av.codex { background: var(--codex); } .av.agy { background: var(--agy); } .av.deepseek { background: var(--deepseek); }
-:root[data-theme="dark"] .av.codex, :root[data-theme="dark"] .av.claude, :root[data-theme="dark"] .av.agy, :root[data-theme="dark"] .av.deepseek { color: #0B181B; }
+.av.claude { background: var(--claude); } .av.codex { background: var(--codex); } .av.agy { background: var(--agy); } .av.deepseek { background: var(--deepseek); } .av.hermes { background: var(--hermes); }
+:root[data-theme="dark"] .av.codex, :root[data-theme="dark"] .av.claude, :root[data-theme="dark"] .av.agy, :root[data-theme="dark"] .av.deepseek, :root[data-theme="dark"] .av.hermes { color: #0B181B; }
 .badge { display: inline-flex; align-items: center; gap: 4px; font-size: var(--fs-xs); font-weight: 600; border-radius: var(--r-pill); padding: 1px 9px; background: var(--mute-l); color: var(--ink-2); white-space: nowrap; }
 .badge.ok { background: var(--ok-l); color: var(--ok); } .badge.warn { background: var(--warn-l); color: var(--warn); }
 .badge.bad { background: var(--bad-l); color: var(--bad); } .badge.run { background: var(--run-l); color: var(--warn); } .badge.mute { background: var(--mute-l); color: var(--ink-3); }
@@ -306,7 +306,7 @@ details.more ul { margin: 4px 0; padding-inline-start: 20px; font-size: var(--fs
 
 /* a contribution: one real agent call */
 .contrib { position: relative; margin: 0 0 var(--sp-5); padding-inline-start: 16px; border-inline-start: 3px solid var(--line); }
-.contrib.claude { border-color: var(--claude); } .contrib.codex { border-color: var(--codex); } .contrib.agy { border-color: var(--agy); } .contrib.deepseek { border-color: var(--deepseek); }
+.contrib.claude { border-color: var(--claude); } .contrib.codex { border-color: var(--codex); } .contrib.agy { border-color: var(--agy); } .contrib.deepseek { border-color: var(--deepseek); } .contrib.hermes { border-color: var(--hermes); }
 .contrib.live { border-inline-start-style: dashed; }
 .contrib.failed { border-color: var(--bad); }
 .contrib.hl { animation: hl 1.8s ease; }

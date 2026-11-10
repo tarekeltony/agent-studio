@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location("build_en", ROOT / "tools" / "build_en.py")
 build_en = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(build_en)
-KEEP_ARABIC = {"كلود", "كلاود", "كودكس", "كوديكس", "ديب سيك", "ديبسيك", "العربي"}   # @mention aliases (DeepSeek 10-Nov) and the language's own name
+KEEP_ARABIC = {"كلود", "كلاود", "كودكس", "كوديكس", "ديب سيك", "ديبسيك", "هيرمس", "هرمس", "العربي"}   # @mention aliases (DeepSeek, Hermes 10-Nov) and the language's own name
 
 
 def test_english_page_is_served_ltr_with_its_own_script():

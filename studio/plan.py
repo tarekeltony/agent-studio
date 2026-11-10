@@ -16,6 +16,7 @@ ALIASES = {
     "codex": ["codex", "كودكس", "كوديكس"],
     "agy": ["agy", "antigravity", "انتيجرافيتي", "أنتيجرافيتي", "انتيغرافيتي"],
     "deepseek": ["deepseek", "ديب سيك", "ديبسيك"],
+    "hermes": ["hermes", "هيرمس", "هرمس"],
 }
 _NAME = "|".join(sorted((re.escape(n) for v in ALIASES.values() for n in v), key=len, reverse=True))
 ASSIGN = re.compile(rf"^\s*(?:[-*•·▪]|\d+[.)])?\s*(?P<name>{_NAME})\s*(?:[:：]|\s[-–—]\s|\s?[-–—]\s?)\s*(?P<task>\S.*)$",

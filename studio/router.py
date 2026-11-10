@@ -51,15 +51,15 @@ TEAM_ADDRESS = re.compile(r"\b(everyone|all of you|team|guys|keep going|carry on
 ROLE_OF_CAP = {"claude": "writer", "codex": "analyst", "agy": "designer"}
 DEFAULT_ROLES = {"writer": "claude", "analyst": "codex", "designer": "agy", "reviewer": "codex"}
 ROLE_LABEL = {"writer": "writer", "analyst": "analyst", "designer": "designer", "reviewer": "reviewer"}
-AGENT_NAMES = re.compile(r"\b(claude|codex|agy|antigravity|deepseek)\b|كلود|كلاود|كودكس|كوديكس|ديب ?سيك", re.I)
+AGENT_NAMES = re.compile(r"\b(claude|codex|agy|antigravity|deepseek|hermes)\b|كلود|كلاود|كودكس|كوديكس|ديب ?سيك|هيرمس|هرمس", re.I)
 
 
 # @mentions: Latin or Arabic spelling, any case. Order of first appearance is kept. DeepSeek (10-Nov) is optional: a
 # mention reaches it only when it may take part (the server and SessionRunner.call check, config.deepseek_refusal).
-MENTION = re.compile(r"@(claude|codex|agy|antigravity|deepseek|كلود|كلاود|كودكس|كوديكس|ديب ?سيك)", re.I)
+MENTION = re.compile(r"@(claude|codex|agy|antigravity|deepseek|hermes|كلود|كلاود|كودكس|كوديكس|ديب ?سيك|هيرمس|هرمس)", re.I)
 MENTION_AGENT = {"claude": "claude", "codex": "codex", "agy": "agy", "antigravity": "agy", "deepseek": "deepseek",
                  "كلود": "claude", "كلاود": "claude", "كودكس": "codex", "كوديكس": "codex", "ديب سيك": "deepseek",
-                 "ديبسيك": "deepseek"}
+                 "ديبسيك": "deepseek", "hermes": "hermes", "هيرمس": "hermes", "هرمس": "hermes"}
 
 
 def mentions(text):

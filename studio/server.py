@@ -114,7 +114,7 @@ def clean_settings(d, session=False):
         st["web"] = bool(d["web"])
     if "resume_sessions" in d:
         st["resume_sessions"] = bool(d["resume_sessions"])
-    for k in ("auto_join", "chat_parallel_open", "house_rules", "deepseek_enabled"):   # Settings > Advanced (10-Nov: DeepSeek)
+    for k in ("auto_join", "chat_parallel_open", "house_rules", "deepseek_enabled", "hermes_enabled"):   # Settings > Advanced
         if k in d:
             st[k] = bool(d[k])
     if "chat_reaction_turns" in d:
@@ -399,6 +399,12 @@ def deepseek_info():
     return config.deepseek_status()
 
 
+@app.get("/api/hermes")
+def hermes_info():
+    """10-Nov: the optional Hermes agent: installed, turned on, ready."""
+    return config.hermes_status()
+
+
 @app.put("/api/settings")
 async def put_settings(request: Request):
     st = clean_settings(await request.json())
@@ -482,9 +488,11 @@ async def create_session(request: Request):
     coord = d.get("coordinator", "auto")
     if mode not in ("auto", "group", "team", "review", "discussion", "direct") or coord not in ("auto", *config.ALL_AGENTS):
         raise HTTPException(400, "invalid mode or coordinator")
-    if coord in config.OPTIONAL_AGENTS or any(a in config.OPTIONAL_AGENTS for a in router.mentions(req)):
-        sens = bool(d.get("sensitive"))     # 10-Nov: DeepSeek never in a sensitive or memory-only conversation
-        why = config.deepseek_refusal(sens, (d.get("retention") or ("ephemeral" if sens else "persist")) == "ephemeral")
+    wanted = [a for a in dict.fromkeys([coord, *router.mentions(req)]) if a in config.OPTIONAL_AGENTS]
+    if wanted:   # 10-Nov: DeepSeek and Hermes never in a sensitive or memory-only conversation, and only when turned on
+        sens = bool(d.get("sensitive"))
+        eph = (d.get("retention") or ("ephemeral" if sens else "persist")) == "ephemeral"
+        why = next((w for w in (config.optional_refusal(a, sens, eph) for a in wanted) if w), "")
         if why:
             raise HTTPException(409, why)
     if mode == "direct" and coord == "auto":
@@ -902,10 +910,11 @@ async def post_message(sid: str, request: Request):
     kind = d.get("kind", "message")
     if target not in ("coordinator", "all", *config.ALL_AGENTS) or kind not in ("message", "source", "correction", "constraint", "question", "note"):
         raise HTTPException(400, "invalid target or kind")
-    if kind != "note" and (target in config.OPTIONAL_AGENTS
-                           or any(a in config.OPTIONAL_AGENTS for a in router.mentions(d.get("text") or ""))):
+    wanted = [a for a in dict.fromkeys([target, *router.mentions(d.get("text") or "")]) if a in config.OPTIONAL_AGENTS]
+    if kind != "note" and wanted:
         ss = store.session(sid)
-        why = config.deepseek_refusal(bool(ss.get("sensitive")), ss.get("retention") == "ephemeral")
+        why = next((w for w in (config.optional_refusal(a, bool(ss.get("sensitive")), ss.get("retention") == "ephemeral")
+                                for a in wanted) if w), "")
         if why:
             raise HTTPException(409, why)
     text = (d.get("text") or "").strip()

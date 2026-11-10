@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parent.parent
 DATA = Path(os.environ.get("STUDIO_DATA", ROOT / "data"))
 WEB = ROOT / "web"
 HOME = Path.home()
-ASK_PEER = HOME / ".ai-context" / "scripts" / "ask_peer.py"
+ASK_PEER = Path(os.environ.get("STUDIO_ASK_PEER") or HOME / ".ai-context" / "scripts" / "ask_peer.py")   # override: tests
 REGISTRY = HOME / ".ai-context" / "CAPABILITIES" / "peer_capabilities.json"
 PEER_ROUTING = HOME / ".ai-context" / "PEER_ROUTING.md"
 TEAM_LOGS = HOME / ".ai-context" / "team" / "logs"
@@ -23,14 +23,18 @@ AGENTS = ["claude", "codex", "agy"]      # members of every conversation
 # 10-Nov-2026 (Tarek): DeepSeek is an optional fourth agent. It is never a member by default: it takes part only when
 # Tarek turns it on in Settings AND names it (@DeepSeek) or picks it, never in a sensitive or memory-only conversation,
 # never with a possibly sensitive brief (ask_peer refuses those whatever the authorization), and never with full access.
-OPTIONAL_AGENTS = ["deepseek"]
+# 10-Nov-2026 (Tarek, "ابدأ"): Hermes (NousResearch Hermes Agent, his own local agent with long-term memory, skills,
+# image generation and Telegram) is an optional agent on the same terms: off until turned on in Settings, joins only when
+# named (@Hermes) or picked, never in a sensitive or memory-only conversation (it keeps what it learns in its own memory).
+OPTIONAL_AGENTS = ["deepseek", "hermes"]
 ALL_AGENTS = AGENTS + OPTIONAL_AGENTS
 DSH_BIN = Path(os.environ.get("LOCALAPPDATA", str(HOME))) / "Programs" / "dsh" / "node_modules" / "@deepseek-ai" / "dsh" / "lib" / "bin.js"
 DEEPSEEK_KEY_FILE = Path(os.environ.get("LOCALAPPDATA", str(HOME))) / "AgentStudio" / "secrets" / "deepseek.dpapi"
+HERMES_BIN = Path(os.environ.get("LOCALAPPDATA", str(HOME))) / "hermes" / "bin" / "hermes.exe"
 # Tarek, 08-Nov-2026: "احذف خيار ان يكون ... للقراءة فقط - كل الجلسات لديها صلاحيات التنفيذ الكاملة من البداية".
 # Every agent call in every conversation runs with full access; there is no read-only or own-folder choice any more.
 FULL_MODES = {"claude": "full", "codex": "full", "agy": "full"}   # DeepSeek is never full: SessionRunner.call gives it "work"
-AGENT_LABEL = {"claude": "Claude", "codex": "Codex", "agy": "agy", "deepseek": "DeepSeek"}
+AGENT_LABEL = {"claude": "Claude", "codex": "Codex", "agy": "agy", "deepseek": "DeepSeek", "hermes": "Hermes"}
 HOST = "127.0.0.1"          # loopback only; the app is never published to the LAN by default
 PORT = int(os.environ.get("STUDIO_PORT", "8765"))
 
@@ -100,6 +104,7 @@ DEFAULT_SETTINGS = {
     "mandate_minutes": 30,      # and never longer than this from the moment Tarek granted it
     "resume_sessions": True,
     "deepseek_enabled": False,  # 10-Nov: the optional DeepSeek agent (off until Tarek turns it on in Settings)
+    "hermes_enabled": False,    # 10-Nov: the optional Hermes agent (off until Tarek turns it on in Settings)
     "house_rules": True,        # 09-Nov: Tarek's standing rules in every work brief and checked on every saved file
     # 09-Nov: roles are separate from providers. Auto routing asks for a role; this says which agent fills it.
     "roles": {"writer": "claude", "analyst": "codex", "designer": "agy", "reviewer": "codex"},    # per-agent continuity where safe (claude, agy); codex is always stateless
@@ -133,12 +138,44 @@ def deepseek_status():
     return st
 
 
+def hermes_status():
+    """installed (Hermes' launcher present), enabled (Settings switch), ready = both. Hermes signs in with Tarek's own
+    account inside Hermes; Agent Studio holds no key for it."""
+    st = {"installed": HERMES_BIN.is_file(), "enabled": bool(app_settings().get("hermes_enabled", False))}
+    st["ready"] = all(st.values())
+    return st
+
+
+def hermes_refusal(sensitive=False, ephemeral=False):
+    """"" when Hermes may take part, else hermes_private | hermes_missing | hermes_off."""
+    if sensitive or ephemeral:
+        return "hermes_private"
+    st = hermes_status()
+    return "" if st["ready"] else "hermes_missing" if not st["installed"] else "hermes_off"
+
+
+def optional_refusal(agent, sensitive=False, ephemeral=False):
+    """"" when this optional agent may take part in such a conversation, else the refusal code the screen explains."""
+    return {"deepseek": deepseek_refusal, "hermes": hermes_refusal}[agent](sensitive, ephemeral)
+
+
+OPTIONAL_NOTE = {
+    "deepseek_private": "DeepSeek does not take part in a sensitive or memory-only conversation",
+    "deepseek_off": "DeepSeek is turned off in Settings",
+    "deepseek_nokey": "DeepSeek has no saved key yet",
+    "deepseek_missing": "DeepSeek is not installed on this computer",
+    "hermes_private": "Hermes does not take part in a sensitive or memory-only conversation",
+    "hermes_off": "Hermes is turned off in Settings",
+    "hermes_missing": "Hermes is not installed on this computer",
+}
+
+
 def agent_ok(agent, sensitive=False, ephemeral=False):
-    """May this agent take part? The three core agents always; DeepSeek only when ready and the conversation is neither
-    sensitive nor memory-only (Tarek, 10-Nov-2026)."""
+    """May this agent take part? The three core agents always; an optional one (DeepSeek, Hermes) only when ready and the
+    conversation is neither sensitive nor memory-only (Tarek, 10-Nov-2026)."""
     if agent in AGENTS:
         return True
-    return agent == "deepseek" and not sensitive and not ephemeral and deepseek_status()["ready"]
+    return agent in OPTIONAL_AGENTS and not optional_refusal(agent, sensitive, ephemeral)
 
 
 def deepseek_refusal(sensitive=False, ephemeral=False):
