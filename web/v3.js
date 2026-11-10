@@ -300,6 +300,78 @@ function noteFor(e) {
   }
 }
 // 10-Nov: Agent Studio's own instant answer when Tarek asks whether a busy agent is still working
+// 10-Nov (Tarek: "خلي الخطوات بشكل مشروح بحيث افهم ايه هى الخطوة دي اصلا وهدفها ايه"): every tool call becomes a step
+// explained in plain words: what it does and why. The agent's own description wins (the brief asks for a plain one with
+// its purpose); otherwise the app explains the kind of step. The technical detail is shown small, underneath.
+// Sensitive conversations carry no tool input, so only the kind of step shows there.
+function stepField(s, k) {
+  const m = new RegExp(`"${k}"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)`).exec(s || '');
+  if (!m) return '';
+  try { return JSON.parse(`"${m[1]}"`); } catch (_) { return m[1]; }
+}
+const SHELL_STEPS = [
+  [/\b(pytest|unittest|npm (run )?test|jest|vitest|go test|cargo test)\b/i, 'بيشغّل الاختبارات، عشان يتأكد إن الشغل سليم وإن التعديل ما بوّظش حاجة'],
+  [/\bgit (status|diff|log|show)\b/i, 'بيراجع إيه اللي اتغيّر في الملفات، عشان يعرف هو فين في الشغل'],
+  [/\bgit commit\b/i, 'بيحفظ التعديلات كنسخة في سجل المشروع، عشان يقدر يرجع لها'],
+  [/\bgit push\b/i, 'بيرفع التعديلات على GitHub'],
+  [/\bgit\b/i, 'بيتعامل مع سجل نسخ المشروع (git)'],
+  [/\b(pip|npm|pnpm|yarn|winget|choco) (install|add|i)\b/i, 'بيسطّب حاجة محتاجها الشغل'],
+  [/\b(build|tsc|vite|webpack|electron-builder)\b/i, 'بيبني البرنامج، عشان يتأكد إنه بيتجمّع ويشتغل'],
+  [/\b(curl|wget|Invoke-WebRequest|Invoke-RestMethod)\b/i, 'بيكلّم خدمة أو موقع ويشوف بيرد بإيه'],
+  [/\b(Start-Sleep|sleep|timeout)\b/i, 'بيستنى شوية لحد ما حاجة تخلص، قبل ما يكمّل'],
+  [/\b(rm|del|Remove-Item|rmdir)\b/i, 'بيمسح ملفات أو فولدرات'],
+  [/\b(cp|mv|mkdir|Copy-Item|Move-Item|New-Item|robocopy)\b/i, 'بيرتّب ملفات: نسخ أو نقل أو فولدر جديد'],
+  [/\b(grep|rg|Select-String|findstr)\b/i, 'بيدوّر على كلمة جوه الملفات، عشان يلاقي المكان اللي هيشتغل فيه'],
+  [/\b(cat|type|head|tail|Get-Content|sed -n|less)\b/i, 'بيقرا محتوى ملف، عشان يفهم اللي فيه'],
+  [/\b(ls|dir|Get-ChildItem|find|tree)\b/i, 'بيبص على الملفات الموجودة، عشان يعرف إيه فين'],
+];
+function shellStep(cmd) {
+  const hit = SHELL_STEPS.find(([rx]) => rx.test(cmd));
+  if (hit) return hit[1];
+  const script = /\b(?:python|py|node|pwsh|powershell|bash)\b[^|;&]*?([\w.-]+\.(?:py|js|mjs|ps1|sh))/i.exec(cmd);
+  return script ? `بيشغّل سكريبت (${script[1]}) بينفّذ جزء من الشغل` : 'بيشغّل أمر على الجهاز';
+}
+function explainStep(tool, summary) {
+  const t = String(tool || ''), k = t.toLowerCase().replace(/^mcp__.*__/, '');
+  const s = typeof summary === 'string' ? summary : '';
+  const file = stepField(s, 'file_path') || stepField(s, 'notebook_path') || stepField(s, 'path');
+  const name = file ? file.split(/[\\/]/).pop() : '';
+  const cmd = stepField(s, 'command') || (s && s[0] !== '{' && s[0] !== '[' ? s : '');
+  const q = stepField(s, 'pattern') || stepField(s, 'query');
+  const url = stepField(s, 'url');
+  let host = ''; try { host = url ? new URL(url).hostname : ''; } catch (_) {}
+  const own = stepField(s, 'description');
+  let plain, tech = '';
+  if (['bash', 'shell', 'powershell', 'exec_command', 'command_execution', 'run_shell_command'].includes(k)) { plain = cmd ? shellStep(cmd) : 'بيشغّل أمر على الجهاز'; tech = cmd; }
+  else if (k === 'read' || k === 'read_file' || k === 'readfile') { plain = name ? `بيقرا الملف ${name}، عشان يفهم اللي فيه قبل ما يقرر` : 'بيقرا ملف، عشان يفهم اللي فيه'; tech = file; }
+  else if (['edit', 'multiedit', 'notebookedit', 'apply_patch', 'replace', 'edit_file'].includes(k)) { plain = name ? `بيعدّل الملف ${name}: ده تغيير فعلي في الشغل` : 'بيعدّل ملف: ده تغيير فعلي في الشغل'; tech = file; }
+  else if (k === 'write' || k === 'write_file') { plain = name ? `بيكتب الملف ${name} (جديد، أو نسخة جديدة منه)` : 'بيكتب ملف'; tech = file; }
+  else if (k === 'grep' || k === 'search_file_content') { plain = q ? `بيدوّر جوه الملفات على «${q}»، عشان يلاقي المكان اللي يخصّه` : 'بيدوّر جوه الملفات'; }
+  else if (k === 'glob' || k === 'list_directory' || k === 'ls') { plain = 'بيدوّر على ملفات، عشان يعرف هي فين'; tech = q || file; }
+  else if (k.includes('search')) { plain = q ? `بيدوّر على النت عن «${q}»، عشان يجيب معلومة حديثة` : 'بيدوّر على النت، عشان يجيب معلومة حديثة'; }
+  else if (k.includes('fetch')) { plain = `بيفتح صفحة${host ? ' من ' + host : ''} على النت، عشان يقرا اللي فيها`; tech = url; }
+  else if (k === 'task' || k === 'agent') { plain = 'بيدّي جزء من الشغل لـ agent مساعد، عشان يخلص أسرع'; tech = stepField(s, 'description'); }
+  else if (k === 'todowrite' || k === 'update_plan') { plain = 'بيكتب لنفسه قايمة الخطوات اللي ناوي يعملها'; }
+  else { plain = `بيستخدم أداة (${t || 'أداة'})`; tech = q || name || url || cmd; }
+  if (own && k !== 'task' && k !== 'agent') { tech = tech || plain; plain = own; }
+  const cut = (x, n) => String(x || '').replace(/\s+/g, ' ').trim().slice(0, n);
+  return { plain: cut(plain, 180), tech: cut(tech, 160) };
+}
+function noteLine(b) { return String(b || '').replace(/```peer-result[\s\S]*$/g, '').replace(/[#*`>_]/g, '').replace(/\s+/g, ' ').trim().slice(0, 220); }
+function stepsHtml(it) {
+  const all = it.steps || [];
+  if (!all.length) return '';
+  const shown = all.slice(-6), hidden = all.length - shown.length, now = Date.now() / 1000;
+  let lastWhy = hidden ? all[all.length - shown.length - 1].why : '';
+  const li = shown.map((x) => {
+    const dur = (x.end || now) - x.at, mark = !x.end ? '<span class="spin"></span>' : x.bad ? '✗' : '✓';
+    const goal = x.why && x.why !== lastWhy ? `<li class="why"><span class="mk">›</span><span dir="auto"><b>الهدف:</b> ${esc(x.why)}</span></li>` : '';
+    lastWhy = x.why;
+    const state = !x.end ? '' : x.bad ? ' <span class="sub">· ما نجحش، هيشوف السبب</span>' : '';
+    return `${goal}<li class="${!x.end ? 'on' : x.bad ? 'bad' : 'done'}"><span class="mk">${mark}</span><span><span dir="auto">${esc(x.plain)}</span>${dur >= 5 ? ` <span class="sub">· ${esc(approx(dur))}</span>` : ''}${state}${x.tech && x.tech !== x.plain ? `<span class="tech" dir="ltr">${esc(x.tech)}</span>` : ''}</span></li>`;
+  }).join('');
+  return `<div class="toolsteps"><div class="sub">بيعمل إيه خطوة بخطوة (${all.length})${hidden ? ` · ظاهر آخر ${shown.length}` : ''}</div><ol>${li}</ol></div>`;
+}
 function statusReplyText(m) {
   // 10-Nov: say what is SEEN. A running tool is work; a long silence without a tool may be a stuck call
   return (m.agents || []).map((r) => {
@@ -322,9 +394,16 @@ function modelRaw() {
       case 'agent.started': { const it = byTask.get(e.task_id); if (it) it.activity = 'thinking'; break; }
       case 'output.chunk': { const it = byTask.get(e.task_id); if (it && e.body && e.body.text) {   // 09-Nov: a tool call between two texts starts a new block
         if (it.brk || !it.blocks.length) it.blocks.push(e.body.text); else it.blocks[it.blocks.length - 1] += e.body.text;
-        it.brk = false; it.chunks = it.blocks.join('\n\n'); it.activity = 'writing'; } break; }
-      case 'tool.started': { const it = byTask.get(e.task_id); if (it) { it.tool = m.tool || 'أداة'; it.activity = 'tool'; it.brk = true; it.toolAt = e.ts; } break; }
-      case 'tool.completed': { const it = byTask.get(e.task_id); if (it) { it.tool = null; it.activity = 'thinking'; it.brk = true; it.toolAt = 0; } break; }
+        it.brk = false; it.chunks = it.blocks.join('\n\n'); it.activity = 'writing'; it.noteFresh = true; } break; }
+      case 'tool.started': { const it = byTask.get(e.task_id); if (it) { it.tool = m.tool || 'أداة'; it.activity = 'tool'; it.brk = true; it.toolAt = e.ts;
+        const steps = it.steps || (it.steps = []), prev = steps[steps.length - 1];
+        // the agent's own words just before this step say what it is going for (the goal of the next steps)
+        const why = it.noteFresh ? noteLine(it.blocks[it.blocks.length - 1]) : (prev ? prev.why : '');
+        it.noteFresh = false;
+        steps.push({ ...explainStep(m.tool, e.body && e.body.summary), why, id: m.tool_id, at: e.ts, end: 0, bad: false }); } break; }
+      case 'tool.completed': { const it = byTask.get(e.task_id); if (it) { it.tool = null; it.activity = 'thinking'; it.brk = true; it.toolAt = 0;
+        const st = (it.steps || []).filter((x) => !x.end && (!m.tool_id || !x.id || x.id === m.tool_id)).pop();
+        if (st) { st.end = e.ts; st.bad = m.status === 'error' || (m.exit_code != null && m.exit_code !== 0); } } break; }
       case 'agent.message': { const it = byTask.get(e.task_id); if (it) it.msg = e; break; }
       case 'retry.requested': { const it = byTask.get(e.task_id); if (it) it.retried = true; items.push({ kind: 'note', cls: '', text: m.note, seq: e.seq }); break; }
       case 'agent.unavailable': { const it = byTask.get(e.task_id); if (it && m.to) it.handedTo = m.to; items.push({ kind: 'note', cls: 'warn', text: m.note, seq: e.seq }); break; }
@@ -1059,7 +1138,8 @@ function contrib(it) {
     const earlier = blocks.slice(0, -1);
     const steps = earlier.length ? `<details class="livesteps"><summary>${esc(nAr(earlier.length, 'خطوة قبل كده', 'خطوتين قبل كده', 'خطوات قبل كده', 'خطوة قبل كده'))}</summary><ol>${earlier.map((b) => `<li dir="auto">${esc(b.replace(/\s+/g, ' ').slice(0, 260))}${b.length > 260 ? '…' : ''}</li>`).join('')}</ol></details>` : '';
     const toolS = it.activity === 'tool' && it.toolAt ? Date.now() / 1000 - it.toolAt : 0;
-    const what = status === 'queued' ? (it.waiting ? 'مستني: ' + esc(it.waiting) : 'مستني دوره') : it.activity === 'tool' ? `بيستخدم أداة (${esc(it.tool)})${toolS >= 60 ? ` بقالها ${esc(approx(toolS))}` : ''}` : it.activity === 'writing' ? 'بيكتب' : 'بيفكر';
+    const cur = it.activity === 'tool' ? (it.steps || []).filter((x) => !x.end).pop() : null;
+    const what = status === 'queued' ? (it.waiting ? 'مستني: ' + esc(it.waiting) : 'مستني دوره') : it.activity === 'tool' ? `${cur ? esc(cur.plain) : `بيستخدم أداة (${esc(it.tool)})`}${toolS >= 60 ? ` · بقاله ${esc(approx(toolS))}` : ''}` : it.activity === 'writing' ? 'بيكتب' : 'بيفكر';
     // 10-Nov: a long tool run is work, not silence: no "idle" and no "stuck" warning while a tool is running
     const idle = status === 'running' && it.activity !== 'tool' ? idleFor(it.task, t.started) : 0;
     const limS = ((S.sess && S.sess.settings && S.sess.settings.timeout_s) || (S.appSt && S.appSt.timeout_s) || 1800) + 60;
@@ -1067,7 +1147,7 @@ function contrib(it) {
     const stuck = idle >= STUCK_AFTER ? `<div class="stuck">مفيش أي نشاط من ${Math.round(idle / 60)} دقيقة. ممكن يكون علِق: وقّفه، وبعدها «اديها لـ» agent تاني.</div>` : '';
     const usual = status === 'running' ? usualFor(it) : 0;
     const hint = status === 'running' ? `${usual ? ` <span class="sub">· عادةً حوالي ${esc(approx(usual))}</span>` : ''}${idle >= 60 && idle < STUCK_AFTER ? ` <span class="sub">· آخر حركة من ${esc(approx(idle))}</span>` : ''}${limHint}` : '';
-    return `<article class="${cls} live">${head}<div class="livebar"><span class="spin"></span>${what}…${status === 'running' ? ' ' + since(t.started) : ''}${hint}</div>${stuck}${steps}${liveText ? `<div class="cb">${rich(liveText.slice(-6000))}</div>` : ''}${status === 'running' ? `<div class="ct"><button class="lnk retry" data-stop-reply="${esc(it.task)}" type="button">وقّف الرد ده</button></div>` : ''}</article>`;
+    return `<article class="${cls} live">${head}<div class="livebar"><span class="spin"></span>${what}…${status === 'running' ? ' ' + since(t.started) : ''}${hint}</div>${stuck}${stepsHtml(it)}${steps}${liveText ? `<div class="cb">${rich(liveText.slice(-6000))}</div>` : ''}${status === 'running' ? `<div class="ct"><button class="lnk retry" data-stop-reply="${esc(it.task)}" type="button">وقّف الرد ده</button></div>` : ''}</article>`;
   }
   const err = (t.outcome && t.outcome.error) || '';
   const lim = Math.round(((S.sess && S.sess.settings && S.sess.settings.timeout_s) || 600) / 60);

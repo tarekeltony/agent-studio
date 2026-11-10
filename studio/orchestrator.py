@@ -535,6 +535,13 @@ class SessionRunner:
         # is; after Tarek greeted DeepSeek, Codex answered as DeepSeek. Every brief now starts with its own name.
         lines = [f"You are {me}. Speak only as {me}: never as, or in the name of, another agent. When Tarek or someone "
                  f"else addresses another agent, that is not you; you may react to it as {me}.",
+                 # 10-Nov (Tarek: "خلي الخطوات بشكل مشروح بحيث افهم ايه هى الخطوة دي اصلا وهدفها ايه"): he watches each
+                 # step live and is not technical about the commands
+                 "Tarek watches your steps live and wants to understand each one. Give every shell command a short "
+                 "description, in the language Tarek writes in, that says in plain non-technical words what the step "
+                 "does and why it is needed (for example: \"أشغّل الاختبارات عشان أتأكد إن التعديل ما بوّظش حاجة\"). "
+                 "Before a group of steps, write one short plain line with their goal. Split long jobs into steps "
+                 "rather than one long silent command.",
                  f"Role in this session: {role}.", "", "## Your task", task,
                  "", "## Task state (what the team knows about this task)", state_block]
         if member:

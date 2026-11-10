@@ -695,4 +695,14 @@ label.chk { display: flex; gap: 6px; align-items: center; }
 /* 09-Nov: live progress: earlier steps as a short list, the latest update below */
 .livesteps { margin: 6px 0 2px; font-size: var(--fs-sm); color: var(--ink-3); }
 .livesteps summary { cursor: pointer; }
+/* 10-Nov: the agent's steps so far, explained, live */
+.toolsteps { margin: 6px 0 4px; font-size: var(--fs-sm); color: var(--ink-2); }
+.toolsteps ol { list-style: none; margin: 4px 0 0; padding: 0; display: grid; gap: 5px; }
+.toolsteps li { display: flex; gap: 8px; align-items: baseline; }
+.toolsteps .mk { flex: 0 0 14px; text-align: center; color: var(--accent); }
+.toolsteps li.bad .mk { color: var(--bad); }
+.toolsteps li.on { color: var(--ink); }
+.toolsteps li.why { color: var(--ink); margin-top: 3px; }
+.toolsteps .tech { display: block; font-family: ui-monospace, Consolas, monospace; font-size: var(--fs-xs); color: var(--ink-3);
+  overflow-wrap: anywhere; text-align: start; margin-top: 1px; }
 .livesteps ol { margin: 6px 0 0; padding-inline-start: 20px; display: grid; gap: 4px; }
