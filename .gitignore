@@ -8,3 +8,7 @@ dist/
 !web/*.png
 tests/fixtures/_out/
 tests/fixtures/_tokcheck/
+
+# phone app (10-Nov-2026): the generated link secret and copied fonts never enter the repo
+mobile/www/link.js
+mobile/www/fonts/

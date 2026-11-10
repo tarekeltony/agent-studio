@@ -38,6 +38,29 @@ lifecycle.watch_parent(lambda: server.shutdown_all("desktop shell ended"))
 url = f"http://{config.HOST}:{port}/"
 print(f"Agent Studio: {url}  (loopback only; adapter: {server.adapter.name}; job: {lifecycle.STATE['job']})", flush=True)
 lifecycle.write_ready(args.ready_file, port)
+
+
+def start_phone_link():
+    """10-Nov-2026 (Tarek): the phone app. tools/studio_link.py runs beside the app (same job object, so it ends with
+    it) once the link is paired, and only for the real data folder (never for tests or temp copies)."""
+    from pathlib import Path
+    real = Path(os.environ.get("LOCALAPPDATA", "")) / "AgentStudio" / "data"
+    secret = real.parent / "secrets" / "phone_link.dpapi"
+    if os.environ.get("STUDIO_LINK", "1") == "0" or not secret.is_file():
+        return
+    try:
+        if Path(config.DATA).resolve() != real.resolve():
+            return
+        import subprocess
+        log = open(Path(config.DATA) / "phone_link.log", "a", encoding="utf-8")
+        subprocess.Popen([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "tools", "studio_link.py"),
+                          "--url", url.rstrip("/")], stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except Exception as ex:   # the phone link must never stop the app from starting
+        print("phone link not started:", ex, flush=True)
+
+
+start_phone_link()
 if not args.no_browser:
     threading.Timer(1.5, lambda: webbrowser.open(url)).start()
 uv.run(sockets=[sock])
