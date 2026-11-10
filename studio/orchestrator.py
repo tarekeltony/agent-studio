@@ -100,6 +100,22 @@ OPEN_QUESTION = re.compile(r"(رأيكم|رايكم|ايه رأي|إيه رأي|
 AGENT_NAME = {"claude": re.compile(r"\bclaude\b|كلود", re.I), "codex": re.compile(r"\bcodex\b|كودكس|كوديكس", re.I),
               "agy": re.compile(r"\bagy\b", re.I), "deepseek": re.compile(r"\bdeepseek\b|ديب ?سيك", re.I),
               "hermes": re.compile(r"\bhermes\b|هيرمس|هرمس", re.I)}
+_QUESTION = re.compile(r"[?؟]|سؤال|عايز اعرف|عاوز اعرف|قولي|قوللي|\bquestion\b|\bwhat do you think\b", re.I)
+
+
+def asked_agent(text, members, speaker):
+    """The one other member a reply puts a question to by name ("سؤال لـ Codex: ...؟", "Claude, what do you think?").
+    None when no sentence with a question names exactly one other member."""
+    for sent in re.split(r"(?<=[.!?؟])\s+|\n+", text or ""):
+        if not _QUESTION.search(sent):
+            continue
+        hits = sorted(((AGENT_NAME[a].search(sent).start(), a) for a in members
+                       if a != speaker and a in AGENT_NAME and AGENT_NAME[a].search(sent)))
+        if hits:                 # several named: the first one answers; the hop after it can bring in the next
+            return hits[0][1]
+    return None
+
+
 # Tarek asks several agents for ONE piece of work ("اشتركوا مع بعض واعملولي ملف فيه مقارنة"). Imperative forms only, with an
 # optional و/ف prefix, so everyday words (حضرتك، سواء، هنعمل) never trigger it.
 _PRE = r"(?<![\w])(?:و|ف)?"
@@ -509,7 +525,12 @@ class SessionRunner:
             tstate = taskstate.build(self.store, self.sid)
         scope = taskstate.scope_for(role, chat=chat, blind=self.blind_round, thread=thread)
         state_block = taskstate.render(tstate, scope, budget=2500 if scope == "chat" else 6000)
-        lines = [f"Role in this session: {role}.", "", "## Your task", task,
+        me = config.AGENT_LABEL.get(agent, agent)
+        # 10-Nov (Tarek: "ازاي كودكس رد وعرف نفسه على انه ديب سيك"): the who-is-who list never said which one THIS agent
+        # is; after Tarek greeted DeepSeek, Codex answered as DeepSeek. Every brief now starts with its own name.
+        lines = [f"You are {me}. Speak only as {me}: never as, or in the name of, another agent. When Tarek or someone "
+                 f"else addresses another agent, that is not you; you may react to it as {me}.",
+                 f"Role in this session: {role}.", "", "## Your task", task,
                  "", "## Task state (what the team knows about this task)", state_block]
         if member:
             lines += ["", member_block(member)]
@@ -775,7 +796,7 @@ class SessionRunner:
         c = res.pr.get("consult") or {}
         target = (c.get("agent") or "").lower()
         q = (c.get("question") or "").strip()
-        if target not in config.AGENTS or target == res.agent or not q:   # nobody consults DeepSeek on its own (10-Nov)
+        if target not in self.members_now() or target == res.agent or not q:   # members only (DeepSeek when it is one)
             self.ev("consult.refused", task_id=res.task_id, meta={"reason": "invalid consult request", "requested": c})
             return res
         if self.call_count + 2 > self.settings().get("max_calls_hard", 40):
@@ -1446,15 +1467,32 @@ class SessionRunner:
         r = self.call(a, "executor (direct)", "response", "Complete the session request below.", 1, "direct", allow_consult=False)
         self.set_final(r, "direct answer")
 
-    GROUP_NOTE = ("You are in a live group chat in Agent Studio with Tarek and the other AI agents (Claude, Codex, "
-                  "agy, Hermes). Hermes is Tarek's personal assistant: it remembers his past work and conversations, "
-                  "has its own skills library, can follow up on a schedule and reach him on Telegram. Talk like colleagues and friends in a real conversation, not like a report: reply to what was "
-                  "JUST said (agree, push back, add something new, or ask someone a question) and address people by "
-                  "name; 2 to 4 short sentences; no headings, bullet lists or tables unless Tarek asks; never repeat "
-                  "what someone already said; never say you cannot see or reach the others: the transcript below IS "
-                  "the conversation. Reply in Tarek's language (Egyptian Arabic when he writes Egyptian Arabic); in "
-                  "Arabic his name is spelled طارق. Add to your peer-result block \"next\": who should speak next "
-                  "(\"claude\", \"codex\", \"agy\", \"hermes\" or \"tarek\").")
+    # who is who, so the agents know each other (Tarek, 10-Nov); a member that is not in the conversation is not listed
+    ROSTER = {"claude": "Claude (Anthropic): writing, judgement, Microsoft 365",
+              "codex": "Codex (OpenAI): calculations, code, data",
+              "agy": "agy (Google Gemini): images, design, review",
+              "hermes": "Hermes (Tarek's personal assistant, his own agent on ChatGPT): remembers his past work, decisions and conversations, has its own skills library, can follow up on a schedule and reach him on Telegram, makes images",
+              "deepseek": "DeepSeek (DeepSeek V4, a different model family that often sees things differently): "
+                          "reasoning, numbers and code, very long material; it works only in its own folder, without "
+                          "web search or a shell"}
+
+    def members_now(self):
+        s = self.s
+        return router.members(s.get("routing") or {}, bool(s.get("sensitive")), config.native_auth(s.get("settings")),
+                              s.get("retention") == "ephemeral")
+
+    @property
+    def GROUP_NOTE(self):
+        mem = self.members_now()
+        return ("You are in a live group chat in Agent Studio with Tarek and the other AI agents. Who is who: "
+                + "; ".join(self.ROSTER[a] for a in mem if a in self.ROSTER) + ". "
+                "Talk like colleagues and friends in a real conversation, not like a report: reply to what was "
+                "JUST said (agree, push back, add something new, or ask someone a question) and address people by "
+                "name; 2 to 4 short sentences; no headings, bullet lists or tables unless Tarek asks; never repeat "
+                "what someone already said; a different view is welcome when you have one; never say you cannot see "
+                "or reach the others: the transcript below IS the conversation. Reply in Tarek's language (Egyptian "
+                "Arabic when he writes Egyptian Arabic); in Arabic his name is spelled طارق. Add to your peer-result "
+                "block \"next\": who should speak next (" + ", ".join(f'"{a}"' for a in mem) + ' or "tarek").')
 
     def transcript(self, limit=16, per=900):
         """The conversation so far, every speaker, latest last (ids and content of this session only)."""
@@ -1892,7 +1930,11 @@ class SessionRunner:
             want = str(last.pr.get("next") or "").lower()
             said = CONTRACT_BLOCK.sub("", last.text or "")
             if want not in members or want == last.agent or not AGENT_NAME[want].search(said):
-                return
+                # 10-Nov (Tarek: "ليه كودكس مردش عليه ... المحادثة تقف لوحدها"): the "next" field was missing, or said
+                # "tarek" while the text put a question to an agent by name. The question in the text decides.
+                want = asked_agent(said, members, last.agent)
+                if not want:
+                    return
             asker = config.AGENT_LABEL[last.agent]
             last = self.group_turn(want, self.GROUP_NOTE + f"\n{asker} just addressed you by name. It is your turn: answer "
                                    f"{asker} directly in the conversation (you may give the merged text, numbers or "
@@ -2094,12 +2136,13 @@ class SessionRunner:
         avail = ", ".join(route["participants"])
         plan = self.call(coord, "coordinator (planning)", "assignment",
                          "Split the session request into 2 to 4 bounded workstreams. Add to your peer-result block: "
-                         "\"workstreams\": [{\"id\": \"w1\", \"owner\": \"claude|codex|agy|hermes\", \"objective\": \"...\", "
+                         "\"workstreams\": [{\"id\": \"w1\", \"owner\": \"one of the available owners\", \"objective\": \"...\", "
                          "\"acceptance\": \"...\", \"depends_on\": [\"ids of workstreams whose result this one needs; "
                          f"empty when independent\"]}}]. Available owners: {avail}. Choose owners by capability "
                          "(codex: calculations, code, data; claude: writing, judgement, Microsoft 365; agy: images, review; hermes: "
                          "Tarek's past work and decisions from its long-term memory, its skills library, scheduled "
-                         "follow-ups, Telegram, images). "
+                         "follow-ups, Telegram, images; deepseek, when available: reasoning, numbers and code, very "
+                         "long material, an independent second view). "
                          "Do not do the workstreams yourself.", 1, "team-plan")
         ws = plan.pr.get("workstreams") if isinstance(plan.pr.get("workstreams"), list) else []
         ws = [w for w in ws if isinstance(w, dict) and w.get("owner") in (config.AGENTS + [a for a in (route.get("participants") or []) if a in config.OPTIONAL_AGENTS])
@@ -2204,7 +2247,7 @@ class SessionRunner:
         coord = self.s["coordinator"]
         route = self.s.get("routing") or {}
         group = route.get("pattern") == "group"
-        mem = router.members(route, bool(self.s.get("sensitive")), config.native_auth(self.s.get("settings")))
+        mem = self.members_now()
         chat = route.get("pattern") in ("group", "direct")
         for it in items:
             if it not in self.inbox:
@@ -2466,7 +2509,8 @@ class Manager:
         st = copy.deepcopy({**config.DEFAULT_SETTINGS, **(settings or {})})
         route = router.decide(request, attachments, mode, coordinator, constraints, acceptance,
                               auto_join=bool(st.get("auto_join", True)),
-                              unavailable=[a for a in config.AGENTS if self.limited(a)], roles=st.get("roles"))
+                              unavailable=[a for a in config.ALL_AGENTS if self.limited(a)], roles=st.get("roles"),
+                              private=bool(sensitive) or retention == "ephemeral")
         if sensitive and not config.native_auth(st):
             route["members"] = router.members(route, True, "")
             if route["pattern"] == "group":

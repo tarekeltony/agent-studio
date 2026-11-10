@@ -356,7 +356,7 @@ def test_unsafe_effort_and_model_values_are_refused():
     assert c.put("/api/settings", json={"agent_models": {"codex": {"model": "", "effort": "ultra"}}}, headers=H).status_code == 400
     assert c.put("/api/settings", json={"agent_models": {"claude": {"model": "opus; del *", "effort": ""}}}, headers=H).status_code == 400
     cat = c.get("/api/models", headers=H).json()
-    assert set(cat) == {"claude", "codex", "agy", "hermes"}
+    assert set(cat) == {"claude", "codex", "agy", "hermes", "deepseek"}      # Hermes and DeepSeek models in Settings (10-Nov)
     assert all("ultra" not in x["efforts"] for x in cat.values())
 
 

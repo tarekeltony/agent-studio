@@ -1769,7 +1769,7 @@ async function openSettings(section) {
   const [st, , vs, u] = await Promise.all([api('/api/settings').catch(() => ({})), loadModels(), api('/api/voice/status').catch(() => null), api('/api/usage').catch(() => null)]);
   try { S.health = await api('/api/health'); } catch (_) {}
   const draft = JSON.parse(JSON.stringify(st));
-  draft.agent_models = draft.agent_models || {}; AGENTS.forEach((a) => (draft.agent_models[a] = { model: '', effort: '', ...(draft.agent_models[a] || {}) }));
+  draft.agent_models = draft.agent_models || {}; [...AGENTS, 'deepseek'].forEach((a) => (draft.agent_models[a] = { model: '', effort: '', ...(draft.agent_models[a] || {}) }));
   draft.timeout_min = Math.round((st.timeout_s ?? 600) / 60);
   draft.voices = draft.voices || (vs && vs.chosen) || {};
   draft.voice_gemini_names = draft.voice_gemini_names || (vs && vs.gemini_names) || {};
@@ -1812,13 +1812,15 @@ function renderSettings() {
     const list = c.models || [], known = !m.model || list.some((x) => x.id === m.model);
     const mo = [['', `Default (${c.own_model || c.default_model || 'the agent’s own'})`], ...(known ? [] : [[m.model, m.model]]), ...list.map((x) => [x.id, x.label])];
     const efforts = c.efforts || ['low', 'medium', 'high', 'xhigh', 'max'];
-    const state = !S.health ? ['mute', 'Checking…'] : !h.cli_found ? ['bad', 'Not installed'] : lim[a] ? ['warn', 'Limit reached until ' + new Date(lim[a].until * 1000).toLocaleString('en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit' })] : ['ok', 'Ready'];
+    const ds = a === 'deepseek' ? (S.ds || {}) : null;   // 10-Nov: DeepSeek's state comes from /api/deepseek
+    const state = ds ? (!ds.installed ? ['bad', 'Not installed'] : !ds.key ? ['bad', 'No key'] : !ds.enabled ? ['mute', 'Off'] : ['ok', 'Ready'])
+      : !S.health ? ['mute', 'Checking…'] : !h.cli_found ? ['bad', 'Not installed'] : lim[a] ? ['warn', 'Limit reached until ' + new Date(lim[a].until * 1000).toLocaleString('en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit' })] : ['ok', 'Ready'];
     const ver = String(h.version || '').match(/\d+(\.\d+)+/);
     return `<article class="acard"><header>${av(a)}<div><b>${LABEL[a]}</b><span class="mono" dir="ltr" title="${esc(h.version || '')}">${ver ? 'v' + ver[0] : ''}</span></div>
         <span class="pill ${state[0]}">${esc(state[1])}</span></header>
       <label class="fld">Model${selHtml('setModel_' + a, m.model || '', mo).replace('<select ', `<select data-set="agent_models.${a}.model" `)}</label>
       <div class="fld">Effort ${seg(`agent_models.${a}.effort`, m.effort || '', [['', 'Default'], ...efforts.map((e) => [e, EFFORT_AR[e] || e])], 'grid3')}</div>
-      <footer><p class="hint2">${ut[a] ? `Today: ${esc(nAr(ut[a].calls, '1 call', '2 calls', 'calls', 'calls'))} · ${dur(ut[a].seconds)}` : 'No calls today'}</p><button type="button" class="tbtn" data-check="${a}" title="Makes a small real call">Test connection</button></footer></article>`;
+      <footer><p class="hint2">${ut[a] ? `Today: ${esc(nAr(ut[a].calls, '1 call', '2 calls', 'calls', 'calls'))} · ${dur(ut[a].seconds)}` : 'No calls today'}</p>${ds ? '' : `<button type="button" class="tbtn" data-check="${a}" title="Makes a small real call">Test connection</button>`}</footer></article>`;
   };
   const voiceBlock = !vs ? '<p class="sub">Couldn’t read the voice status.</p>' : `
     <div class="set-row"><div class="set-txt"><b>Who speaks the replies</b><span>Gemini sounds more natural in Egyptian Arabic; VoiceStudio runs on the device and works offline.</span></div>${seg('voice_engine', d.voice_engine, [['gemini', 'Gemini'], ['local', 'VoiceStudio']])}</div>
@@ -1830,7 +1832,7 @@ function renderSettings() {
       <div class="fld">VoiceStudio voice${(vs.candidates[a] || []).map((c) => `<label class="radio"><input type="radio" name="voice_${a}" value="${c.id}" data-set="voices.${a}"${d.voices[a] === c.id ? ' checked' : ''}> ${esc(c.label)} <button class="lnk" data-voice-play="${a}|${c.id}" type="button">▶</button> <button class="lnk" data-voice-redo="${a}|${c.id}" type="button">New recording</button></label>`).join('') || ' <span class="sub">No</span>'}</div></div>`).join('')}</div>`;
   const tpls = userTemplates();
   const sections = {
-    agents: `<p class="lead2">Model and effort here apply to all conversations, unless a conversation picks its own. Lower effort = faster, higher = more thinking.</p><div class="agrid">${AGENTS.map(agentCard).join('')}</div>`,
+    agents: `<p class="lead2">Model and effort here apply to all conversations, unless a conversation picks its own. Lower effort = faster, higher = more thinking.</p><div class="agrid">${[...AGENTS, ...(S.ds && S.ds.installed ? ['deepseek'] : [])].map(agentCard).join('')}</div>`,
     speed: `${sw('voice_fast_replies', d.voice_fast_replies !== false, 'Faster replies while you talk', 'In voice mode: Claude on Sonnet and Codex on gpt-6-luna with low effort.')}
       ${sw('chat_fast_replies', d.chat_fast_replies !== false, 'Faster replies in group chat', 'agy uses low effort in chat (we measured on 05-Nov: 120 vs 161 seconds to reply on High). Work tasks keep their own effort.')}
       <div class="tip2">You can also pick fast / normal / deep for each conversation from below the message box, or send any task to carry out “as split work”.</div>`,
@@ -1862,11 +1864,11 @@ function renderSettings() {
       <div class="set-row"><div class="set-txt"><b>Screen the app opens on</b><span>You can switch at any time with the “Classic screen” button.</span></div>${seg('_ui', (() => { try { return localStorage.getItem('as.ui') === 'classic' ? 'classic' : 'v2'; } catch (_) { return 'v2'; } })(), [['v2', 'New'], ['classic', 'Classic']])}</div>
       <div class="set-row"><div class="set-txt"><b>Desktop notifications</b><span>When the work finishes, needs your decision, or an agent gets stuck.</span></div><button type="button" class="switch" role="switch" aria-checked="${!!S.notify}" data-act="notify" aria-label="Notifications"><i></i></button></div>`,
     roles: `<p class="lead2">Automatic assignment asks for a role, and here you decide who fills it. If this agent is not available, the app picks another and tells you why.</p>
-      ${[['writer', 'Writing and drafting'], ['analyst', 'Numbers, analysis and code'], ['designer', 'Design and images'], ['reviewer', 'Independent review']].map(([r, l]) => `<div class="set-row"><div class="set-txt"><b>${l}</b></div>${seg(`roles.${r}`, d.roles[r], AGENTS.map((a) => [a, LABEL[a]]))}</div>`).join('')}
+      ${[['writer', 'Writing and drafting'], ['analyst', 'Numbers, analysis and code'], ['designer', 'Design and images'], ['reviewer', 'Independent review']].map(([r, l]) => `<div class="set-row"><div class="set-txt"><b>${l}</b></div>${seg(`roles.${r}`, d.roles[r], [...AGENTS, ...(S.ds && S.ds.ready ? ['deepseek'] : [])].map((a) => [a, LABEL[a]]))}</div>`).join('')}
       <div class="set-row"><div class="set-txt"><b>Teams you build yourself</b><span>Agent profiles with roles, models and tools, and teams with a structure and workflow steps that actually run.</span></div><button class="tbtn" type="button" data-act="openteams">Open teams</button></div>`,
     advanced: `${sw('web', d.web !== false, 'Web search for agents', 'The project can close it for its conversations.')}
       ${sw('resume_sessions', d.resume_sessions !== false, 'The agent continues its same session', 'Claude and agy continue their session in the same conversation when possible; Codex always starts a new session.')}
-      ${sw('auto_join', d.auto_join !== false, 'All four in every conversation', 'Claude, Codex, agy and Hermes. Short messages go to the group chat.')}
+      ${sw('auto_join', d.auto_join !== false, 'All agents in every conversation', 'Short messages go to the group chat. DeepSeek joins them when it is on, except in sensitive conversations.')}
       ${sw('chat_parallel_open', d.chat_parallel_open !== false, 'The open question is answered by everyone at once', 'Then a short reply round.')}
       ${sw('house_rules', d.house_rules !== false, 'My standing rules on every file', 'No em dash, the Arabic brand spelling, legacy grade codes flagged, the job title standards, and the Floward brand check on Word and PowerPoint. Agents are told these rules and every file version is checked.')}
       ${sw('deepseek_enabled', !!d.deepseek_enabled, 'DeepSeek as a fourth agent', dsHelp())}

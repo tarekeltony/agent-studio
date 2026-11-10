@@ -46,10 +46,14 @@ def test_sensitive_conversations_keep_hermes_with_the_standing_authorization_lik
 
 def test_the_team_knows_hermes():
     from studio import orchestrator as O
-    assert "Hermes is Tarek's personal assistant" in O.SessionRunner.GROUP_NOTE
-    assert '"hermes"' in O.SessionRunner.GROUP_NOTE            # it can be named as the next speaker
+    assert "personal assistant" in O.SessionRunner.ROSTER["hermes"]     # the group note's "who is who" names it
+    sid = c.post("/api/sessions", json={"request": "hello there"}, headers=H).json()["id"]
+    wait(sid)
+    fake = type("R", (), {"members_now": lambda self: list(config.AGENTS), "ROSTER": O.SessionRunner.ROSTER})()
+    note = O.SessionRunner.GROUP_NOTE.fget(fake)
+    assert "Hermes (Tarek's personal assistant" in note and '"hermes"' in note   # described, and can be named next
     src = (config.ROOT / "studio" / "orchestrator.py").read_text(encoding="utf-8")
-    assert "claude|codex|agy|hermes" in src and "; hermes: " in src   # team plans can give it a workstream
+    assert "; hermes: " in src                                    # team plans can give it a workstream
     assert O.AGENT_NAME["hermes"].search("next, Hermes please") and O.AGENT_NAME["hermes"].search("هيرمس يكمل")
     assert O.COLLAB_WORDS.search("اعملوها الأربعة")
 

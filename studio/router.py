@@ -89,13 +89,20 @@ def capability(text):
     return (best if hits[best] else None), hits
 
 
-def members(route, sensitive=False, native_auth=""):
+def members(route, sensitive=False, native_auth="", ephemeral=False):
     """Agents in the conversation (reachable with 'Everyone' and the To chips), not only the ones the first request
     used. Older sessions have no stored list: with auto_join they get all of config.AGENTS. agy and Hermes cannot run
-    without keeping their own history, so a sensitive conversation without written authorization leaves them out."""
+    without keeping their own history, so a sensitive conversation without written authorization leaves them out.
+    Hermes (Tarek, 10-Nov) is a core member: a conversation that had all three earlier core agents gets it too.
+    DeepSeek (Tarek, 10-Nov): while it is turned on, it is a member of every conversation that has all the core agents,
+    and never of a sensitive or memory-only one."""
     m = list(route.get("members") or config.AGENTS)
-    if sensitive:      # 10-Nov: DeepSeek never in a sensitive conversation
+    if all(a in m for a in ("claude", "codex", "agy")):   # 10-Nov: Hermes joined the core after these were stored
+        m += [a for a in config.AGENTS if a not in m]
+    if sensitive or ephemeral or not config.deepseek_status()["ready"]:
         m = [a for a in m if a not in config.OPTIONAL_AGENTS]
+    elif all(a in m for a in config.AGENTS):
+        m += [a for a in config.OPTIONAL_AGENTS if a not in m]
     if sensitive and not native_auth:   # agy and Hermes (10-Nov) cannot run without keeping their own history
         m = [a for a in m if a not in ("agy", "hermes")]
     elif "agy" not in m and any("agy is left out" in r for r in route.get("reasons") or []):
@@ -120,12 +127,15 @@ def pick(role, roles, unavailable, avoid=()):
 
 
 def decide(request, attachments=(), mode="auto", coordinator="auto", constraints="", acceptance="", auto_join=True,
-           unavailable=(), roles=None):
+           unavailable=(), roles=None, private=False):
     text = " ".join([request or "", constraints or "", acceptance or ""])
     words = len((request or "").split())
     cap, hits = capability(text)
-    roles = {**DEFAULT_ROLES, **{k: v for k, v in (roles or {}).items() if k in DEFAULT_ROLES and v in config.AGENTS}}
-    unavailable = [a for a in (unavailable or ()) if a in config.AGENTS]
+    # the agents this conversation can use: the three core ones, plus DeepSeek when it is turned on and the conversation
+    # is not private (sensitive or memory-only). Tarek, 10-Nov: it works with the others and gives its own view.
+    pool = list(config.AGENTS) + ([] if private or not config.deepseek_status()["ready"] else list(config.OPTIONAL_AGENTS))
+    roles = {**DEFAULT_ROLES, **{k: v for k, v in (roles or {}).items() if k in DEFAULT_ROLES and v in pool}}
+    unavailable = [a for a in (unavailable or ()) if a in pool]
     mats = material(attachments)
     pictures = len(attachments or []) - len(mats)
     reasons = []
@@ -200,11 +210,11 @@ def decide(request, attachments=(), mode="auto", coordinator="auto", constraints
         pattern = "group" if len(named_by_at) > 1 else "direct"
         reasons.append("you mentioned " + ", ".join("@" + config.AGENT_LABEL[a] for a in named_by_at)
                        + ": only " + ("they answer" if len(named_by_at) > 1 else "that agent answers"))
-    others = [a for a in config.AGENTS if a != coord]
+    others = [a for a in pool if a != coord]
     consequential = bool(CONSEQUENTIAL.search(text))
     if pattern == "group":
         participants = [a for a in config.ALL_AGENTS if a in named_by_at] if len(named_by_at) > 1 and mode == "auto" \
-            else list(config.AGENTS)
+            else list(pool)
         roles = {a: "group member (answers for itself)" for a in participants}
     elif pattern == "direct":
         participants, roles = [coord], {coord: "executor"}
@@ -223,7 +233,7 @@ def decide(request, attachments=(), mode="auto", coordinator="auto", constraints
             reasons.append(f"two agents are enough: {config.AGENT_LABEL[coord]} produces, {config.AGENT_LABEL[reviewer]} assesses blind")
         roles = {a: ("coordinator and independent assessor" if a == coord else "independent assessor") for a in participants}
     elif pattern == "discussion":
-        participants = [a for a in config.AGENTS if a in named] if len(named) >= 2 else [coord] + others
+        participants = [a for a in pool if a in named] if len(named) >= 2 else [coord] + others
         if coord not in participants:
             participants = [coord] + participants
         roles = {a: "contributor" + ("; writes the final answer" if a == coord else "") for a in participants}
@@ -241,12 +251,10 @@ def decide(request, attachments=(), mode="auto", coordinator="auto", constraints
                        f"{'s' if rounds > 1 else ''} in all); {config.AGENT_LABEL[coord]} writes the final answer and "
                        f"{config.AGENT_LABEL[verifier]} checks it")
     if auto_join:
-        reasons.append(", ".join(config.AGENT_LABEL[a] for a in config.AGENTS[:-1]) + " and "
-                       + config.AGENT_LABEL[config.AGENTS[-1]]
-                       + " are all in this conversation: a message to Everyone reaches each of them")
+        reasons.append(", ".join(config.AGENT_LABEL[a] for a in pool) + " are all in this conversation: a message to "
+                       "Everyone reaches each of them")
     return {"pattern": pattern, "coordinator": coord, "participants": participants, "roles": roles,
-            "members": (list(config.AGENTS) + [a for a in participants if a in config.OPTIONAL_AGENTS]) if auto_join
-                       else list(participants),
+            "members": (list(pool) + [a for a in participants if a not in pool]) if auto_join else list(participants),
             "verifier": verifier, "reasons": reasons, "capability_hits": hits, "consequential": consequential,
             "plan": pl, "rounds": rounds}
 

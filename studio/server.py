@@ -124,7 +124,7 @@ def clean_settings(d, session=False):
             raise HTTPException(400, "chat_reaction_turns must be a whole number")
     if isinstance(d.get("roles"), dict):   # 09-Nov: which agent fills each role (writer, analyst, designer, reviewer)
         st["roles"] = {**router.DEFAULT_ROLES, **{k: v for k, v in d["roles"].items()
-                                                   if k in router.DEFAULT_ROLES and v in config.AGENTS}}
+                                                   if k in router.DEFAULT_ROLES and v in config.ALL_AGENTS}}
     if "voice_egyptian_tashkeel" in d:
         st["voice_egyptian_tashkeel"] = bool(d["voice_egyptian_tashkeel"])
     st["full_access_standing"] = True   # 08-Nov: full access for every conversation, no switch
@@ -160,7 +160,7 @@ def clean_settings(d, session=False):
                 st.setdefault("voices", copy.deepcopy(config.DEFAULT_SETTINGS["voices"]))[a] = cid
     if isinstance(d.get("agent_models"), dict):
         for a, v in d["agent_models"].items():
-            if a in config.AGENTS and isinstance(v, dict):
+            if a in config.ALL_AGENTS and isinstance(v, dict):
                 m, e = str(v.get("model") or "").strip(), str(v.get("effort") or "").strip()
                 try:
                     models.validate(m, e)
@@ -558,7 +558,8 @@ def get_session(sid: str):
     if not s:
         raise HTTPException(404)
     if s.get("routing"):
-        s["routing"]["members"] = router.members(s["routing"], bool(s.get("sensitive")), config.native_auth(s["settings"]))
+        s["routing"]["members"] = router.members(s["routing"], bool(s.get("sensitive")), config.native_auth(s["settings"]),
+                                                 s.get("retention") == "ephemeral")
     s["settings"] = {k: v for k, v in s["settings"].items() if k not in ("sensitive_authorization", "external_authorization",
                                                                            "native_history_authorization")} | {
         "sensitive_authorized": bool(s["settings"].get("sensitive_authorization")),
@@ -958,7 +959,7 @@ async def update_session_settings(sid: str, request: Request):
     if isinstance(d.get("agent_models"), dict):
         own = copy.deepcopy(st.get("agent_models") or config.DEFAULT_SETTINGS["agent_models"])
         for a, v in d["agent_models"].items():
-            if a in config.AGENTS and isinstance(v, dict):
+            if a in config.ALL_AGENTS and isinstance(v, dict):
                 m, e = str(v.get("model") or "").strip(), str(v.get("effort") or "").strip()
                 try:
                     models.validate(m, e)
