@@ -30,11 +30,14 @@ CANDIDATES = {
               {"id": "x2", "label": "Man, crisp and higher", "instruct": "male, young adult, high pitch"}],
     "agy": [{"id": "a1", "label": "Woman, bright and lively", "instruct": "female, young adult, high pitch"},
             {"id": "a2", "label": "Woman, mature and low", "instruct": "female, middle-aged, low pitch"}],
+    "hermes": [{"id": "h1", "label": "Man, steady and assured", "instruct": "male, middle-aged, moderate pitch"},
+               {"id": "h2", "label": "Man, older and warm", "instruct": "male, elderly, low pitch"}],
 }
 SAMPLE = {
     "claude": "أهلاً يا طارق، أنا كلود. خليني أقولك رأيي بصراحة، بس الأول احكيلي إنت شايف الموضوع إزاي.",
     "codex": "صباح الفل يا طارق، أنا كودكس. هات المشكلة، ونشوف الأرقام بتقول إيه قبل ما نقرر.",
     "agy": "إزيك يا طارق، أنا إيه جي. عندي فكرة مختلفة شوية، تحب تسمعها؟",
+    "hermes": "أهلاً يا طارق، أنا هيرمس. فاكر شغلك اللي فات، وجاهز أكمّل معاك من مكان ما وقفنا.",
 }
 _lock = threading.Lock()
 

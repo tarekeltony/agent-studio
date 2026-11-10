@@ -19,27 +19,26 @@ PEER_ROUTING = HOME / ".ai-context" / "PEER_ROUTING.md"
 TEAM_LOGS = HOME / ".ai-context" / "team" / "logs"
 WORKSPACES = HOME / ".ai-context" / "team" / "workspaces"
 
-AGENTS = ["claude", "codex", "agy"]      # members of every conversation
+# 10-Nov-2026 (Tarek): Hermes is a FULL member like the other three, with full access and all of its own tools
+# ("عايزه عضو كامل مش اختياري ... وافتح له كل الصلاحيات زيهم ومتقفلش عليه حاجة").
+AGENTS = ["claude", "codex", "agy", "hermes"]      # members of every conversation
 # 10-Nov-2026 (Tarek): DeepSeek is an optional fourth agent. It is never a member by default: it takes part only when
 # Tarek turns it on in Settings AND names it (@DeepSeek) or picks it, never in a sensitive or memory-only conversation,
 # never with a possibly sensitive brief (ask_peer refuses those whatever the authorization), and never with full access.
-# 10-Nov-2026 (Tarek, "ابدأ"): Hermes (NousResearch Hermes Agent, his own local agent with long-term memory, skills,
-# image generation and Telegram) is an optional agent on the same terms: off until turned on in Settings, joins only when
-# named (@Hermes) or picked, never in a sensitive or memory-only conversation (it keeps what it learns in its own memory).
-OPTIONAL_AGENTS = ["deepseek", "hermes"]
+OPTIONAL_AGENTS = ["deepseek"]
 ALL_AGENTS = AGENTS + OPTIONAL_AGENTS
 DSH_BIN = Path(os.environ.get("LOCALAPPDATA", str(HOME))) / "Programs" / "dsh" / "node_modules" / "@deepseek-ai" / "dsh" / "lib" / "bin.js"
 DEEPSEEK_KEY_FILE = Path(os.environ.get("LOCALAPPDATA", str(HOME))) / "AgentStudio" / "secrets" / "deepseek.dpapi"
 HERMES_BIN = Path(os.environ.get("LOCALAPPDATA", str(HOME))) / "hermes" / "bin" / "hermes.exe"
 # Tarek, 08-Nov-2026: "احذف خيار ان يكون ... للقراءة فقط - كل الجلسات لديها صلاحيات التنفيذ الكاملة من البداية".
 # Every agent call in every conversation runs with full access; there is no read-only or own-folder choice any more.
-FULL_MODES = {"claude": "full", "codex": "full", "agy": "full"}   # DeepSeek is never full: SessionRunner.call gives it "work"
+FULL_MODES = {"claude": "full", "codex": "full", "agy": "full", "hermes": "full"}   # DeepSeek is never full: SessionRunner.call gives it "work"
 AGENT_LABEL = {"claude": "Claude", "codex": "Codex", "agy": "agy", "deepseek": "DeepSeek", "hermes": "Hermes"}
 HOST = "127.0.0.1"          # loopback only; the app is never published to the LAN by default
 PORT = int(os.environ.get("STUDIO_PORT", "8765"))
 
 SENSITIVE_STANDING_AUTH = ("Tarek, 02-Nov-2026: standing authorization in Agent Studio to share attached files and "
-                           "data with Claude, Codex and agy without the sensitive-data check")
+                           "data with Claude, Codex, agy and Hermes without the sensitive-data check")
 
 BOUNDARY_STANDING_AUTH = ("Tarek, 02-Nov-2026: standing authorization in Agent Studio to send files and data to agents "
                           "with full access or web search")
@@ -51,24 +50,24 @@ ROUNDS_CAP = 99
 DEFAULT_SETTINGS = {
     "max_rounds": 3,            # discussion rounds / review comparison rounds
     "ui_lang": "ar",            # the screen "/" opens: ar = /v3 (Arabic), en = /en (English, built from the Arabic)
-    "max_parallel": 3,          # concurrent agent calls per session
+    "max_parallel": 4,          # concurrent agent calls per session (4 members since 10-Nov)
     "timeout_s": 1800,          # per-call limit passed to ask_peer (kill_tree on expiry). 02-Nov: 600 s cut off two
                                 # real Claude research workstreams (opus/high, 174 tool steps) before they finished
     "claude_budget_usd": None,  # passed as --max-budget-usd (only Claude supports a budget cap)
     "confirm_calls": 8,         # planned calls above this need explicit confirmation
     "max_calls_hard": 40,       # absolute ceiling of agent calls per session (consultations included)
     "web": True,                # web search for every agent (Tarek, 02-Nov-2026)
-    "modes": {"claude": "full", "codex": "full", "agy": "full"},   # full access for every agent (Tarek, 02-Nov-2026)
+    "modes": {"claude": "full", "codex": "full", "agy": "full", "hermes": "full"},   # full access for every agent (Tarek, 02-Nov-2026)
     # Tarek, 02-Nov-2026: full access / web search by default, no per-conversation acknowledgement, and office files
     # (Excel, Word, PowerPoint, PDF) go to full-access and web agents (ask_peer --boundary-ok). Off: read-only defaults,
     # the acknowledgement and ask_peer's boundary rule come back.
     "full_access_standing": True,
-    "allow_mcp": {"claude": [], "codex": [], "agy": []},
+    "allow_mcp": {"claude": [], "codex": [], "agy": [], "hermes": []},
     "approved_roots": [],       # extra folders whose files may be attached by path
     # per agent: "" = the agent's own default. A conversation's own choice wins over these app-wide defaults.
     "agent_models": {"claude": {"model": "", "effort": ""}, "codex": {"model": "", "effort": ""},
-                     "agy": {"model": "", "effort": ""}},
-    "voices": {"claude": "c1", "codex": "x1", "agy": "a1"},   # chosen voice per agent (see studio/voice.py)
+                     "agy": {"model": "", "effort": ""}, "hermes": {"model": "", "effort": ""}},
+    "voices": {"claude": "c1", "codex": "x1", "agy": "a1", "hermes": "h1"},   # chosen voice per agent (see studio/voice.py)
     # spoken replies: Gemini adds Egyptian-colloquial diacritics before speech (words unchanged; never for sensitive
     # conversations). Key: GEMINI_API_KEY in the environment or in the TV assistant's .env (Tarek, 02-Nov-2026)
     "voice_egyptian_tashkeel": True,
@@ -76,19 +75,19 @@ DEFAULT_SETTINGS = {
     # Gemini clips are checked against the agent's words with local STT; sensitive conversations always stay local.
     "voice_engine": "gemini",
     "voice_gemini_model": "gemini-3.8-flash-lite-tts",   # 2.9 s, best word match in the 02-Nov probe
-    "voice_gemini_names": {"claude": "Charon", "codex": "Puck", "agy": "Kore"},
+    "voice_gemini_names": {"claude": "Charon", "codex": "Puck", "agy": "Kore", "hermes": "Orus"},
     # spoken turns use lighter models unless the conversation chose its own (measured 02-Nov, short spoken reply:
     # Claude opus default 7.5-9.5 s vs sonnet/low 6.1-7.0 s; Codex default 10.8 s vs gpt-6-luna/low 8.2 s)
     "voice_fast_replies": True,
     "voice_fast_models": {"claude": {"model": "sonnet", "effort": "low"}, "codex": {"model": "gpt-6-luna", "effort": "low"},
-                          "agy": {"model": "", "effort": ""}},
+                          "agy": {"model": "", "effort": ""}, "hermes": {"model": "", "effort": ""}},
     # group-chat turns (role "group conversation") use a lighter effort unless the conversation chose its own.
     # Measured 05-Nov in a live chat: agy (Gemini 3.8 Flash, High) 120-161 s per reply, of which 90-112 s was one
     # internal step before the first character with no tool in play; Codex 13-16 s, Claude ~18 s. Work tasks keep
     # the agent's own effort.
     "chat_fast_replies": True,
     "chat_fast_models": {"claude": {"model": "", "effort": ""}, "codex": {"model": "", "effort": ""},
-                         "agy": {"model": "", "effort": "low"}},
+                         "agy": {"model": "", "effort": "low"}, "hermes": {"model": "", "effort": ""}},
     "voice_tashkeel_model": "gemini-3.1-flash-lite",   # 1.8 s, words kept (probe 02-Nov); 3.8-flash took 15 s
     # 07-Nov group chat: a broad question ("ايه رأيكم") is answered by everyone at once, then a short reaction round
     "chat_parallel_open": True,
@@ -107,7 +106,7 @@ DEFAULT_SETTINGS = {
     "hermes_enabled": False,    # 10-Nov: the optional Hermes agent (off until Tarek turns it on in Settings)
     "house_rules": True,        # 09-Nov: Tarek's standing rules in every work brief and checked on every saved file
     # 09-Nov: roles are separate from providers. Auto routing asks for a role; this says which agent fills it.
-    "roles": {"writer": "claude", "analyst": "codex", "designer": "agy", "reviewer": "codex"},    # per-agent continuity where safe (claude, agy); codex is always stateless
+    "roles": {"writer": "claude", "analyst": "codex", "designer": "agy", "reviewer": "codex", "assistant": "hermes"},    # per-agent continuity where safe (claude, agy); codex is always stateless
 }
 
 for sub in ("logs", "deliverables", "tmp", "uploads"):
@@ -125,8 +124,8 @@ def native_auth(settings, agent="agy"):
     own = (settings or {}).get("native_history_authorization") or ""
     if own:
         return own
-    if agent == "agy" and app_settings().get("full_access_standing", True):
-        return AGY_HISTORY_STANDING_AUTH
+    if agent in ("agy", "hermes") and app_settings().get("full_access_standing", True):   # Hermes too (10-Nov):
+        return AGY_HISTORY_STANDING_AUTH       # like agy it cannot run without keeping its own history
     return ""
 
 
@@ -156,7 +155,7 @@ def hermes_refusal(sensitive=False, ephemeral=False):
 
 def optional_refusal(agent, sensitive=False, ephemeral=False):
     """"" when this optional agent may take part in such a conversation, else the refusal code the screen explains."""
-    return {"deepseek": deepseek_refusal, "hermes": hermes_refusal}[agent](sensitive, ephemeral)
+    return {"deepseek": deepseek_refusal}[agent](sensitive, ephemeral)
 
 
 OPTIONAL_NOTE = {

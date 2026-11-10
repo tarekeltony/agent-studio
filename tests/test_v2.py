@@ -248,8 +248,8 @@ def test_greeting_is_a_group_chat_with_all_three():
     sid = create(request="صباح الخير يا رجالة")
     s = wait_any(sid)
     assert s["routing"]["pattern"] == "group"
-    assert set(s["routing"]["members"]) == {"claude", "codex", "agy"}
-    assert {t["agent"] for t in s["tasks"]} == {"claude", "codex", "agy"}
+    assert set(s["routing"]["members"]) == {"claude", "codex", "agy", "hermes"}
+    assert {t["agent"] for t in s["tasks"]} == {"claude", "codex", "agy", "hermes"}
     assert not [t for t in s["tasks"] if t["step_key"].startswith("verify")]
     assert s["status"] == "completed_unverified"
     briefs = [b["objective"] for _, _, b in calls_for(sid)]
@@ -264,8 +264,8 @@ def test_message_to_everyone_reaches_all_members_even_in_a_one_agent_conversatio
     time.sleep(0.5)
     s = wait_idle(sid)
     follow = [t for t in s["tasks"] if t["step_key"].startswith("follow-")]
-    assert {t["agent"] for t in follow} == {"claude", "codex", "agy"}
-    assert set(c.get(f"/api/sessions/{sid}", headers=H).json()["routing"]["members"]) == {"claude", "codex", "agy"}
+    assert {t["agent"] for t in follow} == {"claude", "codex", "agy", "hermes"}
+    assert set(c.get(f"/api/sessions/{sid}", headers=H).json()["routing"]["members"]) == {"claude", "codex", "agy", "hermes"}
 
 
 def test_sensitive_group_chat_keeps_agy_under_the_standing_authorization():
@@ -273,7 +273,7 @@ def test_sensitive_group_chat_keeps_agy_under_the_standing_authorization():
     sid = create(request="hello team", sensitive=True)
     s = wait_any(sid)
     assert "agy" in s["routing"]["members"]
-    assert {t["agent"] for t in s["tasks"]} == {"claude", "codex", "agy"}
+    assert {t["agent"] for t in s["tasks"]} == {"claude", "codex", "agy", "hermes"}
 
 
 def test_workspace_check_is_lexical_and_still_strict():
@@ -291,7 +291,7 @@ def test_group_turns_are_sequential_and_each_hears_the_previous():
     sid = create(request="صباح الخير يا رجالة")
     s = wait_any(sid)
     turns = sorted([t for t in s["tasks"] if t["step_key"].startswith("group-")], key=lambda t: t["created"])
-    assert [t["agent"] for t in turns][0] == s["coordinator"] and len(turns) == 3
+    assert [t["agent"] for t in turns][0] == s["coordinator"] and len(turns) == 4
     briefs = {tid: json.dumps(b, ensure_ascii=False) for _, tid, b in calls_for(sid)}
     first_tok = f"FIXTURE-ANSWER-{turns[0]['agent'].upper()}-{turns[0]['id'][-4:]}"
     assert first_tok in briefs[turns[1]["id"]], "the second speaker must hear the first one"
@@ -356,7 +356,7 @@ def test_unsafe_effort_and_model_values_are_refused():
     assert c.put("/api/settings", json={"agent_models": {"codex": {"model": "", "effort": "ultra"}}}, headers=H).status_code == 400
     assert c.put("/api/settings", json={"agent_models": {"claude": {"model": "opus; del *", "effort": ""}}}, headers=H).status_code == 400
     cat = c.get("/api/models", headers=H).json()
-    assert set(cat) == {"claude", "codex", "agy"}
+    assert set(cat) == {"claude", "codex", "agy", "hermes"}
     assert all("ultra" not in x["efforts"] for x in cat.values())
 
 
@@ -388,7 +388,7 @@ def test_mention_in_the_first_message_decides_who_answers():
     sid = create(request="@codex احسب عدد الوحدات في الملف")
     s = wait_any(sid)
     assert s["routing"]["pattern"] == "direct" and {t["agent"] for t in s["tasks"]} == {"codex"}
-    assert set(s["routing"]["members"]) == {"claude", "codex", "agy"}
+    assert set(s["routing"]["members"]) == {"claude", "codex", "agy", "hermes"}
 
 
 # ---------------------------------------------------------------- voice layer (02-Nov); the speech worker is faked
@@ -402,7 +402,7 @@ def test_spoken_message_makes_replies_conversational():
     seq = max(e["seq"] for e in events(sid) if e["type"] == "user.message")
     ids = {t["id"] for t in s["tasks"] if t["step_key"].startswith(f"follow-{seq}")}
     briefs = {a: json.dumps(b, ensure_ascii=False) for a, tid, b in calls_for(sid) if tid in ids}
-    assert set(briefs) == {"claude", "codex", "agy"}
+    assert set(briefs) == {"claude", "codex", "agy", "hermes"}
     assert "VOICE CONVERSATION" in briefs["claude"] and "VOICE CONVERSATION" in briefs["codex"]
     assert "WRITING ONLY" in briefs["agy"]           # by voice agy writes alongside (02-Nov)
 
@@ -413,7 +413,7 @@ def test_first_message_by_voice_is_spoken_style():
     wait_any(sid)
     wait_idle(sid)                                  # agy writes alongside; let it finish
     calls = [(a, json.dumps(b, ensure_ascii=False)) for a, _, b in calls_for(sid)]
-    assert {a for a, _ in calls} == {"claude", "codex", "agy"}
+    assert {a for a, _ in calls} == {"claude", "codex", "agy", "hermes"}
     assert all(("WRITING ONLY" if a == "agy" else "VOICE CONVERSATION") in b for a, b in calls)
 
 
@@ -422,7 +422,7 @@ def test_voice_endpoints_and_choices(monkeypatch):
     monkeypatch.setattr(voice, "speak", lambda a, t, cid, model=None, gemini=None: (b"RIFF-fake-" + a.encode() + cid.encode(), "off"))
     monkeypatch.setattr(voice, "listen", lambda data, name="x": {"text": "أهلا", "reason": "ok"})
     st = c.get("/api/voice/status", headers=H).json()
-    assert set(st["candidates"]) == {"claude", "codex", "agy"}
+    assert set(st["candidates"]) == {"claude", "codex", "agy", "hermes"}
     try:
         c.put("/api/settings", json={"voices": {"codex": "x2", "agy": "nope"}}, headers=H)
         st = c.get("/api/voice/status", headers=H).json()
@@ -698,12 +698,12 @@ def _group_after(text):
 
 
 def test_agent_asked_by_name_answers_by_itself():
-    steps = _group_after("go on [fixture:ask-agy-claude]")
-    assert steps[-1] == "reply1-claude", steps          # agy (last) asked Claude: Claude answered without Tarek
+    steps = _group_after("go on [fixture:ask-hermes-claude]")
+    assert steps[-1] == "reply1-claude", steps          # Hermes (last) asked Claude: Claude answered without Tarek
 
 
 def test_named_requests_stop_after_two_hops():
-    steps = _group_after("go [fixture:ask-agy-claude] [fixture:ask-claude-codex] [fixture:ask-codex-claude]")
+    steps = _group_after("go [fixture:ask-hermes-claude] [fixture:ask-claude-codex] [fixture:ask-codex-claude]")
     assert [s for s in steps if s.startswith("reply")] == ["reply1-claude", "reply2-codex"], steps
 
 
@@ -718,7 +718,7 @@ def test_answer_to_another_agent_is_read_only_whatever_its_access():
     r = c.patch(f"/api/sessions/{sid}/settings", json={"modes": {"claude": "full"}, "unenforced_ack": True}, headers=H)
     assert r.status_code == 200
     n = len(specs_for(sid))
-    c.post(f"/api/sessions/{sid}/messages", json={"text": "go [fixture:ask-agy-claude]", "target": "all", "kind": "message"},
+    c.post(f"/api/sessions/{sid}/messages", json={"text": "go [fixture:ask-hermes-claude]", "target": "all", "kind": "message"},
            headers=H)
     time.sleep(0.5)
     s = wait_idle(sid)
@@ -776,8 +776,8 @@ def test_together_request_runs_blind_drafts_then_anonymous_merge_then_checks():
     drafts = [t for t in tasks if step(t).startswith("draft-")]
     merge = [t for t in tasks if step(t).startswith("merge-")]
     checks = [t for t in tasks if step(t).startswith("check-")]
-    assert sorted(t["agent"] for t in drafts) == ["agy", "claude", "codex"]
-    assert len(merge) == 1 and len(checks) == 2 and merge[0]["agent"] not in [t["agent"] for t in checks]
+    assert sorted(t["agent"] for t in drafts) == ["agy", "claude", "codex", "hermes"]
+    assert len(merge) == 1 and len(checks) == 3 and merge[0]["agent"] not in [t["agent"] for t in checks]
     assert all(t["perm_mode"] == "full" for t in drafts + checks)   # 08-Nov: full access everywhere
     # drafts run side by side and the merge waits for all of them (agy is 3 s late)
     agy = next(t for t in drafts if t["agent"] == "agy")
@@ -793,7 +793,7 @@ def test_together_request_runs_blind_drafts_then_anonymous_merge_then_checks():
     assert spec["resume"] == ""                           # fresh thread: the merger does not hold its own draft
     o = s["outcome"]
     assert o["final_task"] == merge[0]["id"] and o["final_label"].startswith("made together")
-    assert set(o["changes_by_agent"]) == {"claude", "codex", "agy"}   # A/B/C mapped back to names
+    assert set(o["changes_by_agent"]) == {"claude", "codex", "agy", "hermes"}   # A/B/C/D mapped back to names
     types = [e["type"] for e in events(sid) if e["seq"] > seq]
     assert "collab.started" in types
     assert all(step(t).split("-")[0] in ("draft", "merge", "check", "revise") for t in tasks)   # no plain chat turn
@@ -825,7 +825,7 @@ def test_together_request_as_the_first_message():
     sid = create(request=COLLAB_MSG)
     s = wait_any(sid, timeout=40)
     steps = [t["step_key"] for t in s["tasks"]]
-    assert sorted(k for k in steps if k.startswith("group-draft-")) == ["group-draft-agy", "group-draft-claude", "group-draft-codex"]
+    assert sorted(k for k in steps if k.startswith("group-draft-")) == ["group-draft-agy", "group-draft-claude", "group-draft-codex", "group-draft-hermes"]
     assert any(k.startswith("group-merge-") for k in steps) and s["outcome"]["final_label"].startswith("made together")
 
 
@@ -947,7 +947,8 @@ def test_agy_joins_sensitive_conversations_with_full_access_on(monkeypatch):
     assert "agy" in s["routing"]["members"]
     wait_idle(sid)
     sp = {x["agent"]: x for x in specs_for(sid)}
-    assert set(sp) == {"claude", "codex", "agy"}
+    assert set(sp) == {"claude", "codex", "agy", "hermes"}
+    assert sp["hermes"]["no_native"] is False   # Hermes keeps its history like agy
     assert sp["agy"]["no_native"] is False and sp["claude"]["no_native"] is True and sp["codex"]["no_native"] is True
 
 
@@ -1106,7 +1107,7 @@ def test_standing_mandate_turns_into_work_turns_until_everyone_is_done():
     s = wait_any(sid)
     s = wait_idle(sid)
     work = [t for t in s["tasks"] if "-work" in t["step_key"]]
-    assert {t["agent"] for t in work} == {"claude", "codex", "agy"} and len(work) == 3
+    assert {t["agent"] for t in work} == {"claude", "codex", "agy", "hermes"} and len(work) == 4
     assert all(t["perm_mode"] == "full" for t in work), "08-Nov: work turns run with full access"
     ev = [e for e in events(sid) if e["type"].startswith("mandate.")]
     assert ev[0]["type"] == "mandate.granted" and ev[-1]["type"] == "mandate.ended"
@@ -1122,7 +1123,7 @@ def test_standing_mandate_stops_at_the_round_limit():
     wait_any(sid)
     s = wait_idle(sid)
     work = sorted([t for t in s["tasks"] if "-work" in t["step_key"]], key=lambda t: t["created"])
-    assert len(work) == 4 and [t["agent"] for t in work[3:]] == ["codex"]
+    assert len(work) == 5 and [t["agent"] for t in work[4:]] == ["codex"]
     end = [e for e in events(sid) if e["type"] == "mandate.ended"][-1]
     assert end["meta"]["reason"] == "max_rounds" and end["meta"]["status"]["codex"] == "partial"
 
@@ -1144,7 +1145,7 @@ def test_mandate_runs_a_work_round_even_when_the_chat_replies_say_done():
     wait_any(sid)
     s = wait_idle(sid)
     work = [t for t in s["tasks"] if "-work" in t["step_key"]]
-    assert {t["agent"] for t in work} == {"claude", "codex", "agy"}
+    assert {t["agent"] for t in work} == {"claude", "codex", "agy", "hermes"}
     end = [e for e in events(sid) if e["type"] == "mandate.ended"][-1]
     assert end["meta"]["reason"] == "all_finished" and end["meta"]["rounds"] == 1
     from studio.orchestrator import MANDATE

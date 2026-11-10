@@ -101,9 +101,9 @@ class FakeHandle:
             return
         self.on_event({"type": "tool.completed", "tool": "fixture_tool", "tool_id": "t1", "status": "ok", "summary": "ok"})
         text = f"{token}: 6 unique active units, capacity 6500 (FIXTURE output, not a real agent)."
-        for to in ("claude", "codex", "agy"):      # [fixture:ask-<from>-<to>]: this agent asks another one by name
+        for to in ("claude", "codex", "agy", "hermes"):   # [fixture:ask-<from>-<to>]: this agent asks another by name
             if f"[fixture:ask-{s.agent}-{to}]" in obj:
-                text += f" {dict(claude='Claude', codex='Codex', agy='agy')[to]}, please merge this into the draft."
+                text += f" {dict(claude='Claude', codex='Codex', agy='agy', hermes='Hermes')[to]}, please merge this into the draft."
                 self._next = to
         for i in range(0, len(text), 20):
             self.on_event({"type": "output.chunk", "text": text[i:i + 20]})
@@ -126,7 +126,8 @@ class FakeHandle:
             work = "WORK turn" in obj              # finishes it unless [fixture:keep-<agent>] keeps that agent going
             pr["status"] = "partial" if (not work or f"[fixture:keep-{s.agent}]" in obj) else "done"
         if "taken_from" in obj:                    # a merger of anonymous drafts reports what it used from each
-            pr["taken_from"] = {"A": ["point from draft A"], "B": ["point from draft B"], "C": ["point from draft C"]}
+            pr["taken_from"] = {"A": ["point from draft A"], "B": ["point from draft B"], "C": ["point from draft C"],
+                                 "D": ["point from draft D"]}
         if "verdict" in obj:
             pr["verdict"] = "FAIL" if "[fixture:verify-fail]" in obj else "PASS"
             pr["criteria"] = [{"criterion": "fixture criterion", "met": pr["verdict"] == "PASS", "evidence": "fixture"}]

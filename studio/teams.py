@@ -1,7 +1,7 @@
 """Custom AI teams: reusable agent profiles, versioned team configurations and portable team packages (09-Nov-2026).
 
 Concepts are kept apart on purpose:
-  provider      the integration that runs a call: "claude", "codex" or "agy" (through ask_peer)
+  provider      the integration that runs a call: "claude", "codex", "agy" or "hermes" (through ask_peer)
   model/effort  what that provider offers (studio/models.py reads it from the provider's own sources; never guessed)
   profile       a reusable specialist (instructions, criteria, tools, references) on one provider
   member        one instance of a profile inside a team, with its own stable id, role and optional overrides
@@ -86,6 +86,8 @@ _CONCURRENCY = {
               "independent capacity.",
     "agy": "Calls run on your one agy (Antigravity) subscription. Parallel calls share the same quota; they are not "
            "independent capacity.",
+    "hermes": "Calls run on your one Hermes gateway and its ChatGPT plan (shared with Codex). Parallel calls share "
+              "the same quota; they are not independent capacity.",
 }
 
 

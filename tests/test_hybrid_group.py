@@ -23,7 +23,7 @@ def test_open_question_runs_in_parallel_then_reacts():
     first = [t for t in s["tasks"] if t["step_key"].startswith("group-") and "-react-" not in t["step_key"]
              and "-reply" not in t["step_key"]]
     react = sorted([t for t in s["tasks"] if "-react-" in t["step_key"]], key=lambda t: t["created"])
-    assert len(first) == 3 and {t["agent"] for t in first} == {"claude", "codex", "agy"}
+    assert len(first) == 4 and {t["agent"] for t in first} == {"claude", "codex", "agy", "hermes"}
     assert any(e["type"] == "group.parallel" for e in events(sid))
     briefs = {tid: json.dumps(b, ensure_ascii=False) for _, tid, b in calls_for(sid)}
     toks = {t["agent"]: f"FIXTURE-ANSWER-{t['agent'].upper()}-{t['id'][-4:]}" for t in first}
@@ -32,3 +32,17 @@ def test_open_question_runs_in_parallel_then_reacts():
     assert 1 <= len(react) <= 2
     assert all(tok in briefs[react[0]["id"]] for tok in toks.values()), "the reaction round hears everyone"
     assert all(r["started"] >= max(t["ended"] for t in first) for r in react)
+
+
+def test_open_question_stays_blind_when_members_outnumber_parallel_slots():
+    """10-Nov: four members (Hermes joined) and three parallel slots (Tarek's saved setting): the member that waits for a
+    slot must still answer blind (one transcript snapshot for the whole round)."""
+    sid = create(request="صباح الخير يا شباب، من رأيكم ايه التحسينات اللي لازم تتعمل؟", settings={"max_parallel": 3})
+    s = wait_any(sid)
+    first = [t for t in s["tasks"] if t["step_key"].startswith("group-") and "-react-" not in t["step_key"]
+             and "-reply" not in t["step_key"]]
+    assert len(first) == 4
+    briefs = {tid: json.dumps(b, ensure_ascii=False) for _, tid, b in calls_for(sid)}
+    toks = {t["agent"]: f"FIXTURE-ANSWER-{t['agent'].upper()}-{t['id'][-4:]}" for t in first}
+    for t in first:
+        assert not any(tok in briefs[t["id"]] for a, tok in toks.items() if a != t["agent"]), t["agent"]

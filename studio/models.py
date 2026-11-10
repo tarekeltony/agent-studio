@@ -105,8 +105,25 @@ def _agy_entry():
             "source": "agy models"}
 
 
+def _hermes_entry():
+    """Hermes runs the model in its own config (hermes/config.yaml under LOCALAPPDATA, model.default) unless a call
+    passes -m. No model list is fetched: any id Hermes' provider accepts can be typed."""
+    cur, eff = None, None
+    try:
+        txt = (config.HERMES_BIN.parent.parent / "config.yaml").read_text(encoding="utf-8")
+        m = re.search(r"^model:\s*\n(?:[ \t]+.*\n)*?[ \t]+default:\s*([^\s#]+)", txt, re.M)
+        cur = m.group(1) if m else None
+        e = re.search(r"^[ \t]+reasoning_effort:\s*(\w+)", txt, re.M)
+        eff = e.group(1).lower() if e and e.group(1).lower() in EFFORTS else None
+    except Exception:
+        pass
+    return {"own_model": cur, "own_effort": eff, "models": [], "efforts": EFFORTS,
+            "default_model": cur or "Hermes' own default", "default_effort": eff or "Hermes' own default",
+            "source": "Hermes config.yaml (model.default); effort is Hermes' own setting"}
+
+
 def catalog():
-    return {"claude": _claude(), "codex": _codex(), "agy": _agy_entry()}
+    return {"claude": _claude(), "codex": _codex(), "agy": _agy_entry(), "hermes": _hermes_entry()}
 
 
 def warm():

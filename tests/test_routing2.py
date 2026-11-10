@@ -10,7 +10,7 @@ def test_a_simple_request_does_not_invoke_the_whole_team():
     r = router.decide("اكتب ايميل قصير لأحمد عن ميعاد الاجتماع")
     assert r["pattern"] == "direct" and r["participants"] == ["claude"]
     assert any("one agent is enough" in x for x in r["reasons"])
-    assert r["members"] == ["claude", "codex", "agy"]           # the others stay reachable with Everyone / @name
+    assert r["members"] == ["claude", "codex", "agy", "hermes"]           # the others stay reachable with Everyone / @name
     assert router.decide("what do you all think about the plan?")["pattern"] == "group"   # asked the team: all answer
 
 

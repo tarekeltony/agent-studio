@@ -33,7 +33,7 @@ def team_body(members, **kw):
 # ---------------------------------------------------------------- providers and seeds
 def test_providers_are_real_and_seeds_exist():
     p = ok(c.get("/api/providers", headers=H))
-    assert set(p) == {"claude", "codex", "agy"}
+    assert set(p) == {"claude", "codex", "agy", "hermes"}
     assert {m["id"] for m in p["claude"]["models"]} >= {"opus", "sonnet"}
     assert p["claude"]["supports"]["skills"] is False and "not supported" in p["claude"]["notes"]["skills"]
     assert p["codex"]["supports"]["mcp_allowlist"] and p["codex"]["supports"]["web"]

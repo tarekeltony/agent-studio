@@ -30,6 +30,12 @@ CAP = {
     "claude": re.compile(r"\b(email|outlook|calendar|teams|sharepoint|lovable|executive|memo|narrative|letter|speech|"
                          r"arabic|deck|slides|policy|wording|tone|story|idea|video)\w*|"
                          r"(فكرة|قصة|سيناريو|صياغة|رسالة|بريد|فيديو|سياسة)", re.I),
+    # 10-Nov: Hermes, Tarek's personal assistant: long-term memory of his work, past conversations, follow-ups and
+    # reminders on a schedule, Telegram, its own skills library
+    "hermes": re.compile(r"\b(remember|recall|last time|previous(ly)?|history of|follow[- ]?up|remind|reminder|"
+                         r"schedul|every (day|morning|week)|daily|weekly|cron|telegram|notify|skill|routine)\w*|"
+                         r"(فاكر|افتكر|إفتكر|ذكرني|فكرني|تابع|متابعة|كل يوم|كل صباح|كل أسبوع|تليجرام|تلجرام|"
+                         r"نبهني|ابعتلي|مهارة)", re.I),
 }
 # 09-Nov: files that are material to analyse (a document, a sheet, data). A picture pasted to illustrate a question is
 # context, not material: it no longer turns a short question into a two-agent review on its own.
@@ -45,12 +51,13 @@ GREETING = re.compile(r"^\W*(hello|hi|hey|good (morning|evening|afternoon)|صب�
                       r"ازيكم|إزيكم|أهلا|اهلا|هاي)\b", re.I)
 TEAM_ADDRESS = re.compile(r"\b(everyone|all of you|team|guys|keep going|carry on|keep working|don'?t stop)\b|يا جماعة|ياجماعة|"
                           r"يا شباب|يا رجالة|يا جدعان|يا اخوانا|كلكم|التلاتة|الثلاثة|يا فريق|مع بعض|سوا|\btogether\b|"
-                          r"all three|كملوا|كمّلوا|نفذوا|نفّذوا|اشتغلوا|استمروا|متوقفوش|"
+                          r"all three|all four|الأربعة|الاربعة|كملوا|كمّلوا|نفذوا|نفّذوا|اشتغلوا|استمروا|متوقفوش|"
                           r"ماتتوقفوش|لا تتوقفوا", re.I)   # a standing-mandate word speaks to the team
 # roles are separate from providers: which agent fills a role is a setting (Settings > the agents), not an assumption
-ROLE_OF_CAP = {"claude": "writer", "codex": "analyst", "agy": "designer"}
-DEFAULT_ROLES = {"writer": "claude", "analyst": "codex", "designer": "agy", "reviewer": "codex"}
-ROLE_LABEL = {"writer": "writer", "analyst": "analyst", "designer": "designer", "reviewer": "reviewer"}
+ROLE_OF_CAP = {"claude": "writer", "codex": "analyst", "agy": "designer", "hermes": "assistant"}
+DEFAULT_ROLES = {"writer": "claude", "analyst": "codex", "designer": "agy", "reviewer": "codex", "assistant": "hermes"}
+ROLE_LABEL = {"writer": "writer", "analyst": "analyst", "designer": "designer", "reviewer": "reviewer",
+              "assistant": "personal assistant (memory, follow-ups, Telegram)"}
 AGENT_NAMES = re.compile(r"\b(claude|codex|agy|antigravity|deepseek|hermes)\b|كلود|كلاود|كودكس|كوديكس|ديب ?سيك|هيرمس|هرمس", re.I)
 
 
@@ -84,13 +91,13 @@ def capability(text):
 
 def members(route, sensitive=False, native_auth=""):
     """Agents in the conversation (reachable with 'Everyone' and the To chips), not only the ones the first request
-    used. Older sessions have no stored list: with auto_join they get all three. agy cannot run without keeping its own
-    history, so a sensitive conversation without written authorization for that leaves agy out."""
+    used. Older sessions have no stored list: with auto_join they get all of config.AGENTS. agy and Hermes cannot run
+    without keeping their own history, so a sensitive conversation without written authorization leaves them out."""
     m = list(route.get("members") or config.AGENTS)
     if sensitive:      # 10-Nov: DeepSeek never in a sensitive conversation
         m = [a for a in m if a not in config.OPTIONAL_AGENTS]
-    if sensitive and not native_auth:
-        m = [a for a in m if a != "agy"]
+    if sensitive and not native_auth:   # agy and Hermes (10-Nov) cannot run without keeping their own history
+        m = [a for a in m if a not in ("agy", "hermes")]
     elif "agy" not in m and any("agy is left out" in r for r in route.get("reasons") or []):
         m.append("agy")      # left out only for history; now authorized (Tarek's standing choice, 02-Nov): back in
     return m
@@ -209,14 +216,14 @@ def decide(request, attachments=(), mode="auto", coordinator="auto", constraints
         if mode == "review" or consequential:
             participants = [coord] + others
             if consequential and mode == "auto":
-                reasons.append("consequential subject (decision, policy, budget or organisation): all three assess independently")
+                reasons.append("consequential subject (decision, policy, budget or organisation): all of them assess independently")
         else:
             reviewer = pick("reviewer", roles, unavailable, avoid=(coord,))
             participants = [coord, reviewer]
             reasons.append(f"two agents are enough: {config.AGENT_LABEL[coord]} produces, {config.AGENT_LABEL[reviewer]} assesses blind")
         roles = {a: ("coordinator and independent assessor" if a == coord else "independent assessor") for a in participants}
     elif pattern == "discussion":
-        participants = [a for a in config.AGENTS if a in named] if len(named) >= 2 else [coord] + others[:2]
+        participants = [a for a in config.AGENTS if a in named] if len(named) >= 2 else [coord] + others
         if coord not in participants:
             participants = [coord] + participants
         roles = {a: "contributor" + ("; writes the final answer" if a == coord else "") for a in participants}
@@ -234,7 +241,9 @@ def decide(request, attachments=(), mode="auto", coordinator="auto", constraints
                        f"{'s' if rounds > 1 else ''} in all); {config.AGENT_LABEL[coord]} writes the final answer and "
                        f"{config.AGENT_LABEL[verifier]} checks it")
     if auto_join:
-        reasons.append("Claude, Codex and agy are all in this conversation: a message to Everyone reaches each of them")
+        reasons.append(", ".join(config.AGENT_LABEL[a] for a in config.AGENTS[:-1]) + " and "
+                       + config.AGENT_LABEL[config.AGENTS[-1]]
+                       + " are all in this conversation: a message to Everyone reaches each of them")
     return {"pattern": pattern, "coordinator": coord, "participants": participants, "roles": roles,
             "members": (list(config.AGENTS) + [a for a in participants if a in config.OPTIONAL_AGENTS]) if auto_join
                        else list(participants),

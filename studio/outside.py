@@ -297,7 +297,7 @@ def items(studio_ids=(), agent=None, q="", automated=False, limit=80):
                 it = _cached(p, mtime, _claude_item if a == "claude" else _codex_item)
                 if it:
                     found.append(dict(it, updated=mtime))
-        else:
+        elif a == "agy":   # Hermes (10-Nov) keeps its sessions in its own database: not listed here
             try:
                 found = [x for x in (_agy_item(r) for r in _agy_rows()) if x]
             except sqlite3.Error:

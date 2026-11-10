@@ -107,8 +107,8 @@ COLLAB_VERB = re.compile(_PRE + r"(?:اعمل|اعملوا|اعملو|اعملو
                          r"ابنوا|صمموا|طلعوا|طلعولي)(?![\w])|\b(?:make|create|write|build|prepare|draft|produce)\b", re.I)
 COLLAB_NOUN = re.compile(r"(?<![\w])(?:و|ف|ب)?(?:ال)?(?:ملف|تقرير|مقارن|جدول|عرض|مسود|وثيق|مستند|خطة|خطه|نسخة|نسخه)|"
                          r"\b(?:file|report|document|deck|table|comparison|presentation|plan|draft)\b", re.I)
-COLLAB_WORDS = re.compile(r"اشتركوا|اشتغلوا مع بعض|مع بعض|(?<![\w])سوا(?![\w])|كلكم|التلاتة|الثلاثة|together|collaborat|"
-                          r"all three|all of you|as a team", re.I)
+COLLAB_WORDS = re.compile(r"اشتركوا|اشتغلوا مع بعض|مع بعض|(?<![\w])سوا(?![\w])|كلكم|التلاتة|الثلاثة|الأربعة|الاربعة|"
+                          r"together|collaborat|all three|all four|all of you|as a team", re.I)
 
 
 def collab_request(text, members):
@@ -1446,14 +1446,15 @@ class SessionRunner:
         r = self.call(a, "executor (direct)", "response", "Complete the session request below.", 1, "direct", allow_consult=False)
         self.set_final(r, "direct answer")
 
-    GROUP_NOTE = ("You are in a live group chat in Agent Studio with Tarek and the two other AI agents (Claude, Codex, "
-                  "agy). Talk like colleagues and friends in a real conversation, not like a report: reply to what was "
+    GROUP_NOTE = ("You are in a live group chat in Agent Studio with Tarek and the other AI agents (Claude, Codex, "
+                  "agy, Hermes). Hermes is Tarek's personal assistant: it remembers his past work and conversations, "
+                  "has its own skills library, can follow up on a schedule and reach him on Telegram. Talk like colleagues and friends in a real conversation, not like a report: reply to what was "
                   "JUST said (agree, push back, add something new, or ask someone a question) and address people by "
                   "name; 2 to 4 short sentences; no headings, bullet lists or tables unless Tarek asks; never repeat "
                   "what someone already said; never say you cannot see or reach the others: the transcript below IS "
                   "the conversation. Reply in Tarek's language (Egyptian Arabic when he writes Egyptian Arabic); in "
                   "Arabic his name is spelled طارق. Add to your peer-result block \"next\": who should speak next "
-                  "(\"claude\", \"codex\", \"agy\" or \"tarek\").")
+                  "(\"claude\", \"codex\", \"agy\", \"hermes\" or \"tarek\").")
 
     def transcript(self, limit=16, per=900):
         """The conversation so far, every speaker, latest last (ids and content of this session only)."""
@@ -1474,13 +1475,14 @@ class SessionRunner:
                    "in natural Cairene Egyptian colloquial exactly as Egyptians talk (e.g. إزيك، دلوقتي، كده، عايز، مش، "
                    "إيه، بتاع، خلاص، يعني، طب), never Modern Standard Arabic or formal phrasing.")
 
-    def group_turn(self, agent, task, rnd, key, perm=None):
+    def group_turn(self, agent, task, rnd, key, perm=None, ctx=None):
         spoken = getattr(self, "spoken_mode", None)
         if spoken is None:
             spoken = bool(self.settings().get("spoken_first"))
         if spoken:
             task = task + self.SPOKEN_NOTE
-        ctx = "### The conversation so far (latest last)\n" + self.transcript()
+        if ctx is None:   # a parallel round passes the snapshot taken before anyone answered (blind round)
+            ctx = "### The conversation so far (latest last)\n" + self.transcript()
         r = self.call(agent, "group conversation", "response", task, rnd, key, context=ctx, recipient="all",
                       follow_up=True, perm_override=perm, voice=bool(spoken), chat=True)
         self.last_by_agent[agent] = r
@@ -1731,8 +1733,12 @@ class SessionRunner:
         self.ev("group.parallel", round=rnd, meta={"members": order, "note": "Open question: everyone answers at once, "
                 "then they react to each other"})
         task = self.GROUP_NOTE + self.PARALLEL_NOTE
+        # 10-Nov: one snapshot of the conversation for every member. With more members than max_parallel (4 members
+        # since Hermes joined, 3 parallel slots in saved settings), a member that waits for a slot used to read a fresh
+        # transcript that already held the others' round-1 answers: its answer was no longer blind.
+        ctx = "### The conversation so far (latest last)\n" + self.transcript()
         with ThreadPoolExecutor(max_workers=max(1, min(len(order), int(self.settings().get("max_parallel", 3))))) as ex:
-            futs = {a: ex.submit(self.group_turn, a, task, rnd, f"{prefix}-{a}") for a in order}
+            futs = {a: ex.submit(self.group_turn, a, task, rnd, f"{prefix}-{a}", None, ctx) for a in order}
             out = {}
             for a, f in futs.items():
                 try:
@@ -2088,10 +2094,12 @@ class SessionRunner:
         avail = ", ".join(route["participants"])
         plan = self.call(coord, "coordinator (planning)", "assignment",
                          "Split the session request into 2 to 4 bounded workstreams. Add to your peer-result block: "
-                         "\"workstreams\": [{\"id\": \"w1\", \"owner\": \"claude|codex|agy\", \"objective\": \"...\", "
+                         "\"workstreams\": [{\"id\": \"w1\", \"owner\": \"claude|codex|agy|hermes\", \"objective\": \"...\", "
                          "\"acceptance\": \"...\", \"depends_on\": [\"ids of workstreams whose result this one needs; "
                          f"empty when independent\"]}}]. Available owners: {avail}. Choose owners by capability "
-                         "(codex: calculations, code, data; claude: writing, judgement, Microsoft 365; agy: images, review). "
+                         "(codex: calculations, code, data; claude: writing, judgement, Microsoft 365; agy: images, review; hermes: "
+                         "Tarek's past work and decisions from its long-term memory, its skills library, scheduled "
+                         "follow-ups, Telegram, images). "
                          "Do not do the workstreams yourself.", 1, "team-plan")
         ws = plan.pr.get("workstreams") if isinstance(plan.pr.get("workstreams"), list) else []
         ws = [w for w in ws if isinstance(w, dict) and w.get("owner") in (config.AGENTS + [a for a in (route.get("participants") or []) if a in config.OPTIONAL_AGENTS])
