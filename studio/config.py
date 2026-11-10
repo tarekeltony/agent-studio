@@ -95,6 +95,10 @@ DEFAULT_SETTINGS = {
     # On: the old behaviour (a conversation needs its own written authorization).
     "sensitive_check": False,
     "discussion_minutes": 3,    # a group discussion runs this long unless Tarek names a duration ("5 دقايق")
+    # 10-Nov (Tarek "نفذ"): agents keep talking to each other after his message while one asks another something by
+    # name; it ends when someone hands back to Tarek, nobody is asked, he writes, or after this many turns
+    # (Settings: 2 short, 8 natural, 20 open until he steps in)
+    "group_handoff_turns": 8,
     "discussion_max_turns": 12, # and never more turns than this (one turn = one agent speaking once)          # all three agents are members of every conversation (group chat for short messages)
     "mandate_max_rounds": 6,    # standing mandate ("كملوا"): at most this many work rounds after the conversation
     "mandate_minutes": 30,      # and never longer than this from the moment Tarek granted it

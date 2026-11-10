@@ -117,6 +117,11 @@ def clean_settings(d, session=False):
     for k in ("auto_join", "chat_parallel_open", "house_rules", "deepseek_enabled"):   # Settings > Advanced (10-Nov: DeepSeek)
         if k in d:
             st[k] = bool(d[k])
+    if "group_handoff_turns" in d:      # 10-Nov: room for the agents to talk among themselves (0-20 turns)
+        try:
+            st["group_handoff_turns"] = max(0, min(int(d["group_handoff_turns"]), 20))
+        except (TypeError, ValueError):
+            raise HTTPException(400, "group_handoff_turns must be a whole number")
     if "chat_reaction_turns" in d:
         try:
             st["chat_reaction_turns"] = max(0, min(int(d["chat_reaction_turns"]), 6))

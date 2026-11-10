@@ -118,3 +118,15 @@ def test_every_brief_starts_with_the_agents_own_name(monkeypatch):
     for agent, brief in texts.items():
         obj = str((brief or {}).get("objective") or "")
         assert obj.startswith(f"You are {config.AGENT_LABEL[agent]}. Speak only as {config.AGENT_LABEL[agent]}"), (agent, obj[:80])
+
+
+def test_room_to_talk_setting_and_a_call_ceiling_per_message():
+    """Tarek 10-Nov "نفذ": 2 / 8 / 20 turns among the agents; the call ceiling counts from his latest message."""
+    assert config.DEFAULT_SETTINGS["group_handoff_turns"] == 8
+    assert c.put("/api/settings", json={"group_handoff_turns": 50}, headers=H).json()["group_handoff_turns"] == 20
+    assert c.put("/api/settings", json={"group_handoff_turns": 8}, headers=H).json()["group_handoff_turns"] == 8
+    sid = c.post("/api/sessions", json={"request": "hello everyone", "mode": "group"}, headers=H).json()["id"]
+    wait(sid)
+    r = server.mgr.runner(sid)
+    r.call_count, r.msg_base = 57, 50
+    assert r.calls_used() == 7

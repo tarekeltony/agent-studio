@@ -686,7 +686,7 @@ function optionsHtml() {
     <label>Who writes the final answer${selHtml('optCoord', o.coordinator, [['auto', 'Auto'], ['claude', 'Claude'], ['codex', 'Codex'], ['agy', 'agy'], ...(dsOk(null) && !o.sensitive ? [['deepseek', 'DeepSeek']] : [])])}</label>
     <label>Max rounds<input id="optRounds" type="number" min="1" max="99" placeholder="From your request, otherwise 2" value="${esc(o.rounds)}"></label>
     <label>Project${selHtml('optProject', o.project || '', [['', 'No project'], ...projects().map((x) => [x.name, x.name])])}</label>
-    <label>Max calls per conversation<input id="optCap" type="number" min="1" max="80" placeholder="${esc((S.appSt && S.appSt.max_calls_hard) || 40)}" value="${esc(o.cap || '')}"></label>
+    <label>Most calls per message<input id="optCap" type="number" min="1" max="80" placeholder="${esc((S.appSt && S.appSt.max_calls_hard) || 40)}" value="${esc(o.cap || '')}"></label>
     <label class="full">A good answer must include (optional)<input id="optAcc" type="text" dir="auto" value="${esc(o.acceptance)}" placeholder="The agent reviewing the final answer will use this"></label>
     <div class="full sub">Every agent has full execution access in every conversation, from the first message.</div>
     <div class="full sub">Model and effort for this conversation (leave it on "Same as settings" to follow settings):</div>
@@ -1858,7 +1858,7 @@ function renderSettings() {
     limits: `<div class="set-row"><div class="set-txt"><b>Time limit per call</b><span>After that the call stops, and finished work is saved.</span></div>${num('timeout_min', d.timeout_min, 1, 60, 'minutes')}</div>
       <div class="set-row"><div class="set-txt"><b>Max rounds</b><span>In discussion and review. “No limit”: they run as many rounds as you ask for in your message (otherwise 2), and the call and time limits still apply.</span></div><span id="roundsStep"${Number(d.max_rounds) === 0 ? ' hidden' : ''}>${num('max_rounds', Number(d.max_rounds) === 0 ? 3 : (d.max_rounds ?? 3), 1, 99)}</span><span class="sub">No limit</span><button type="button" class="switch" role="switch" aria-checked="${Number(d.max_rounds) === 0}" data-setsw="_roundsFree" aria-label="Unlimited number of rounds"><i></i></button></div>
       <div class="set-row"><div class="set-txt"><b>Ask me before starting more than</b><span>If the plan needs more calls, it waits for your approval.</span></div>${num('confirm_calls', d.confirm_calls ?? 8, 1, 80, 'calls')}</div>
-      <div class="set-row"><div class="set-txt"><b>Max calls per conversation</b><span>A fixed cap; you can change it for a single conversation from its options.</span></div>${num('max_calls_hard', d.max_calls_hard ?? 40, 1, 80, 'calls')}</div>`,
+      <div class="set-row"><div class="set-txt"><b>Most calls per message from you</b><span>A safety ceiling counted from each message; you can change it for one conversation in its options.</span></div>${num('max_calls_hard', d.max_calls_hard ?? 40, 1, 80, 'calls')}</div>`,
     look: `<div class="set-row"><div class="set-txt"><b>Language</b><span>Interface language; the agents’ replies stay in the language they write in.</span></div>${seg('_lang', document.documentElement.lang === 'en' ? 'en' : 'ar', [['ar', 'العربي'], ['en', 'English']])}</div>
       <div class="set-row"><div class="set-txt"><b>Appearance</b><span>Saved on this device.</span></div>${seg('_theme', document.documentElement.getAttribute('data-theme'), [['light', 'Light'], ['dark', 'Dark']])}</div>
       <div class="set-row"><div class="set-txt"><b>Screen the app opens on</b><span>You can switch at any time with the “Classic screen” button.</span></div>${seg('_ui', (() => { try { return localStorage.getItem('as.ui') === 'classic' ? 'classic' : 'v2'; } catch (_) { return 'v2'; } })(), [['v2', 'New'], ['classic', 'Classic']])}</div>
@@ -1872,6 +1872,7 @@ function renderSettings() {
       ${sw('chat_parallel_open', d.chat_parallel_open !== false, 'The open question is answered by everyone at once', 'Then a short reply round.')}
       ${sw('house_rules', d.house_rules !== false, 'My standing rules on every file', 'No em dash, the Arabic brand spelling, legacy grade codes flagged, the job title standards, and the Floward brand check on Word and PowerPoint. Agents are told these rules and every file version is checked.')}
       ${sw('deepseek_enabled', !!d.deepseek_enabled, 'DeepSeek as a fourth agent', dsHelp())}
+      <div class="set-row"><div class="set-txt"><b>Room to talk among themselves</b><span>After your message they keep talking while one asks another something, and stop when it comes back to you or you write.</span></div>${seg('group_handoff_turns', String(d.group_handoff_turns ?? 8), [['2', 'Short'], ['8', 'Natural'], ['20', 'Open until I step in']])}</div>
       <div class="set-row"><div class="set-txt"><b>Reply rounds in chat</b></div>${num('chat_reaction_turns', d.chat_reaction_turns ?? 2, 0, 6, 'Round')}</div>
       <div class="set-row"><div class="set-txt"><b>Simultaneous calls</b><span>Per conversation. Codex runs one call at a time across the whole app.</span></div>${num('max_parallel', d.max_parallel ?? 3, 1, 3, 'calls')}</div>
       <div class="set-row"><div class="set-txt"><b>Discussion length</b></div>${num('discussion_minutes', d.discussion_minutes ?? 3, 1, 15, 'minutes')}</div>
@@ -1907,7 +1908,7 @@ async function saveSettings() {
       voices: Object.fromEntries(Object.entries(d.voices || {}).filter(([, x]) => x)), max_rounds: Number(d.max_rounds ?? 3), timeout_s: Math.round(Number(d.timeout_min || 10) * 60),
       confirm_calls: Number(d.confirm_calls ?? 8), max_calls_hard: Number(d.max_calls_hard ?? 40), approved_roots: d.approved_roots, projects: d.projects.filter((p) => (p.name || '').trim()).map(projOut),
       roles: d.roles, deepseek_enabled: !!d.deepseek_enabled, web: d.web !== false, resume_sessions: d.resume_sessions !== false, auto_join: d.auto_join !== false,
-      chat_parallel_open: d.chat_parallel_open !== false, chat_reaction_turns: Number(d.chat_reaction_turns ?? 2), max_parallel: Number(d.max_parallel ?? 3),
+      chat_parallel_open: d.chat_parallel_open !== false, chat_reaction_turns: Number(d.chat_reaction_turns ?? 2), group_handoff_turns: Number(d.group_handoff_turns ?? 8), max_parallel: Number(d.max_parallel ?? 3),
       discussion_minutes: Number(d.discussion_minutes ?? 3), discussion_max_turns: Number(d.discussion_max_turns ?? 12),
       mandate_max_rounds: Number(d.mandate_max_rounds ?? 6), mandate_minutes: Number(d.mandate_minutes ?? 30),
       claude_budget_usd: d.claude_budget_usd === '' || d.claude_budget_usd == null ? null : Number(d.claude_budget_usd),
