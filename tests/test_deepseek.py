@@ -93,3 +93,28 @@ def test_deepseek_models_are_offered_and_saved_in_settings():
                headers=H).json()
     assert st["agent_models"]["deepseek"] == {"model": "deepseek-v4-pro", "effort": "max"}
     c.put("/api/settings", json={"agent_models": {"deepseek": {"model": "", "effort": ""}}}, headers=H)
+
+
+def test_a_question_to_an_agent_by_name_hands_it_the_turn_even_without_next():
+    """Tarek 10-Nov: DeepSeek asked Codex a question but left "next" empty, so nobody answered and the chat stopped."""
+    from studio.orchestrator import asked_agent
+    m = ["claude", "codex", "agy", "deepseek"]
+    t = ("شكرا يا جماعة على الترحيب. سؤال لـ Codex: لما بتطلع نتيجة حسابية حساسة، إيه اللي بتعمله قبل ما تسلمها؟ "
+         "وطارق، ابعتلي أطول ملف عندك.")
+    assert asked_agent(t, m, "deepseek") == "codex"
+    assert asked_agent("Claude, what do you think?", m, "codex") == "claude"
+    assert asked_agent("يا Claude ويا Codex، رأيكم ايه؟", m, "agy") == "claude"
+    assert asked_agent("أهلا يا Claude ويا Codex، نورتوا.", m, "agy") is None      # a greeting is not a question
+    assert asked_agent("Codex, what do you think?", m, "codex") is None             # never itself
+
+
+def test_every_brief_starts_with_the_agents_own_name(monkeypatch):
+    """Tarek 10-Nov: Codex answered as DeepSeek after Tarek greeted DeepSeek; each agent is now told who it is."""
+    ready(monkeypatch)
+    sid = c.post("/api/sessions", json={"request": "hello everyone", "mode": "group"}, headers=H).json()["id"]
+    wait(sid)
+    texts = {t["agent"]: (server.store.task_io(sid, t["id"]) or {}).get("brief") for t in
+             c.get(f"/api/sessions/{sid}", headers=H).json()["tasks"]}
+    for agent, brief in texts.items():
+        obj = str((brief or {}).get("objective") or "")
+        assert obj.startswith(f"You are {config.AGENT_LABEL[agent]}. Speak only as {config.AGENT_LABEL[agent]}"), (agent, obj[:80])

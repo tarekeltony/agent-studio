@@ -99,6 +99,22 @@ OPEN_QUESTION = re.compile(r"(رأيكم|رايكم|ايه رأي|إيه رأي|
 # an agent addressed by name in another agent's reply (Latin or Arabic spelling)
 AGENT_NAME = {"claude": re.compile(r"\bclaude\b|كلود", re.I), "codex": re.compile(r"\bcodex\b|كودكس|كوديكس", re.I),
               "agy": re.compile(r"\bagy\b", re.I), "deepseek": re.compile(r"\bdeepseek\b|ديب ?سيك", re.I)}
+_QUESTION = re.compile(r"[?؟]|سؤال|عايز اعرف|عاوز اعرف|قولي|قوللي|\bquestion\b|\bwhat do you think\b", re.I)
+
+
+def asked_agent(text, members, speaker):
+    """The one other member a reply puts a question to by name ("سؤال لـ Codex: ...؟", "Claude, what do you think?").
+    None when no sentence with a question names exactly one other member."""
+    for sent in re.split(r"(?<=[.!?؟])\s+|\n+", text or ""):
+        if not _QUESTION.search(sent):
+            continue
+        hits = sorted(((AGENT_NAME[a].search(sent).start(), a) for a in members
+                       if a != speaker and a in AGENT_NAME and AGENT_NAME[a].search(sent)))
+        if hits:                 # several named: the first one answers; the hop after it can bring in the next
+            return hits[0][1]
+    return None
+
+
 # Tarek asks several agents for ONE piece of work ("اشتركوا مع بعض واعملولي ملف فيه مقارنة"). Imperative forms only, with an
 # optional و/ف prefix, so everyday words (حضرتك، سواء، هنعمل) never trigger it.
 _PRE = r"(?<![\w])(?:و|ف)?"
@@ -510,7 +526,12 @@ class SessionRunner:
             tstate = taskstate.build(self.store, self.sid)
         scope = taskstate.scope_for(role, chat=chat, blind=self.blind_round, thread=thread)
         state_block = taskstate.render(tstate, scope, budget=2500 if scope == "chat" else 6000)
-        lines = [f"Role in this session: {role}.", "", "## Your task", task,
+        me = config.AGENT_LABEL.get(agent, agent)
+        # 10-Nov (Tarek: "ازاي كودكس رد وعرف نفسه على انه ديب سيك"): the who-is-who list never said which one THIS agent
+        # is; after Tarek greeted DeepSeek, Codex answered as DeepSeek. Every brief now starts with its own name.
+        lines = [f"You are {me}. Speak only as {me}: never as, or in the name of, another agent. When Tarek or someone "
+                 f"else addresses another agent, that is not you; you may react to it as {me}.",
+                 f"Role in this session: {role}.", "", "## Your task", task,
                  "", "## Task state (what the team knows about this task)", state_block]
         if member:
             lines += ["", member_block(member)]
@@ -1904,7 +1925,11 @@ class SessionRunner:
             want = str(last.pr.get("next") or "").lower()
             said = CONTRACT_BLOCK.sub("", last.text or "")
             if want not in members or want == last.agent or not AGENT_NAME[want].search(said):
-                return
+                # 10-Nov (Tarek: "ليه كودكس مردش عليه ... المحادثة تقف لوحدها"): the "next" field was missing, or said
+                # "tarek" while the text put a question to an agent by name. The question in the text decides.
+                want = asked_agent(said, members, last.agent)
+                if not want:
+                    return
             asker = config.AGENT_LABEL[last.agent]
             last = self.group_turn(want, self.GROUP_NOTE + f"\n{asker} just addressed you by name. It is your turn: answer "
                                    f"{asker} directly in the conversation (you may give the merged text, numbers or "
