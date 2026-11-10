@@ -55,6 +55,10 @@ class FakeHandle:
         if f"[fixture:slow-{s.agent}]" in obj:   # this one agent answers 3 s late (ordering tests)
             if self.cancelled.wait(3):
                 return
+        if "[fixture:work-timeout]" in obj and "-cont" not in s.task_id:   # 10-Nov: used a tool, then hit the limit
+            self.on_event({"type": "tool.started", "tool": "Bash", "tool_id": "fx1", "summary": ""})
+            self.result = {"transport": "timeout", "task_status": "timeout_partial", "result_text": "", "duration_s": 1}
+            return
         if "[fixture:timeout]" in obj:
             if not self.cancelled.wait(30):
                 self.result = {"transport": "timeout", "task_status": "timeout_partial", "result_text": "", "duration_s": 30}
