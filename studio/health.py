@@ -18,7 +18,8 @@ _cache = {"t": 0, "data": None}
 EXES = {"claude": [str(config.HOME / ".local" / "bin" / "claude.exe")],
         "codex": [str(config.HOME / "AppData" / "Roaming" / "npm" / "codex.cmd")],
         "agy": [str(config.HOME / "AppData" / "Local" / "agy" / "bin" / "agy.exe")],
-        "hermes": [str(config.HERMES_BIN)]}
+        "hermes": [str(config.HERMES_BIN)],
+        "kimi": [str(config.KIMI_BIN)]}
 
 
 def exe(agent):
@@ -92,9 +93,10 @@ def snapshot(force=False):
                                    "web session": "not connected (not used by the studio)"},
                   "auth": "not checked (run 'Check connection': a real minimal call)",
                   "streaming": {"claude": "token deltas", "codex": "items: tool calls and messages", "agy": "steps",
-                                "hermes": "text deltas and tool calls"}[a],
+                                "hermes": "text deltas and tool calls", "kimi": "messages and tool calls"}[a],
                   "continuity": {"claude": "--resume (read boundary kept)", "agy": "--conversation (read boundary kept)",
                                  "hermes": "a new Hermes session per call; its long-term memory carries over",
+                                 "kimi": "a new Kimi session per call, in Agent Studio's own Kimi home",
                                  "codex": "read mode: 'codex exec resume -c sandbox_mode=\"read-only\"' (write denied, verified 01-Nov-2026); "
                                           "work/full mode: new linked conversation plus an explicit context packet"}[a],
                   "registry": registry(a), "history": last_calls(a)}

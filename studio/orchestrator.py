@@ -99,7 +99,7 @@ OPEN_QUESTION = re.compile(r"(رأيكم|رايكم|ايه رأي|إيه رأي|
 # an agent addressed by name in another agent's reply (Latin or Arabic spelling)
 AGENT_NAME = {"claude": re.compile(r"\bclaude\b|كلود", re.I), "codex": re.compile(r"\bcodex\b|كودكس|كوديكس", re.I),
               "agy": re.compile(r"\bagy\b", re.I), "deepseek": re.compile(r"\bdeepseek\b|ديب ?سيك", re.I),
-              "hermes": re.compile(r"\bhermes\b|هيرمس|هرمس", re.I)}
+              "hermes": re.compile(r"\bhermes\b|هيرمس|هرمس", re.I), "kimi": re.compile(r"\bkimi\b|كيمي", re.I)}
 _QUESTION = re.compile(r"[?؟]|سؤال|عايز اعرف|عاوز اعرف|قولي|قوللي|\bquestion\b|\bwhat do you think\b", re.I)
 
 
@@ -1054,7 +1054,8 @@ class SessionRunner:
     # ------------------------------------------------------------------ quota hand-over and retries
     # nobody hands work TO DeepSeek (it is optional and never sees work it was not given by name)
     SUBSTITUTES = {"agy": ["codex", "claude"], "codex": ["claude", "agy"], "claude": ["codex", "agy"],
-                   "deepseek": ["claude", "codex"], "hermes": ["claude", "codex"]}
+                   "deepseek": ["claude", "codex"], "hermes": ["claude", "codex"],
+                   "kimi": ["claude", "codex"]}
 
     def substitute(self, agent, role, avoid=()):
         """Who takes over a piece of work from an agent that is out of quota: a participant of this conversation that
@@ -1473,6 +1474,8 @@ class SessionRunner:
               "codex": "Codex (OpenAI): calculations, code, data",
               "agy": "agy (Google Gemini): images, design, review",
               "hermes": "Hermes (Tarek's personal assistant, his own agent on ChatGPT): remembers his past work, decisions and conversations, has its own skills library, can follow up on a schedule and reach him on Telegram, makes images",
+              "kimi": "Kimi (Moonshot AI): very long documents read whole (262k tokens), deep research and web search, "
+                      "agentic coding, an independent view from a different model family",
               "deepseek": "DeepSeek (DeepSeek V4, a different model family that often sees things differently): "
                           "reasoning, numbers and code, very long material; it works only in its own folder, without "
                           "web search or a shell"}
@@ -2152,7 +2155,7 @@ class SessionRunner:
                          f"empty when independent\"]}}]. Available owners: {avail}. Choose owners by capability "
                          "(codex: calculations, code, data; claude: writing, judgement, Microsoft 365; agy: images, review; hermes: "
                          "Tarek's past work and decisions from its long-term memory, its skills library, scheduled "
-                         "follow-ups, Telegram, images; deepseek, when available: reasoning, numbers and code, very "
+                         "follow-ups, Telegram, images; kimi: very long documents, deep research, coding; deepseek, when available: reasoning, numbers and code, very "
                          "long material, an independent second view). "
                          "Do not do the workstreams yourself.", 1, "team-plan")
         ws = plan.pr.get("workstreams") if isinstance(plan.pr.get("workstreams"), list) else []

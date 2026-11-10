@@ -32,6 +32,10 @@ CAP = {
                          r"(فكرة|قصة|سيناريو|صياغة|رسالة|بريد|فيديو|سياسة)", re.I),
     # 10-Nov: Hermes, Tarek's personal assistant: long-term memory of his work, past conversations, follow-ups and
     # reminders on a schedule, Telegram, its own skills library
+    # 10-Nov: Kimi: very long material read whole, deep research
+    "kimi": re.compile(r"\b(long (document|report|file|pdf)|whole (book|document|report)|entire (document|file)|"
+                       r"deep research|research|literature|sources|cite|200 pages|hundreds of pages)\w*|"
+                       r"(ملف طويل|تقرير طويل|كتاب كامل|الملف كله|بحث معمق|ابحث|مصادر)", re.I),
     "hermes": re.compile(r"\b(remember|recall|last time|previous(ly)?|history of|follow[- ]?up|remind|reminder|"
                          r"schedul|every (day|morning|week)|daily|weekly|cron|telegram|notify|skill|routine)\w*|"
                          r"(فاكر|افتكر|إفتكر|ذكرني|فكرني|تابع|متابعة|كل يوم|كل صباح|كل أسبوع|تليجرام|تلجرام|"
@@ -54,19 +58,21 @@ TEAM_ADDRESS = re.compile(r"\b(everyone|all of you|team|guys|keep going|carry on
                           r"all three|all four|الأربعة|الاربعة|كملوا|كمّلوا|نفذوا|نفّذوا|اشتغلوا|استمروا|متوقفوش|"
                           r"ماتتوقفوش|لا تتوقفوا", re.I)   # a standing-mandate word speaks to the team
 # roles are separate from providers: which agent fills a role is a setting (Settings > the agents), not an assumption
-ROLE_OF_CAP = {"claude": "writer", "codex": "analyst", "agy": "designer", "hermes": "assistant"}
-DEFAULT_ROLES = {"writer": "claude", "analyst": "codex", "designer": "agy", "reviewer": "codex", "assistant": "hermes"}
+ROLE_OF_CAP = {"claude": "writer", "codex": "analyst", "agy": "designer", "hermes": "assistant", "kimi": "researcher"}
+DEFAULT_ROLES = {"writer": "claude", "analyst": "codex", "designer": "agy", "reviewer": "codex", "assistant": "hermes",
+                 "researcher": "kimi"}
 ROLE_LABEL = {"writer": "writer", "analyst": "analyst", "designer": "designer", "reviewer": "reviewer",
-              "assistant": "personal assistant (memory, follow-ups, Telegram)"}
-AGENT_NAMES = re.compile(r"\b(claude|codex|agy|antigravity|deepseek|hermes)\b|كلود|كلاود|كودكس|كوديكس|ديب ?سيك|هيرمس|هرمس", re.I)
+              "assistant": "personal assistant (memory, follow-ups, Telegram)",
+              "researcher": "researcher (very long material, deep research)"}
+AGENT_NAMES = re.compile(r"\b(claude|codex|agy|antigravity|deepseek|hermes|kimi)\b|كلود|كلاود|كودكس|كوديكس|ديب ?سيك|هيرمس|هرمس|كيمي", re.I)
 
 
 # @mentions: Latin or Arabic spelling, any case. Order of first appearance is kept. DeepSeek (10-Nov) is optional: a
 # mention reaches it only when it may take part (the server and SessionRunner.call check, config.deepseek_refusal).
-MENTION = re.compile(r"@(claude|codex|agy|antigravity|deepseek|hermes|كلود|كلاود|كودكس|كوديكس|ديب ?سيك|هيرمس|هرمس)", re.I)
+MENTION = re.compile(r"@(claude|codex|agy|antigravity|deepseek|hermes|kimi|كلود|كلاود|كودكس|كوديكس|ديب ?سيك|هيرمس|هرمس|كيمي)", re.I)
 MENTION_AGENT = {"claude": "claude", "codex": "codex", "agy": "agy", "antigravity": "agy", "deepseek": "deepseek",
                  "كلود": "claude", "كلاود": "claude", "كودكس": "codex", "كوديكس": "codex", "ديب سيك": "deepseek",
-                 "ديبسيك": "deepseek", "hermes": "hermes", "هيرمس": "hermes", "هرمس": "hermes"}
+                 "ديبسيك": "deepseek", "hermes": "hermes", "هيرمس": "hermes", "هرمس": "hermes", "kimi": "kimi", "كيمي": "kimi"}
 
 
 def mentions(text):
@@ -103,8 +109,8 @@ def members(route, sensitive=False, native_auth="", ephemeral=False):
         m = [a for a in m if a not in config.OPTIONAL_AGENTS]
     elif all(a in m for a in config.AGENTS):
         m += [a for a in config.OPTIONAL_AGENTS if a not in m]
-    if sensitive and not native_auth:   # agy and Hermes (10-Nov) cannot run without keeping their own history
-        m = [a for a in m if a not in ("agy", "hermes")]
+    if sensitive and not native_auth:   # agy, Hermes and Kimi (10-Nov) cannot run without keeping their own history
+        m = [a for a in m if a not in ("agy", "hermes", "kimi")]
     elif "agy" not in m and any("agy is left out" in r for r in route.get("reasons") or []):
         m.append("agy")      # left out only for history; now authorized (Tarek's standing choice, 02-Nov): back in
     return m

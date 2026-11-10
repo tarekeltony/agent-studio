@@ -404,6 +404,12 @@ def deepseek_info():
     return config.deepseek_status()
 
 
+@app.get("/api/kimi")
+def kimi_info():
+    """10-Nov: the Kimi member: CLI installed, API key saved (never the key itself), ready."""
+    return config.kimi_status()
+
+
 @app.get("/api/hermes")
 def hermes_info():
     """10-Nov: the optional Hermes agent: installed, turned on, ready."""

@@ -23,7 +23,7 @@ def test_open_question_runs_in_parallel_then_reacts():
     first = [t for t in s["tasks"] if t["step_key"].startswith("group-") and "-react-" not in t["step_key"]
              and "-reply" not in t["step_key"]]
     react = sorted([t for t in s["tasks"] if "-react-" in t["step_key"]], key=lambda t: t["created"])
-    assert len(first) == 4 and {t["agent"] for t in first} == {"claude", "codex", "agy", "hermes"}
+    assert len(first) == 5 and {t["agent"] for t in first} == {"claude", "codex", "agy", "hermes", "kimi"}
     assert any(e["type"] == "group.parallel" for e in events(sid))
     briefs = {tid: json.dumps(b, ensure_ascii=False) for _, tid, b in calls_for(sid)}
     toks = {t["agent"]: f"FIXTURE-ANSWER-{t['agent'].upper()}-{t['id'][-4:]}" for t in first}
@@ -41,7 +41,7 @@ def test_open_question_stays_blind_when_members_outnumber_parallel_slots():
     s = wait_any(sid)
     first = [t for t in s["tasks"] if t["step_key"].startswith("group-") and "-react-" not in t["step_key"]
              and "-reply" not in t["step_key"]]
-    assert len(first) == 4
+    assert len(first) == 5
     briefs = {tid: json.dumps(b, ensure_ascii=False) for _, tid, b in calls_for(sid)}
     toks = {t["agent"]: f"FIXTURE-ANSWER-{t['agent'].upper()}-{t['id'][-4:]}" for t in first}
     for t in first:

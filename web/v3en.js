@@ -8,9 +8,9 @@ import { openTeams, renderTeamRun } from './teamsen.js';
 
 const TOKEN = document.querySelector('meta[name=studio-token]').content;
 const FIXTURE = document.querySelector('meta[name=studio-fixture]').content === '1';
-const AGENTS = ['claude', 'codex', 'agy', 'hermes'];   // Hermes: full member (10-Nov)
-const LABEL = { claude: 'Claude', codex: 'Codex', agy: 'agy', deepseek: 'DeepSeek', hermes: 'Hermes', you: 'You', all: 'Everyone', router: 'Agent Studio' };
-const INI = { claude: 'C', codex: 'X', agy: 'A', deepseek: 'D', hermes: 'H', you: 'T' };
+const AGENTS = ['claude', 'codex', 'agy', 'hermes', 'kimi'];   // Hermes and Kimi: full members (10-Nov)
+const LABEL = { claude: 'Claude', codex: 'Codex', agy: 'agy', deepseek: 'DeepSeek', hermes: 'Hermes', kimi: 'Kimi', you: 'You', all: 'Everyone', router: 'Agent Studio' };
+const INI = { claude: 'C', codex: 'X', agy: 'A', deepseek: 'D', hermes: 'H', kimi: 'K', you: 'T' };
 // 10-Nov: DeepSeek is optional: only when turned on with a saved key, and never in a sensitive or memory-only conversation
 const DSERR = { deepseek_private: 'DeepSeek never joins sensitive or memory only conversations.', deepseek_off: 'DeepSeek is off; turn it on in Settings > Advanced.',
   deepseek_nokey: 'The DeepSeek key is not saved on this computer yet.', deepseek_missing: 'DeepSeek is not installed on this computer.' };
@@ -98,9 +98,9 @@ function rich(src) {
   div.setAttribute('dir', dirOf(div.textContent));
   return div.outerHTML;
 }
-const MENTION_RX = /@(claude|codex|agy|antigravity|deepseek|hermes|كلود|كلاود|كودكس|كوديكس|ديب ?سيك|هيرمس|هرمس)/gi;
-const MENTION_AGENT = { claude: 'claude', codex: 'codex', agy: 'agy', antigravity: 'agy', 'كلود': 'claude', 'كلاود': 'claude', 'كودكس': 'codex', 'كوديكس': 'codex', deepseek: 'deepseek', 'ديب سيك': 'deepseek', 'ديبسيك': 'deepseek', hermes: 'hermes', 'هيرمس': 'hermes', 'هرمس': 'hermes' };
-const MENTION_PICK = [['claude', 'Claude', 'كلود'], ['codex', 'Codex', 'كودكس'], ['agy', 'agy', 'agy'], ['deepseek', 'DeepSeek', 'ديب سيك'], ['hermes', 'Hermes', 'هيرمس']];
+const MENTION_RX = /@(claude|codex|agy|antigravity|deepseek|hermes|kimi|كلود|كلاود|كودكس|كوديكس|ديب ?سيك|هيرمس|هرمس|كيمي)/gi;
+const MENTION_AGENT = { claude: 'claude', codex: 'codex', agy: 'agy', antigravity: 'agy', 'كلود': 'claude', 'كلاود': 'claude', 'كودكس': 'codex', 'كوديكس': 'codex', deepseek: 'deepseek', 'ديب سيك': 'deepseek', 'ديبسيك': 'deepseek', hermes: 'hermes', 'هيرمس': 'hermes', 'هرمس': 'hermes', kimi: 'kimi', 'كيمي': 'kimi' };
+const MENTION_PICK = [['claude', 'Claude', 'كلود'], ['codex', 'Codex', 'كودكس'], ['agy', 'agy', 'agy'], ['deepseek', 'DeepSeek', 'ديب سيك'], ['hermes', 'Hermes', 'هيرمس'], ['kimi', 'Kimi', 'كيمي']];
 function mentionsIn(t) { const out = []; for (const m of String(t || '').matchAll(MENTION_RX)) { const a = MENTION_AGENT[m[1].toLowerCase()]; if (a && !out.includes(a)) out.push(a); } return out; }
 function markMentions(html) { return html.replace(MENTION_RX, (s) => `<span class="mention">${s}</span>`); }
 function plain(t) { return `<div class="rich" dir="${dirOf(t)}" style="white-space:pre-wrap">${markMentions(esc(t))}</div>`; }
@@ -657,8 +657,8 @@ function renderNewPop(force) {
   p.innerHTML = `<h4>New conversation options</h4>${optionsHtml()}`;
   if (!S.models && !S.modelsAsked) { S.modelsAsked = true; loadModels().then(() => renderNewPop(true)); }
 }
-function defaultOpts() { return { mode: 'auto', coordinator: 'auto', rounds: '', modes: { claude: 'full', codex: 'full', agy: 'full', hermes: 'full' }, web: S.appSt ? !!S.appSt.web : true, sensitive: false, sensAuth: '', nativeAuth: '', ack: false, acceptance: '',
-  models: { claude: { model: '', effort: '' }, codex: { model: '', effort: '' }, agy: { model: '', effort: '' }, hermes: { model: '', effort: '' } } }; }
+function defaultOpts() { return { mode: 'auto', coordinator: 'auto', rounds: '', modes: { claude: 'full', codex: 'full', agy: 'full', hermes: 'full', kimi: 'full' }, web: S.appSt ? !!S.appSt.web : true, sensitive: false, sensAuth: '', nativeAuth: '', ack: false, acceptance: '',
+  models: { claude: { model: '', effort: '' }, codex: { model: '', effort: '' }, agy: { model: '', effort: '' }, hermes: { model: '', effort: '' }, kimi: { model: '', effort: '' } } }; }
 const HOW_WORD = { group: 'Group chat: everyone replies', direct: 'One agent replies', handoff: 'One does the work, one reviews', review: 'Independent review', discussion: 'Discussion', team: 'Split into workstreams', teamrun: 'A saved team with its workflow steps', auto: 'Auto' };
 function selHtml(id, val, opts) { return `<select id="${id}">${opts.map(([v, l]) => `<option value="${esc(v)}"${v === val ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select>`; }
 function modelPickers(prefix, values, defaultLabel) {
@@ -683,7 +683,7 @@ function optionsHtml() {
   const o = S.newOpts || (S.newOpts = defaultOpts());
   return `<div class="options" id="optsPanel">
     <label>How they work together${selHtml('optMode', o.mode, [['auto', 'Auto (recommended)'], ['group', 'Group chat: everyone replies'], ['direct', 'One agent replies'], ['discussion', 'Discussion'], ['review', 'Independent review'], ['team', 'Split into workstreams']])}</label>
-    <label>Who writes the final answer${selHtml('optCoord', o.coordinator, [['auto', 'Auto'], ['claude', 'Claude'], ['codex', 'Codex'], ['agy', 'agy'], ['hermes', 'Hermes'], ...(dsOk(null) && !o.sensitive ? [['deepseek', 'DeepSeek']] : [])])}</label>
+    <label>Who writes the final answer${selHtml('optCoord', o.coordinator, [['auto', 'Auto'], ['claude', 'Claude'], ['codex', 'Codex'], ['agy', 'agy'], ['hermes', 'Hermes'], ['kimi', 'Kimi'], ...(dsOk(null) && !o.sensitive ? [['deepseek', 'DeepSeek']] : [])])}</label>
     <label>Max rounds<input id="optRounds" type="number" min="1" max="99" placeholder="From your request, otherwise 2" value="${esc(o.rounds)}"></label>
     <label>Project${selHtml('optProject', o.project || '', [['', 'No project'], ...projects().map((x) => [x.name, x.name])])}</label>
     <label>Most calls per message<input id="optCap" type="number" min="1" max="80" placeholder="${esc((S.appSt && S.appSt.max_calls_hard) || 40)}" value="${esc(o.cap || '')}"></label>
@@ -763,7 +763,7 @@ function sessionSetupHtml(s) {
 function sessDraft(s) {
   if (!S.soDraft || S.soDraft.sid !== s.id) {
     const st = s.settings || {};
-    S.soDraft = { sid: s.id, modes: { claude: 'full', codex: 'full', agy: 'full', hermes: 'full' },
+    S.soDraft = { sid: s.id, modes: { claude: 'full', codex: 'full', agy: 'full', hermes: 'full', kimi: 'full' },
       models: JSON.parse(JSON.stringify(st.agent_models || {})), web: !!st.web, ack: false, cap: st.max_calls_hard || (S.appSt && S.appSt.max_calls_hard) || 40 };
   }
   return S.soDraft;

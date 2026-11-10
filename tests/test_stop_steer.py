@@ -110,7 +110,7 @@ def test_steer_redirects_the_running_mandate_without_ending_it():
     held = [t for t in work_tasks(s) if "-work1-codex" in t["step_key"]][0]
     assert st["meta"]["interrupted"] == [held["id"]] and held["status"] == "cancelled"
     round2 = [t for t in work_tasks(s) if "-work2-" in t["step_key"]]
-    assert {t["agent"] for t in round2} == {"claude", "codex", "agy", "hermes"}, "a steer gives everyone the new direction"
+    assert {t["agent"] for t in round2} == {"claude", "codex", "agy", "hermes", "kimi"}, "a steer gives everyone the new direction"
     briefs = {tid: b["objective"] for _, tid, b in calls_for(sid)}
     assert all("STEER from Tarek" in briefs[t["id"]] and "زرار الإيقاف" in briefs[t["id"]] for t in round2)
     end = ev_of(sid, "mandate.ended")[-1]

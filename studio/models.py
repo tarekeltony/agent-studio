@@ -22,6 +22,7 @@ MODEL_RX = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:\-]{0,63}$")
 NOWIN = 0x08000000
 _agy = {"models": None, "at": 0.0, "error": "", "loading": False}
 _ds = {"models": None, "at": 0.0, "error": "", "loading": False}
+_km = {"models": None, "at": 0.0, "error": "", "loading": False}   # Kimi (10-Nov): Moonshot's list for Tarek's key
 _lock = threading.Lock()
 
 
@@ -168,8 +169,37 @@ def _deepseek_entry():
             "source": "api.deepseek.com/models (your key)"}
 
 
+def _load_kimi():
+    """Moonshot's model list for Tarek's key (GET /v1/models), through ask_peer so the key stays in that one process."""
+    import sys
+    try:
+        r = subprocess.run([sys.executable, "-I", str(config.ASK_PEER), "--kimi-models"], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=40, creationflags=NOWIN)
+        d = json.loads(r.stdout or "{}")
+        ms = [m for m in d.get("models") or [] if isinstance(m, dict) and MODEL_RX.match(str(m.get("id") or ""))]
+        with _lock:
+            _km.update(models=ms, at=time.time(), error=d.get("error") or ("" if ms else "Moonshot listed no models"),
+                       loading=False, default=d.get("default"))
+    except Exception as ex:
+        with _lock:
+            _km.update(error=f"{type(ex).__name__}", loading=False, at=time.time())
+
+
+def _kimi_entry():
+    with _lock:
+        stale = _km["models"] is None or time.time() - _km["at"] > 3600
+        if stale and not _km["loading"] and os.environ.get("STUDIO_TEST_FIXTURES") != "1" and config.KIMI_KEY_FILE.is_file():
+            _km["loading"] = True
+            threading.Thread(target=_load_kimi, daemon=True).start()
+        models, loading, err, dflt = _km["models"] or [], _km["loading"], _km["error"], _km.get("default")
+    return {"own_model": dflt, "own_effort": None, "models": models, "loading": loading and not models,
+            "error": err if config.KIMI_KEY_FILE.is_file() else "Kimi API key not saved yet", "efforts": EFFORTS,
+            "default_model": dflt or "Kimi's default", "default_effort": "thinking on",
+            "source": "api.moonshot.ai/v1/models (your key); effort low turns thinking off"}
+
+
 def catalog():
-    return {"claude": _claude(), "codex": _codex(), "agy": _agy_entry(), "hermes": _hermes_entry(),
+    return {"claude": _claude(), "codex": _codex(), "agy": _agy_entry(), "hermes": _hermes_entry(), "kimi": _kimi_entry(),
             "deepseek": _deepseek_entry()}
 
 

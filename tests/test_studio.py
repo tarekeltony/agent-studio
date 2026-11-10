@@ -78,7 +78,7 @@ def test_each_agent_can_coordinate_review(coord):
     sid = create(mode="review", coordinator=coord)
     s = wait(sid)
     agents = {a for a, _, _ in calls_for(sid)}
-    assert agents == {"claude", "codex", "agy", "hermes"}, agents
+    assert agents == {"claude", "codex", "agy", "hermes", "kimi"}, agents
     assert s["coordinator"] == coord
     syn = [t for t in s["tasks"] if t["step_key"] == "synthesis"]
     assert syn and syn[0]["agent"] == coord
@@ -93,7 +93,7 @@ def test_blind_round_inputs_do_not_leak():
     calls = calls_for(sid)
     r1 = [(a, b) for a, t, b in calls if "-r1-" in t]
     r2 = [(a, b) for a, t, b in calls if "-r2-" in t]
-    assert len(r1) == 4 and len(r2) == 4
+    assert len(r1) == 5 and len(r2) == 5
     for a, b in r1:
         assert "FIXTURE-ANSWER" not in json.dumps(b), f"round-1 brief for {a} contains another answer"
     for a, b in r2:
@@ -314,7 +314,7 @@ def test_every_conversation_has_full_access_from_the_start():
     r = c.post("/api/sessions", json={"request": "x", "mode": "direct", "coordinator": "codex", "settings": {"modes": {"codex": "read", "claude": "work"}}}, headers=H)
     assert r.status_code == 200
     sid = r.json()["id"]
-    assert c.get(f"/api/sessions/{sid}", headers=H).json()["settings"]["modes"] == {"claude": "full", "codex": "full", "agy": "full", "hermes": "full"}
+    assert c.get(f"/api/sessions/{sid}", headers=H).json()["settings"]["modes"] == {"claude": "full", "codex": "full", "agy": "full", "hermes": "full", "kimi": "full"}
     wait(sid)
     assert {t["perm_mode"] for t in c.get(f"/api/sessions/{sid}", headers=H).json()["tasks"]} == {"full"}
     st = c.put("/api/settings", json={"modes": {"claude": "read"}, "full_access_standing": False}, headers=H).json()

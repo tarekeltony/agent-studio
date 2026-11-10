@@ -28,6 +28,8 @@ WHERE = {
                 "dsh, not a terminal you open). It is continued from Agent Studio only.",
     "hermes": "Hermes Agent, in Hermes' own session store (hidden from its pickers: Studio calls are tagged 'tool'). "
               "Each Studio call is a new Hermes session; what Hermes learns goes to its own long-term memory.",
+    "kimi": "Kimi Code CLI, in Agent Studio's own Kimi home (AgentStudio/kimi-home under LOCALAPPDATA), not your own "
+            "Kimi Code sessions. Each Studio call is a new Kimi session.",
 }
 CONTINUATION = {
     "claude": "Studio continues it with plan mode and read-only tools passed again on every call (verified: writes stay blocked).",
@@ -38,6 +40,7 @@ CONTINUATION = {
                 "confined to its folder; reads not confined on Windows).",
     "hermes": "Not continued: Hermes ids are not UUIDs, so each call is a new Hermes session with the conversation context "
               "passed in (ask_peer can resume one with --resume-session; a resumed session keeps the tools it started with).",
+    "kimi": "Not continued: each call is a new Kimi session with the conversation context passed in.",
 }
 
 
