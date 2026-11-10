@@ -19,11 +19,18 @@ PEER_ROUTING = HOME / ".ai-context" / "PEER_ROUTING.md"
 TEAM_LOGS = HOME / ".ai-context" / "team" / "logs"
 WORKSPACES = HOME / ".ai-context" / "team" / "workspaces"
 
-AGENTS = ["claude", "codex", "agy"]
+AGENTS = ["claude", "codex", "agy"]      # members of every conversation
+# 10-Nov-2026 (Tarek): DeepSeek is an optional fourth agent. It is never a member by default: it takes part only when
+# Tarek turns it on in Settings AND names it (@DeepSeek) or picks it, never in a sensitive or memory-only conversation,
+# never with a possibly sensitive brief (ask_peer refuses those whatever the authorization), and never with full access.
+OPTIONAL_AGENTS = ["deepseek"]
+ALL_AGENTS = AGENTS + OPTIONAL_AGENTS
+DSH_BIN = Path(os.environ.get("LOCALAPPDATA", str(HOME))) / "Programs" / "dsh" / "node_modules" / "@deepseek-ai" / "dsh" / "lib" / "bin.js"
+DEEPSEEK_KEY_FILE = Path(os.environ.get("LOCALAPPDATA", str(HOME))) / "AgentStudio" / "secrets" / "deepseek.dpapi"
 # Tarek, 08-Nov-2026: "احذف خيار ان يكون ... للقراءة فقط - كل الجلسات لديها صلاحيات التنفيذ الكاملة من البداية".
 # Every agent call in every conversation runs with full access; there is no read-only or own-folder choice any more.
-FULL_MODES = {"claude": "full", "codex": "full", "agy": "full"}
-AGENT_LABEL = {"claude": "Claude", "codex": "Codex", "agy": "agy"}
+FULL_MODES = {"claude": "full", "codex": "full", "agy": "full"}   # DeepSeek is never full: SessionRunner.call gives it "work"
+AGENT_LABEL = {"claude": "Claude", "codex": "Codex", "agy": "agy", "deepseek": "DeepSeek"}
 HOST = "127.0.0.1"          # loopback only; the app is never published to the LAN by default
 PORT = int(os.environ.get("STUDIO_PORT", "8765"))
 
@@ -92,6 +99,7 @@ DEFAULT_SETTINGS = {
     "mandate_max_rounds": 6,    # standing mandate ("كملوا"): at most this many work rounds after the conversation
     "mandate_minutes": 30,      # and never longer than this from the moment Tarek granted it
     "resume_sessions": True,
+    "deepseek_enabled": False,  # 10-Nov: the optional DeepSeek agent (off until Tarek turns it on in Settings)
     "house_rules": True,        # 09-Nov: Tarek's standing rules in every work brief and checked on every saved file
     # 09-Nov: roles are separate from providers. Auto routing asks for a role; this says which agent fills it.
     "roles": {"writer": "claude", "analyst": "codex", "designer": "agy", "reviewer": "codex"},    # per-agent continuity where safe (claude, agy); codex is always stateless
@@ -115,6 +123,32 @@ def native_auth(settings, agent="agy"):
     if agent == "agy" and app_settings().get("full_access_standing", True):
         return AGY_HISTORY_STANDING_AUTH
     return ""
+
+
+def deepseek_status():
+    """installed (pinned dsh present), key (Tarek saved it), enabled (Settings switch), ready = all three."""
+    st = {"installed": DSH_BIN.is_file(), "key": DEEPSEEK_KEY_FILE.is_file(),
+          "enabled": bool(app_settings().get("deepseek_enabled", False))}
+    st["ready"] = all(st.values())
+    return st
+
+
+def agent_ok(agent, sensitive=False, ephemeral=False):
+    """May this agent take part? The three core agents always; DeepSeek only when ready and the conversation is neither
+    sensitive nor memory-only (Tarek, 10-Nov-2026)."""
+    if agent in AGENTS:
+        return True
+    return agent == "deepseek" and not sensitive and not ephemeral and deepseek_status()["ready"]
+
+
+def deepseek_refusal(sensitive=False, ephemeral=False):
+    """"" when DeepSeek may take part, else a code the screen explains: deepseek_private | deepseek_nokey |
+    deepseek_missing | deepseek_off."""
+    if sensitive or ephemeral:
+        return "deepseek_private"
+    st = deepseek_status()
+    return ("" if st["ready"] else "deepseek_missing" if not st["installed"] else "deepseek_nokey" if not st["key"]
+            else "deepseek_off")
 
 
 def app_settings():

@@ -385,7 +385,7 @@ class CallSpec:
     no_native_history: bool = False # sensitive sessions: keep nothing in the agent's own history
 
     def validate(self):
-        if self.agent not in config.AGENTS:
+        if self.agent not in config.ALL_AGENTS:
             raise ValueError("unknown agent")
         if self.perm_mode not in VALID_MODES:
             raise ValueError("invalid permission mode")

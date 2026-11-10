@@ -9,8 +9,12 @@ import { openTeams, renderTeamRun } from './teamsen.js';
 const TOKEN = document.querySelector('meta[name=studio-token]').content;
 const FIXTURE = document.querySelector('meta[name=studio-fixture]').content === '1';
 const AGENTS = ['claude', 'codex', 'agy'];
-const LABEL = { claude: 'Claude', codex: 'Codex', agy: 'agy', you: 'You', all: 'Everyone', router: 'Agent Studio' };
-const INI = { claude: 'C', codex: 'X', agy: 'A', you: 'T' };
+const LABEL = { claude: 'Claude', codex: 'Codex', agy: 'agy', deepseek: 'DeepSeek', you: 'You', all: 'Everyone', router: 'Agent Studio' };
+const INI = { claude: 'C', codex: 'X', agy: 'A', deepseek: 'D', you: 'T' };
+// 10-Nov: DeepSeek is optional: only when turned on with a saved key, and never in a sensitive or memory-only conversation
+const DSERR = { deepseek_private: 'DeepSeek never joins sensitive or memory only conversations.', deepseek_off: 'DeepSeek is off; turn it on in Settings > Advanced.',
+  deepseek_nokey: 'The DeepSeek key is not saved on this computer yet.', deepseek_missing: 'DeepSeek is not installed on this computer.' };
+function dsOk(s) { return !!(S.ds && S.ds.ready) && !(s && (s.sensitive || s.retention === 'ephemeral')); }
 const ACTIVE = ['created', 'running', 'paused', 'awaiting_confirmation'];
 const SESSION_WORD = {
   created: ['Starting', 'run'], running: ['running', 'run'], paused: ['Paused', 'warn'], awaiting_confirmation: ['Waiting on you', 'warn'],
@@ -59,6 +63,7 @@ async function api(path, opts = {}) {
     let det = null;
     try { const j = await r.json(); code = j.error || ''; det = j.detail && typeof j.detail === 'object' ? j.detail : null;
       m = (typeof j.detail === 'string' ? j.detail : '') || (det && det.message) || j.error || m; code = code || (det && det.code) || ''; } catch (_) {}
+    if (DSERR[m]) { code = m; m = DSERR[m]; }
     const e = new Error(m); e.code = code; e.status = r.status; e.detail = det; throw e;   // 09-Nov: keep field errors
   }
   return (r.headers.get('content-type') || '').includes('json') ? r.json() : r.text();
@@ -93,9 +98,9 @@ function rich(src) {
   div.setAttribute('dir', dirOf(div.textContent));
   return div.outerHTML;
 }
-const MENTION_RX = /@(claude|codex|agy|antigravity|كلود|كلاود|كودكس|كوديكس)/gi;
-const MENTION_AGENT = { claude: 'claude', codex: 'codex', agy: 'agy', antigravity: 'agy', 'كلود': 'claude', 'كلاود': 'claude', 'كودكس': 'codex', 'كوديكس': 'codex' };
-const MENTION_PICK = [['claude', 'Claude', 'كلود'], ['codex', 'Codex', 'كودكس'], ['agy', 'agy', 'agy']];
+const MENTION_RX = /@(claude|codex|agy|antigravity|deepseek|كلود|كلاود|كودكس|كوديكس|ديب ?سيك)/gi;
+const MENTION_AGENT = { claude: 'claude', codex: 'codex', agy: 'agy', antigravity: 'agy', 'كلود': 'claude', 'كلاود': 'claude', 'كودكس': 'codex', 'كوديكس': 'codex', deepseek: 'deepseek', 'ديب سيك': 'deepseek', 'ديبسيك': 'deepseek' };
+const MENTION_PICK = [['claude', 'Claude', 'كلود'], ['codex', 'Codex', 'كودكس'], ['agy', 'agy', 'agy'], ['deepseek', 'DeepSeek', 'ديب سيك']];
 function mentionsIn(t) { const out = []; for (const m of String(t || '').matchAll(MENTION_RX)) { const a = MENTION_AGENT[m[1].toLowerCase()]; if (a && !out.includes(a)) out.push(a); } return out; }
 function markMentions(html) { return html.replace(MENTION_RX, (s) => `<span class="mention">${s}</span>`); }
 function plain(t) { return `<div class="rich" dir="${dirOf(t)}" style="white-space:pre-wrap">${markMentions(esc(t))}</div>`; }
@@ -115,6 +120,7 @@ async function loadSessions() {
 async function loadHealth() {
   try { S.health = await api('/api/health'); } catch (_) {}
   try { S.appSt = await api('/api/settings'); } catch (_) {}
+  try { S.ds = await api('/api/deepseek'); } catch (_) {}
   try { S.limits = await api('/api/agents/limits'); } catch (_) {}
   renderHomeLists();
   if (!S.models) loadModels().then(() => { if (S.sess) scheduleRender(); });
@@ -677,7 +683,7 @@ function optionsHtml() {
   const o = S.newOpts || (S.newOpts = defaultOpts());
   return `<div class="options" id="optsPanel">
     <label>How they work together${selHtml('optMode', o.mode, [['auto', 'Auto (recommended)'], ['group', 'Group chat: everyone replies'], ['direct', 'One agent replies'], ['discussion', 'Discussion'], ['review', 'Independent review'], ['team', 'Split into workstreams']])}</label>
-    <label>Who writes the final answer${selHtml('optCoord', o.coordinator, [['auto', 'Auto'], ['claude', 'Claude'], ['codex', 'Codex'], ['agy', 'agy']])}</label>
+    <label>Who writes the final answer${selHtml('optCoord', o.coordinator, [['auto', 'Auto'], ['claude', 'Claude'], ['codex', 'Codex'], ['agy', 'agy'], ...(dsOk(null) && !o.sensitive ? [['deepseek', 'DeepSeek']] : [])])}</label>
     <label>Max rounds<input id="optRounds" type="number" min="1" max="99" placeholder="From your request, otherwise 2" value="${esc(o.rounds)}"></label>
     <label>Project${selHtml('optProject', o.project || '', [['', 'No project'], ...projects().map((x) => [x.name, x.name])])}</label>
     <label>Max calls per conversation<input id="optCap" type="number" min="1" max="80" placeholder="${esc((S.appSt && S.appSt.max_calls_hard) || 40)}" value="${esc(o.cap || '')}"></label>
@@ -1266,7 +1272,7 @@ function updateMentionPop() {
   const el = $('box'), pop = $('mentionPop');
   if (!el || !pop) return;
   const tok = mentionToken(el);
-  const pool = MENTION_PICK.filter(([a]) => !S.sess || participants().includes(a));
+  const pool = MENTION_PICK.filter(([a]) => (a === 'deepseek' ? dsOk(S.sess) : (!S.sess || participants().includes(a))));
   const items = tok ? pool.filter(([a, l, ar]) => !tok.q || a.startsWith(tok.q) || l.toLowerCase().startsWith(tok.q) || ar.startsWith(tok.q)) : [];
   MP.open = !!items.length; MP.items = items; MP.start = tok ? tok.start : -1; if (MP.idx >= items.length) MP.idx = 0;
   pop.hidden = !MP.open;
@@ -1793,6 +1799,11 @@ function seg(path, cur, opts, cls = '') { return `<span class="segc ${cls}" role
 function num(path, val, min, max, unit) {
   return `<span class="stepper"><button type="button" data-setstep="${path}|-1|${min}|${max}" aria-label="less">−</button><input type="number" min="${min}" max="${max}" value="${esc(val)}" data-set="${path}" data-num="1"><button type="button" data-setstep="${path}|1|${min}|${max}" aria-label="more">+</button>${unit ? `<em>${unit}</em>` : ''}</span>`;
 }
+function dsHelp() {
+  const d = S.ds || {};
+  const st = !d.installed ? 'Not installed on this computer.' : !d.key ? 'The key is not saved yet.' : 'Installed, and the key is saved.';
+  return `It works only when you call it by name (@DeepSeek) or pick it, in its own folder without full access, and it never joins a sensitive conversation or receives data that looks confidential. Its data goes to DeepSeek servers. ${st}`;
+}
 function renderSettings() {
   const v = $('vSettings'); if (!v || !S.set) return;
   const d = S.set.draft, vs = S.set.vs, hl = (S.health && S.health.agents) || {}, cat = S.models || {}, lim = S.limits || {}, ut = (S.set.usage && S.set.usage.today) || {};
@@ -1858,6 +1869,7 @@ function renderSettings() {
       ${sw('auto_join', d.auto_join !== false, 'All three in every conversation', 'Short messages go to the group chat.')}
       ${sw('chat_parallel_open', d.chat_parallel_open !== false, 'The open question is answered by everyone at once', 'Then a short reply round.')}
       ${sw('house_rules', d.house_rules !== false, 'My standing rules on every file', 'No em dash, the Arabic brand spelling, legacy grade codes flagged, the job title standards, and the Floward brand check on Word and PowerPoint. Agents are told these rules and every file version is checked.')}
+      ${sw('deepseek_enabled', !!d.deepseek_enabled, 'DeepSeek as a fourth agent', dsHelp())}
       <div class="set-row"><div class="set-txt"><b>Reply rounds in chat</b></div>${num('chat_reaction_turns', d.chat_reaction_turns ?? 2, 0, 6, 'Round')}</div>
       <div class="set-row"><div class="set-txt"><b>Simultaneous calls</b><span>Per conversation. Codex runs one call at a time across the whole app.</span></div>${num('max_parallel', d.max_parallel ?? 3, 1, 3, 'calls')}</div>
       <div class="set-row"><div class="set-txt"><b>Discussion length</b></div>${num('discussion_minutes', d.discussion_minutes ?? 3, 1, 15, 'minutes')}</div>
@@ -1892,7 +1904,7 @@ async function saveSettings() {
       voice_engine: d.voice_engine, voice_gemini_names: d.voice_gemini_names, voice_egyptian_tashkeel: d.voice_egyptian_tashkeel !== false, agent_models: d.agent_models,
       voices: Object.fromEntries(Object.entries(d.voices || {}).filter(([, x]) => x)), max_rounds: Number(d.max_rounds ?? 3), timeout_s: Math.round(Number(d.timeout_min || 10) * 60),
       confirm_calls: Number(d.confirm_calls ?? 8), max_calls_hard: Number(d.max_calls_hard ?? 40), approved_roots: d.approved_roots, projects: d.projects.filter((p) => (p.name || '').trim()).map(projOut),
-      roles: d.roles, web: d.web !== false, resume_sessions: d.resume_sessions !== false, auto_join: d.auto_join !== false,
+      roles: d.roles, deepseek_enabled: !!d.deepseek_enabled, web: d.web !== false, resume_sessions: d.resume_sessions !== false, auto_join: d.auto_join !== false,
       chat_parallel_open: d.chat_parallel_open !== false, chat_reaction_turns: Number(d.chat_reaction_turns ?? 2), max_parallel: Number(d.max_parallel ?? 3),
       discussion_minutes: Number(d.discussion_minutes ?? 3), discussion_max_turns: Number(d.discussion_max_turns ?? 12),
       mandate_max_rounds: Number(d.mandate_max_rounds ?? 6), mandate_minutes: Number(d.mandate_minutes ?? 30),
@@ -1900,6 +1912,7 @@ async function saveSettings() {
       allow_mcp: Object.fromEntries(AGENTS.map((a) => [a, lineList(d.allow_mcp[a])])) };
     await api('/api/settings', { method: 'PUT', body: JSON.stringify(body) });
     try { S.appSt = await api('/api/settings'); S.newOpts = null; } catch (_) {}
+    try { S.ds = await api('/api/deepseek'); } catch (_) {}
     toast('Settings saved'); await openSettings(S.set.section);
   } catch (e) { toast(e.message, true); }
 }

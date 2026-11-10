@@ -114,7 +114,7 @@ def clean_settings(d, session=False):
         st["web"] = bool(d["web"])
     if "resume_sessions" in d:
         st["resume_sessions"] = bool(d["resume_sessions"])
-    for k in ("auto_join", "chat_parallel_open", "house_rules"):        # 09-Nov: shown in Settings > Advanced
+    for k in ("auto_join", "chat_parallel_open", "house_rules", "deepseek_enabled"):   # Settings > Advanced (10-Nov: DeepSeek)
         if k in d:
             st[k] = bool(d[k])
     if "chat_reaction_turns" in d:
@@ -393,6 +393,12 @@ def get_settings():
     return load_settings()
 
 
+@app.get("/api/deepseek")
+def deepseek_info():
+    """10-Nov: the optional DeepSeek agent: installed, key saved (never the key itself), turned on, ready."""
+    return config.deepseek_status()
+
+
 @app.put("/api/settings")
 async def put_settings(request: Request):
     st = clean_settings(await request.json())
@@ -474,8 +480,13 @@ async def create_session(request: Request):
         raise HTTPException(400, "request is empty")
     mode = d.get("mode", "auto")
     coord = d.get("coordinator", "auto")
-    if mode not in ("auto", "group", "team", "review", "discussion", "direct") or coord not in ("auto", *config.AGENTS):
+    if mode not in ("auto", "group", "team", "review", "discussion", "direct") or coord not in ("auto", *config.ALL_AGENTS):
         raise HTTPException(400, "invalid mode or coordinator")
+    if coord in config.OPTIONAL_AGENTS or any(a in config.OPTIONAL_AGENTS for a in router.mentions(req)):
+        sens = bool(d.get("sensitive"))     # 10-Nov: DeepSeek never in a sensitive or memory-only conversation
+        why = config.deepseek_refusal(sens, (d.get("retention") or ("ephemeral" if sens else "persist")) == "ephemeral")
+        if why:
+            raise HTTPException(409, why)
     if mode == "direct" and coord == "auto":
         coord = "auto"
     st = clean_settings(d.get("settings") or {}, session=True)
@@ -889,8 +900,14 @@ async def post_message(sid: str, request: Request):
         raise HTTPException(404)
     target = d.get("target", "coordinator")
     kind = d.get("kind", "message")
-    if target not in ("coordinator", "all", *config.AGENTS) or kind not in ("message", "source", "correction", "constraint", "question", "note"):
+    if target not in ("coordinator", "all", *config.ALL_AGENTS) or kind not in ("message", "source", "correction", "constraint", "question", "note"):
         raise HTTPException(400, "invalid target or kind")
+    if kind != "note" and (target in config.OPTIONAL_AGENTS
+                           or any(a in config.OPTIONAL_AGENTS for a in router.mentions(d.get("text") or ""))):
+        ss = store.session(sid)
+        why = config.deepseek_refusal(bool(ss.get("sensitive")), ss.get("retention") == "ephemeral")
+        if why:
+            raise HTTPException(409, why)
     text = (d.get("text") or "").strip()
     if kind == "note":   # hold mode: saved in the conversation, NO agent is called; it goes out with the next real message
         if d.get("attachments"):

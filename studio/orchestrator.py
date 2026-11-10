@@ -461,6 +461,15 @@ class SessionRunner:
         self.wait_boundary()
         if getattr(self, "halted", None):
             raise Halted()
+        if agent in config.OPTIONAL_AGENTS:   # 10-Nov: DeepSeek only when turned on, never in a private conversation
+            why = config.deepseek_refusal(bool(self.s.get("sensitive")), self.s.get("retention") == "ephemeral")
+            if why:
+                self.ev("agent.unavailable", round=round, meta={"agent": agent, "to": None, "code": why, "note": {
+                    "deepseek_private": "DeepSeek does not take part in a sensitive or memory-only conversation",
+                    "deepseek_off": "DeepSeek is turned off in Settings",
+                    "deepseek_nokey": "DeepSeek has no saved key yet",
+                    "deepseek_missing": "DeepSeek is not installed on this computer"}[why] + "; nobody runs this part for it."})
+                return Result(None, agent, "blocked", "", {}, {"error": f"DeepSeek cannot take part ({why})"})
         lim = None if force else self.mgr.limited(agent)
         if lim and member:   # 09-Nov: a team member's step never moves to another provider behind its name
             self.ev("agent.unavailable", round=round, meta={"agent": agent, "until": lim["until"], "to": None,
@@ -566,8 +575,8 @@ class SessionRunner:
         else:
             brief_json = {k: v for k, v in brief_json.items() if v}
         perm = "full"   # Tarek 08-Nov: every call in every conversation has full access (no read-only turns)
-        if perm_override == "work":   # 09-Nov: arena comparison runs only: an isolated workspace, never shared files
-            perm = "work"
+        if perm_override == "work" or agent in config.OPTIONAL_AGENTS:   # arena runs (09-Nov) and DeepSeek (10-Nov):
+            perm = "work"                                                # an own folder only, never full access
         self.store.create_task(self.sid, task_id, agent, role, round, step_key, perm, b.get("version", 1),
                                state_rev=tstate["revision"])
         self.store.put_task_io(self.sid, task_id, brief=brief_json)
@@ -767,7 +776,7 @@ class SessionRunner:
         c = res.pr.get("consult") or {}
         target = (c.get("agent") or "").lower()
         q = (c.get("question") or "").strip()
-        if target not in config.AGENTS or target == res.agent or not q:
+        if target not in config.ALL_AGENTS or target == res.agent or not q:
             self.ev("consult.refused", task_id=res.task_id, meta={"reason": "invalid consult request", "requested": c})
             return res
         if self.call_count + 2 > self.settings().get("max_calls_hard", 40):
@@ -1013,7 +1022,7 @@ class SessionRunner:
             return
         t = text.lower().replace("/", "\\")
         marks = ["content.sqlite", "meta.sqlite", "\\deliverables\\", ".claude\\projects", ".codex\\sessions",
-                 "antigravity-cli\\conversations"] + [f"\\native\\{self.sid.lower()}\\{o}" for o in config.AGENTS if o != agent]
+                 "antigravity-cli\\conversations"] + [f"\\native\\{self.sid.lower()}\\{o}" for o in config.ALL_AGENTS if o != agent]
         hit = next((m for m in marks if m in t), None)
         if hit:
             self.independence_risk.append({"agent": agent, "task": task_id, "mark": hit})
@@ -1022,7 +1031,9 @@ class SessionRunner:
                             "work or histories are stored; round 1 is reported as not guaranteed independent"})
 
     # ------------------------------------------------------------------ quota hand-over and retries
-    SUBSTITUTES = {"agy": ["codex", "claude"], "codex": ["claude", "agy"], "claude": ["codex", "agy"]}
+    # nobody hands work TO DeepSeek (it is optional and never sees work it was not given by name)
+    SUBSTITUTES = {"agy": ["codex", "claude"], "codex": ["claude", "agy"], "claude": ["codex", "agy"],
+                   "deepseek": ["claude", "codex"]}
 
     def substitute(self, agent, role, avoid=()):
         """Who takes over a piece of work from an agent that is out of quota: a participant of this conversation that
@@ -1092,7 +1103,7 @@ class SessionRunner:
         if self.stopping:
             raise ValueError("the conversation is stopping; run it again once the stop is confirmed")
         agent = agent or t["agent"]
-        if agent not in config.AGENTS:
+        if agent not in config.ALL_AGENTS:
             raise ValueError("unknown agent")
         disp = next((e for e in self.store.events(self.sid) if e["type"] == "assignment.dispatched"
                      and e["task_id"] == task_id), None)
@@ -1784,7 +1795,7 @@ class SessionRunner:
            anonymously as A, B, C, in a fresh thread that does not hold its own draft, and lists what it took from each;
         3) the others check the merge against their own drafts; one revision when they object."""
         st = self.settings()
-        members = [m for m in members if m in config.AGENTS]
+        members = [m for m in members if m in config.ALL_AGENTS]
         k = sum(map(ord, prefix)) % len(members)                 # letters rotate from one request to the next
         order = members[k:] + members[:k]
         letter = {a: "ABCDE"[i] for i, a in enumerate(order)}
@@ -2084,7 +2095,7 @@ class SessionRunner:
                          "(codex: calculations, code, data; claude: writing, judgement, Microsoft 365; agy: images, review). "
                          "Do not do the workstreams yourself.", 1, "team-plan")
         ws = plan.pr.get("workstreams") if isinstance(plan.pr.get("workstreams"), list) else []
-        ws = [w for w in ws if isinstance(w, dict) and w.get("owner") in config.AGENTS and w.get("objective")][:4]
+        ws = [w for w in ws if isinstance(w, dict) and w.get("owner") in config.ALL_AGENTS and w.get("objective")][:4]
         rename = {}
         for i, w in enumerate(ws):  # the id is agent-controlled: never let it reach a task id or file name
             rename[str(w.get("id"))] = f"w{i + 1}"
@@ -2190,8 +2201,8 @@ class SessionRunner:
         for it in items:
             if it not in self.inbox:
                 continue
-            listed = ([a for a in it["target"].split(",") if a in config.AGENTS] if "," in it["target"] else
-                      mem if it["target"] == "all" else [it["target"]] if it["target"] in config.AGENTS else [])
+            listed = ([a for a in it["target"].split(",") if a in config.ALL_AGENTS] if "," in it["target"] else
+                      mem if it["target"] == "all" else [it["target"]] if it["target"] in config.ALL_AGENTS else [])
             if collab_request(it.get("text") or "", listed):   # one piece of work from several agents
                 self.answering = it
                 try:
@@ -2219,7 +2230,7 @@ class SessionRunner:
                 self.followup_everyone(it, mem, coord, group)
                 continue
             if "," in it["target"]:
-                listed = [a for a in it["target"].split(",") if a in config.AGENTS]
+                listed = [a for a in it["target"].split(",") if a in config.ALL_AGENTS]
                 self.followup_everyone(it, listed, coord, group)
                 continue
             target = coord if it["target"] in ("coordinator", "all") else it["target"]
@@ -2456,7 +2467,7 @@ class Manager:
             if "agy" not in route["members"]:
                 route["reasons"].append("agy is left out: it always keeps its own history, and this sensitive conversation "
                                         "has no authorization for that")
-        if mode == "direct" and coordinator in config.AGENTS:
+        if mode == "direct" and coordinator in config.ALL_AGENTS:
             route.update(pattern="direct", coordinator=coordinator, participants=[coordinator],
                          roles={coordinator: "executor"}, verifier=None)
         retention = retention or ("ephemeral" if sensitive else "persist")

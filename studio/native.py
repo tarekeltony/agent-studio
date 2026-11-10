@@ -24,12 +24,16 @@ WHERE = {
              "\"Agent Studio · <title>\" for conversations started since 01-Nov-2026, the request text before that).",
     "agy": "Antigravity CLI: type /resume inside agy (CLI tab), or open it by its id. agy names conversations itself "
            "from their content (Studio's title is not used), so look for the time shown here.",
+    "deepseek": "DeepSeek Harness, kept in AgentStudio/dsh-home/sessions under LOCALAPPDATA (Agent Studio's own copy of "
+                "dsh, not a terminal you open). It is continued from Agent Studio only.",
 }
 CONTINUATION = {
     "claude": "Studio continues it with plan mode and read-only tools passed again on every call (verified: writes stay blocked).",
     "codex": "Studio continues it with codex exec resume and sandbox_mode=read-only (verified: writes denied). Work mode: "
              "a new session per call.",
     "agy": "Studio continues it with --conversation in default headless mode (verified: writes auto-denied).",
+    "deepseek": "Studio continues it with dsh headless --session-id in the same folder, workspace-write sandbox (writes "
+                "confined to its folder; reads not confined on Windows).",
 }
 
 
@@ -54,6 +58,9 @@ def locate(agent, native_id):
     elif agent == "codex":
         hits = glob.glob(str(HOME / ".codex" / "sessions" / "*" / "*" / "*" / f"rollout-*{native_id}.jsonl"))
         hits += glob.glob(str(HOME / ".codex" / "archived_sessions" / f"*{native_id}*.jsonl"))
+    elif agent == "deepseek":
+        root = Path(os.environ.get("LOCALAPPDATA", str(HOME))) / "AgentStudio" / "dsh-home" / "sessions"
+        hits = glob.glob(str(root / "*" / f"session-{native_id}" / "session.*"))
     else:
         p = HOME / ".gemini" / "antigravity-cli" / "conversations" / f"{native_id}.db"
         hits = [str(p)] if p.exists() else []
@@ -77,6 +84,8 @@ def commands(agent, native_id):
                 "desktop": f"claude --desktop --resume {native_id}"}
     if agent == "codex":
         return {"open": f"codex resume {native_id}", "list": "codex resume --all --include-non-interactive"}
+    if agent == "deepseek":
+        return {}      # no terminal session to open: continued from Agent Studio only
     return {"open": f"agy --conversation {native_id}", "list": "agy, then type /resume"}
 
 

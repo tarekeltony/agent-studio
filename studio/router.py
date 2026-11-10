@@ -51,13 +51,15 @@ TEAM_ADDRESS = re.compile(r"\b(everyone|all of you|team|guys|keep going|carry on
 ROLE_OF_CAP = {"claude": "writer", "codex": "analyst", "agy": "designer"}
 DEFAULT_ROLES = {"writer": "claude", "analyst": "codex", "designer": "agy", "reviewer": "codex"}
 ROLE_LABEL = {"writer": "writer", "analyst": "analyst", "designer": "designer", "reviewer": "reviewer"}
-AGENT_NAMES = re.compile(r"\b(claude|codex|agy|antigravity)\b|كلود|كلاود|كودكس|كوديكس", re.I)
+AGENT_NAMES = re.compile(r"\b(claude|codex|agy|antigravity|deepseek)\b|كلود|كلاود|كودكس|كوديكس|ديب ?سيك", re.I)
 
 
-# @mentions: Latin or Arabic spelling, any case. Order of first appearance is kept.
-MENTION = re.compile(r"@(claude|codex|agy|antigravity|كلود|كلاود|كودكس|كوديكس)", re.I)
-MENTION_AGENT = {"claude": "claude", "codex": "codex", "agy": "agy", "antigravity": "agy",
-                 "كلود": "claude", "كلاود": "claude", "كودكس": "codex", "كوديكس": "codex"}
+# @mentions: Latin or Arabic spelling, any case. Order of first appearance is kept. DeepSeek (10-Nov) is optional: a
+# mention reaches it only when it may take part (the server and SessionRunner.call check, config.deepseek_refusal).
+MENTION = re.compile(r"@(claude|codex|agy|antigravity|deepseek|كلود|كلاود|كودكس|كوديكس|ديب ?سيك)", re.I)
+MENTION_AGENT = {"claude": "claude", "codex": "codex", "agy": "agy", "antigravity": "agy", "deepseek": "deepseek",
+                 "كلود": "claude", "كلاود": "claude", "كودكس": "codex", "كوديكس": "codex", "ديب سيك": "deepseek",
+                 "ديبسيك": "deepseek"}
 
 
 def mentions(text):
@@ -85,6 +87,8 @@ def members(route, sensitive=False, native_auth=""):
     used. Older sessions have no stored list: with auto_join they get all three. agy cannot run without keeping its own
     history, so a sensitive conversation without written authorization for that leaves agy out."""
     m = list(route.get("members") or config.AGENTS)
+    if sensitive:      # 10-Nov: DeepSeek never in a sensitive conversation
+        m = [a for a in m if a not in config.OPTIONAL_AGENTS]
     if sensitive and not native_auth:
         m = [a for a in m if a != "agy"]
     elif "agy" not in m and any("agy is left out" in r for r in route.get("reasons") or []):
@@ -164,7 +168,7 @@ def decide(request, attachments=(), mode="auto", coordinator="auto", constraints
         reasons.append(f"mode chosen by you: {pattern}")
 
     # coordinator
-    if coordinator in config.AGENTS:
+    if coordinator in config.ALL_AGENTS:
         coord = coordinator
         reasons.append(f"coordinator chosen by you: {config.AGENT_LABEL[coord]}")
     else:
@@ -183,7 +187,7 @@ def decide(request, attachments=(), mode="auto", coordinator="auto", constraints
             if cap else "the writer role: judgement, writing and integration"))
 
     named_by_at = mentions(request)
-    if named_by_at and mode == "auto" and pattern in ("group", "direct", "handoff") and coordinator not in config.AGENTS:
+    if named_by_at and mode == "auto" and pattern in ("group", "direct", "handoff") and coordinator not in config.ALL_AGENTS:
         # "@Codex ..." in the first message: only the mentioned agent(s) answer; the others stay in the conversation
         coord = named_by_at[0]
         pattern = "group" if len(named_by_at) > 1 else "direct"
@@ -192,7 +196,7 @@ def decide(request, attachments=(), mode="auto", coordinator="auto", constraints
     others = [a for a in config.AGENTS if a != coord]
     consequential = bool(CONSEQUENTIAL.search(text))
     if pattern == "group":
-        participants = [a for a in config.AGENTS if a in named_by_at] if len(named_by_at) > 1 and mode == "auto" \
+        participants = [a for a in config.ALL_AGENTS if a in named_by_at] if len(named_by_at) > 1 and mode == "auto" \
             else list(config.AGENTS)
         roles = {a: "group member (answers for itself)" for a in participants}
     elif pattern == "direct":
@@ -232,7 +236,8 @@ def decide(request, attachments=(), mode="auto", coordinator="auto", constraints
     if auto_join:
         reasons.append("Claude, Codex and agy are all in this conversation: a message to Everyone reaches each of them")
     return {"pattern": pattern, "coordinator": coord, "participants": participants, "roles": roles,
-            "members": list(config.AGENTS) if auto_join else list(participants),
+            "members": (list(config.AGENTS) + [a for a in participants if a in config.OPTIONAL_AGENTS]) if auto_join
+                       else list(participants),
             "verifier": verifier, "reasons": reasons, "capability_hits": hits, "consequential": consequential,
             "plan": pl, "rounds": rounds}
 
