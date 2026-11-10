@@ -21,6 +21,7 @@ EFFORTS = ["low", "medium", "high", "xhigh", "max"]
 MODEL_RX = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:\-]{0,63}$")
 NOWIN = 0x08000000
 _agy = {"models": None, "at": 0.0, "error": "", "loading": False}
+_ds = {"models": None, "at": 0.0, "error": "", "loading": False}
 _lock = threading.Lock()
 
 
@@ -105,10 +106,41 @@ def _agy_entry():
             "source": "agy models"}
 
 
+def _load_deepseek():
+    """10-Nov: DeepSeek's own model list for Tarek's key (GET api.deepseek.com/models), through ask_peer so the key stays
+    in that one process."""
+    import sys
+    try:
+        r = subprocess.run([sys.executable, "-I", str(config.ASK_PEER), "--deepseek-models"], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=40, creationflags=NOWIN)
+        d = json.loads(r.stdout or "{}")
+        ms = [m for m in d.get("models") or [] if isinstance(m, dict) and MODEL_RX.match(str(m.get("id") or ""))]
+        with _lock:
+            _ds.update(models=ms, at=time.time(), error=d.get("error") or ("" if ms else "DeepSeek listed no models"),
+                       loading=False)
+    except Exception as ex:
+        with _lock:
+            _ds.update(error=f"{type(ex).__name__}", loading=False, at=time.time())
+
+
+def _deepseek_entry():
+    with _lock:
+        stale = _ds["models"] is None or time.time() - _ds["at"] > 3600
+        if stale and not _ds["loading"] and os.environ.get("STUDIO_TEST_FIXTURES") != "1" and config.DEEPSEEK_KEY_FILE.is_file():
+            _ds["loading"] = True
+            threading.Thread(target=_load_deepseek, daemon=True).start()
+        models, loading, err = _ds["models"] or [], _ds["loading"], _ds["error"]
+    efforts = sorted({e for m in models for e in m.get("efforts") or []}, key=EFFORTS.index) or ["low", "high", "max"]
+    return {"own_model": "deepseek-flash", "own_effort": "high", "models": models, "loading": loading and not models,
+            "error": err, "efforts": efforts, "default_model": "deepseek-flash", "default_effort": "high",
+            "source": "api.deepseek.com/models (your key)"}
+
+
 def catalog():
-    return {"claude": _claude(), "codex": _codex(), "agy": _agy_entry()}
+    return {"claude": _claude(), "codex": _codex(), "agy": _agy_entry(), "deepseek": _deepseek_entry()}
 
 
 def warm():
-    """Start the slow agy listing early (at service start) so the Settings screen does not wait for it."""
+    """Start the slow agy (and DeepSeek, 10-Nov) listings early (at service start) so Settings does not wait for them."""
     _agy_entry()
+    _deepseek_entry()

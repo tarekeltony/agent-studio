@@ -776,7 +776,7 @@ class SessionRunner:
         c = res.pr.get("consult") or {}
         target = (c.get("agent") or "").lower()
         q = (c.get("question") or "").strip()
-        if target not in config.AGENTS or target == res.agent or not q:   # nobody consults DeepSeek on its own (10-Nov)
+        if target not in self.members_now() or target == res.agent or not q:   # members only (DeepSeek when it is one)
             self.ev("consult.refused", task_id=res.task_id, meta={"reason": "invalid consult request", "requested": c})
             return res
         if self.call_count + 2 > self.settings().get("max_calls_hard", 40):
@@ -1447,14 +1447,31 @@ class SessionRunner:
         r = self.call(a, "executor (direct)", "response", "Complete the session request below.", 1, "direct", allow_consult=False)
         self.set_final(r, "direct answer")
 
-    GROUP_NOTE = ("You are in a live group chat in Agent Studio with Tarek and the two other AI agents (Claude, Codex, "
-                  "agy). Talk like colleagues and friends in a real conversation, not like a report: reply to what was "
-                  "JUST said (agree, push back, add something new, or ask someone a question) and address people by "
-                  "name; 2 to 4 short sentences; no headings, bullet lists or tables unless Tarek asks; never repeat "
-                  "what someone already said; never say you cannot see or reach the others: the transcript below IS "
-                  "the conversation. Reply in Tarek's language (Egyptian Arabic when he writes Egyptian Arabic); in "
-                  "Arabic his name is spelled طارق. Add to your peer-result block \"next\": who should speak next "
-                  "(\"claude\", \"codex\", \"agy\" or \"tarek\").")
+    # who is who, so the agents know each other (Tarek, 10-Nov); a member that is not in the conversation is not listed
+    ROSTER = {"claude": "Claude (Anthropic): writing, judgement, Microsoft 365",
+              "codex": "Codex (OpenAI): calculations, code, data",
+              "agy": "agy (Google Gemini): images, design, review",
+              "deepseek": "DeepSeek (DeepSeek V4, a different model family that often sees things differently): "
+                          "reasoning, numbers and code, very long material; it works only in its own folder, without "
+                          "web search or a shell"}
+
+    def members_now(self):
+        s = self.s
+        return router.members(s.get("routing") or {}, bool(s.get("sensitive")), config.native_auth(s.get("settings")),
+                              s.get("retention") == "ephemeral")
+
+    @property
+    def GROUP_NOTE(self):
+        mem = self.members_now()
+        return ("You are in a live group chat in Agent Studio with Tarek and the other AI agents. Who is who: "
+                + "; ".join(self.ROSTER[a] for a in mem if a in self.ROSTER) + ". "
+                "Talk like colleagues and friends in a real conversation, not like a report: reply to what was "
+                "JUST said (agree, push back, add something new, or ask someone a question) and address people by "
+                "name; 2 to 4 short sentences; no headings, bullet lists or tables unless Tarek asks; never repeat "
+                "what someone already said; a different view is welcome when you have one; never say you cannot see "
+                "or reach the others: the transcript below IS the conversation. Reply in Tarek's language (Egyptian "
+                "Arabic when he writes Egyptian Arabic); in Arabic his name is spelled طارق. Add to your peer-result "
+                "block \"next\": who should speak next (" + ", ".join(f'"{a}"' for a in mem) + ' or "tarek").')
 
     def transcript(self, limit=16, per=900):
         """The conversation so far, every speaker, latest last (ids and content of this session only)."""
@@ -2089,10 +2106,11 @@ class SessionRunner:
         avail = ", ".join(route["participants"])
         plan = self.call(coord, "coordinator (planning)", "assignment",
                          "Split the session request into 2 to 4 bounded workstreams. Add to your peer-result block: "
-                         "\"workstreams\": [{\"id\": \"w1\", \"owner\": \"claude|codex|agy\", \"objective\": \"...\", "
+                         "\"workstreams\": [{\"id\": \"w1\", \"owner\": \"one of the available owners\", \"objective\": \"...\", "
                          "\"acceptance\": \"...\", \"depends_on\": [\"ids of workstreams whose result this one needs; "
                          f"empty when independent\"]}}]. Available owners: {avail}. Choose owners by capability "
-                         "(codex: calculations, code, data; claude: writing, judgement, Microsoft 365; agy: images, review). "
+                         "(codex: calculations, code, data; claude: writing, judgement, Microsoft 365; agy: images, review; deepseek, "
+                         "when available: reasoning, numbers and code, very long material, an independent second view). "
                          "Do not do the workstreams yourself.", 1, "team-plan")
         ws = plan.pr.get("workstreams") if isinstance(plan.pr.get("workstreams"), list) else []
         ws = [w for w in ws if isinstance(w, dict) and w.get("owner") in (config.AGENTS + [a for a in (route.get("participants") or []) if a in config.OPTIONAL_AGENTS])
@@ -2197,7 +2215,7 @@ class SessionRunner:
         coord = self.s["coordinator"]
         route = self.s.get("routing") or {}
         group = route.get("pattern") == "group"
-        mem = router.members(route, bool(self.s.get("sensitive")), config.native_auth(self.s.get("settings")))
+        mem = self.members_now()
         chat = route.get("pattern") in ("group", "direct")
         for it in items:
             if it not in self.inbox:
@@ -2459,7 +2477,8 @@ class Manager:
         st = copy.deepcopy({**config.DEFAULT_SETTINGS, **(settings or {})})
         route = router.decide(request, attachments, mode, coordinator, constraints, acceptance,
                               auto_join=bool(st.get("auto_join", True)),
-                              unavailable=[a for a in config.AGENTS if self.limited(a)], roles=st.get("roles"))
+                              unavailable=[a for a in config.ALL_AGENTS if self.limited(a)], roles=st.get("roles"),
+                              private=bool(sensitive) or retention == "ephemeral")
         if sensitive and not config.native_auth(st):
             route["members"] = router.members(route, True, "")
             if route["pattern"] == "group":

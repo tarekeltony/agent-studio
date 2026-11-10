@@ -63,7 +63,7 @@ DEFAULT_SETTINGS = {
     "approved_roots": [],       # extra folders whose files may be attached by path
     # per agent: "" = the agent's own default. A conversation's own choice wins over these app-wide defaults.
     "agent_models": {"claude": {"model": "", "effort": ""}, "codex": {"model": "", "effort": ""},
-                     "agy": {"model": "", "effort": ""}},
+                     "agy": {"model": "", "effort": ""}, "deepseek": {"model": "", "effort": ""}},
     "voices": {"claude": "c1", "codex": "x1", "agy": "a1"},   # chosen voice per agent (see studio/voice.py)
     # spoken replies: Gemini adds Egyptian-colloquial diacritics before speech (words unchanged; never for sensitive
     # conversations). Key: GEMINI_API_KEY in the environment or in the TV assistant's .env (Tarek, 02-Nov-2026)

@@ -1768,7 +1768,7 @@ async function openSettings(section) {
   const [st, , vs, u] = await Promise.all([api('/api/settings').catch(() => ({})), loadModels(), api('/api/voice/status').catch(() => null), api('/api/usage').catch(() => null)]);
   try { S.health = await api('/api/health'); } catch (_) {}
   const draft = JSON.parse(JSON.stringify(st));
-  draft.agent_models = draft.agent_models || {}; AGENTS.forEach((a) => (draft.agent_models[a] = { model: '', effort: '', ...(draft.agent_models[a] || {}) }));
+  draft.agent_models = draft.agent_models || {}; [...AGENTS, 'deepseek'].forEach((a) => (draft.agent_models[a] = { model: '', effort: '', ...(draft.agent_models[a] || {}) }));
   draft.timeout_min = Math.round((st.timeout_s ?? 600) / 60);
   draft.voices = draft.voices || (vs && vs.chosen) || {};
   draft.voice_gemini_names = draft.voice_gemini_names || (vs && vs.gemini_names) || {};
@@ -1811,13 +1811,15 @@ function renderSettings() {
     const list = c.models || [], known = !m.model || list.some((x) => x.id === m.model);
     const mo = [['', `الافتراضي (${c.own_model || c.default_model || 'بتاع الـ agent'})`], ...(known ? [] : [[m.model, m.model]]), ...list.map((x) => [x.id, x.label])];
     const efforts = c.efforts || ['low', 'medium', 'high', 'xhigh', 'max'];
-    const state = !S.health ? ['mute', 'بيتأكد…'] : !h.cli_found ? ['bad', 'مش متسطّب'] : lim[a] ? ['warn', 'خلص حده لحد ' + new Date(lim[a].until * 1000).toLocaleString('ar-EG', { weekday: 'short', hour: '2-digit', minute: '2-digit' })] : ['ok', 'جاهز'];
+    const ds = a === 'deepseek' ? (S.ds || {}) : null;   // 10-Nov: DeepSeek's state comes from /api/deepseek
+    const state = ds ? (!ds.installed ? ['bad', 'مش متسطّب'] : !ds.key ? ['bad', 'من غير مفتاح'] : !ds.enabled ? ['mute', 'مقفول'] : ['ok', 'جاهز'])
+      : !S.health ? ['mute', 'بيتأكد…'] : !h.cli_found ? ['bad', 'مش متسطّب'] : lim[a] ? ['warn', 'خلص حده لحد ' + new Date(lim[a].until * 1000).toLocaleString('ar-EG', { weekday: 'short', hour: '2-digit', minute: '2-digit' })] : ['ok', 'جاهز'];
     const ver = String(h.version || '').match(/\d+(\.\d+)+/);
     return `<article class="acard"><header>${av(a)}<div><b>${LABEL[a]}</b><span class="mono" dir="ltr" title="${esc(h.version || '')}">${ver ? 'v' + ver[0] : ''}</span></div>
         <span class="pill ${state[0]}">${esc(state[1])}</span></header>
       <label class="fld">الموديل${selHtml('setModel_' + a, m.model || '', mo).replace('<select ', `<select data-set="agent_models.${a}.model" `)}</label>
       <div class="fld">الـ effort ${seg(`agent_models.${a}.effort`, m.effort || '', [['', 'الافتراضي'], ...efforts.map((e) => [e, EFFORT_AR[e] || e])], 'grid3')}</div>
-      <footer><p class="hint2">${ut[a] ? `النهارده: ${esc(nAr(ut[a].calls, 'مكالمة واحدة', 'مكالمتين', 'مكالمات', 'مكالمة'))} · ${dur(ut[a].seconds)}` : 'مفيش مكالمات النهارده'}</p><button type="button" class="tbtn" data-check="${a}" title="بيعمل مكالمة صغيرة حقيقية">جرّب الاتصال</button></footer></article>`;
+      <footer><p class="hint2">${ut[a] ? `النهارده: ${esc(nAr(ut[a].calls, 'مكالمة واحدة', 'مكالمتين', 'مكالمات', 'مكالمة'))} · ${dur(ut[a].seconds)}` : 'مفيش مكالمات النهارده'}</p>${ds ? '' : `<button type="button" class="tbtn" data-check="${a}" title="بيعمل مكالمة صغيرة حقيقية">جرّب الاتصال</button>`}</footer></article>`;
   };
   const voiceBlock = !vs ? '<p class="sub">مقدرتش أقرا حالة الصوت.</p>' : `
     <div class="set-row"><div class="set-txt"><b>مين يقول الردود</b><span>Gemini أطبع في المصري؛ VoiceStudio على الجهاز ومن غير نت.</span></div>${seg('voice_engine', d.voice_engine, [['gemini', 'Gemini'], ['local', 'VoiceStudio']])}</div>
@@ -1829,7 +1831,7 @@ function renderSettings() {
       <div class="fld">صوت VoiceStudio${(vs.candidates[a] || []).map((c) => `<label class="radio"><input type="radio" name="voice_${a}" value="${c.id}" data-set="voices.${a}"${d.voices[a] === c.id ? ' checked' : ''}> ${esc(c.label)} <button class="lnk" data-voice-play="${a}|${c.id}" type="button">▶</button> <button class="lnk" data-voice-redo="${a}|${c.id}" type="button">تسجيلة جديدة</button></label>`).join('') || ' <span class="sub">مفيش</span>'}</div></div>`).join('')}</div>`;
   const tpls = userTemplates();
   const sections = {
-    agents: `<p class="lead2">الموديل والـ effort هنا بيطبّقوا على كل المحادثات، إلا لو محادثة اختارت لنفسها. effort أقل = أسرع، وأعلى = بيفكر أكتر.</p><div class="agrid">${AGENTS.map(agentCard).join('')}</div>`,
+    agents: `<p class="lead2">الموديل والـ effort هنا بيطبّقوا على كل المحادثات، إلا لو محادثة اختارت لنفسها. effort أقل = أسرع، وأعلى = بيفكر أكتر.</p><div class="agrid">${[...AGENTS, ...(S.ds && S.ds.installed ? ['deepseek'] : [])].map(agentCard).join('')}</div>`,
     speed: `${sw('voice_fast_replies', d.voice_fast_replies !== false, 'ردود أسرع وإنت بتتكلم', 'في وضع الكلام: Claude على Sonnet وCodex على gpt-6-luna بـ effort منخفض.')}
       ${sw('chat_fast_replies', d.chat_fast_replies !== false, 'ردود أسرع في الدردشة الجماعية', 'agy بـ effort منخفض في الدردشة (قسنا 05-Nov: 120 لـ 161 ثانية للرد على High). مهام الشغل بتفضل بالـ effort بتاعها.')}
       <div class="tip2">تقدر كمان تختار سريع / عادي / عميق لكل محادثة من تحت خانة الكتابة، أو تبعت أي طلب تنفيذ «كشغل متقسم».</div>`,
@@ -1861,11 +1863,11 @@ function renderSettings() {
       <div class="set-row"><div class="set-txt"><b>الواجهة اللي البرنامج يفتح عليها</b><span>تقدر تبدّل في أي وقت من زرار «الواجهة القديمة».</span></div>${seg('_ui', (() => { try { return localStorage.getItem('as.ui') === 'classic' ? 'classic' : 'v2'; } catch (_) { return 'v2'; } })(), [['v2', 'الجديدة'], ['classic', 'القديمة']])}</div>
       <div class="set-row"><div class="set-txt"><b>إشعارات على الكمبيوتر</b><span>لما الشغل يخلص، أو يحتاج قرارك، أو agent يعلق.</span></div><button type="button" class="switch" role="switch" aria-checked="${!!S.notify}" data-act="notify" aria-label="الإشعارات"><i></i></button></div>`,
     roles: `<p class="lead2">التوزيع التلقائي بيطلب دور، وهنا بتحدد مين بيقوم بيه. لو الـ agent ده مش متاح، البرنامج بيختار غيره ويقولك ليه.</p>
-      ${[['writer', 'الكتابة والصياغة'], ['analyst', 'الأرقام والتحليل والكود'], ['designer', 'التصميم والصور'], ['reviewer', 'المراجعة المستقلة']].map(([r, l]) => `<div class="set-row"><div class="set-txt"><b>${l}</b></div>${seg(`roles.${r}`, d.roles[r], AGENTS.map((a) => [a, LABEL[a]]))}</div>`).join('')}
+      ${[['writer', 'الكتابة والصياغة'], ['analyst', 'الأرقام والتحليل والكود'], ['designer', 'التصميم والصور'], ['reviewer', 'المراجعة المستقلة']].map(([r, l]) => `<div class="set-row"><div class="set-txt"><b>${l}</b></div>${seg(`roles.${r}`, d.roles[r], [...AGENTS, ...(S.ds && S.ds.ready ? ['deepseek'] : [])].map((a) => [a, LABEL[a]]))}</div>`).join('')}
       <div class="set-row"><div class="set-txt"><b>فرق بتبنيها بنفسك</b><span>ملفات agents بأدوار وموديلات وأدوات، وفرق بهيكل وخطوات شغل بتتنفذ فعلًا.</span></div><button class="tbtn" type="button" data-act="openteams">افتح الفرق</button></div>`,
     advanced: `${sw('web', d.web !== false, 'بحث الويب للـ agents', 'المشروع يقدر يقفله لمحادثاته.')}
       ${sw('resume_sessions', d.resume_sessions !== false, 'الـ agent يكمّل نفس جلسته', 'Claude وagy بيكمّلوا جلستهم في نفس المحادثة لما ينفع؛ Codex دايمًا بيبدأ جلسة جديدة.')}
-      ${sw('auto_join', d.auto_join !== false, 'التلاتة في كل محادثة', 'الرسايل القصيرة بتروح للدردشة الجماعية.')}
+      ${sw('auto_join', d.auto_join !== false, 'كل الـ agents في كل محادثة', 'الرسايل القصيرة بتروح للدردشة الجماعية. DeepSeek معاهم لما يكون شغال، إلا في المحادثات الحساسة.')}
       ${sw('chat_parallel_open', d.chat_parallel_open !== false, 'السؤال المفتوح يتجاوب من الكل مرة واحدة', 'وبعدين جولة رد قصيرة.')}
       ${sw('house_rules', d.house_rules !== false, 'قواعدي الثابتة على كل ملف', 'من غير em-dash، و«فلاورد» مش «فلورد»، والأكواد القديمة للدرجات تتعلّم عليها، ومعايير المسميات، وفحص هوية فلاورد على Word وPowerPoint. بتتقال للـ agents وبتتفحص على كل نسخة ملف.')}
       ${sw('deepseek_enabled', !!d.deepseek_enabled, 'DeepSeek كـ agent رابع', dsHelp())}
