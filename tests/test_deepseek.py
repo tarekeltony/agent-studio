@@ -55,3 +55,12 @@ def test_when_ready_it_runs_in_its_own_folder_never_full_access(monkeypatch):
 def test_the_status_endpoint_never_returns_the_key():
     st = c.get("/api/deepseek", headers=H).json()
     assert set(st) == {"installed", "key", "enabled", "ready"} and all(isinstance(v, bool) for v in st.values())
+
+
+def test_other_agents_cannot_bring_deepseek_in_and_its_name_is_known():
+    """10-Nov security review: a consult request or a team plan cannot hand work to DeepSeek on their own."""
+    from studio import orchestrator as O
+    assert O.AGENT_NAME["deepseek"].search("next, DeepSeek please") and O.AGENT_NAME["deepseek"].search("ديب سيك يكمل")
+    src = (config.ROOT / "studio" / "orchestrator.py").read_text(encoding="utf-8")
+    assert "if target not in config.AGENTS or target == res.agent" in src
+    assert 'w.get("owner") in (config.AGENTS + [a for a in (route.get("participants") or []) if a in config.OPTIONAL_AGENTS])' in src

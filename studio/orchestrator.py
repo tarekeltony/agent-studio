@@ -98,7 +98,7 @@ OPEN_QUESTION = re.compile(r"(رأيكم|رايكم|ايه رأي|إيه رأي|
                            r"any ideas|suggestions\?)", re.I)
 # an agent addressed by name in another agent's reply (Latin or Arabic spelling)
 AGENT_NAME = {"claude": re.compile(r"\bclaude\b|كلود", re.I), "codex": re.compile(r"\bcodex\b|كودكس|كوديكس", re.I),
-              "agy": re.compile(r"\bagy\b", re.I)}
+              "agy": re.compile(r"\bagy\b", re.I), "deepseek": re.compile(r"\bdeepseek\b|ديب ?سيك", re.I)}
 # Tarek asks several agents for ONE piece of work ("اشتركوا مع بعض واعملولي ملف فيه مقارنة"). Imperative forms only, with an
 # optional و/ف prefix, so everyday words (حضرتك، سواء، هنعمل) never trigger it.
 _PRE = r"(?<![\w])(?:و|ف)?"
@@ -776,7 +776,7 @@ class SessionRunner:
         c = res.pr.get("consult") or {}
         target = (c.get("agent") or "").lower()
         q = (c.get("question") or "").strip()
-        if target not in config.ALL_AGENTS or target == res.agent or not q:
+        if target not in config.AGENTS or target == res.agent or not q:   # nobody consults DeepSeek on its own (10-Nov)
             self.ev("consult.refused", task_id=res.task_id, meta={"reason": "invalid consult request", "requested": c})
             return res
         if self.call_count + 2 > self.settings().get("max_calls_hard", 40):
@@ -2095,7 +2095,8 @@ class SessionRunner:
                          "(codex: calculations, code, data; claude: writing, judgement, Microsoft 365; agy: images, review). "
                          "Do not do the workstreams yourself.", 1, "team-plan")
         ws = plan.pr.get("workstreams") if isinstance(plan.pr.get("workstreams"), list) else []
-        ws = [w for w in ws if isinstance(w, dict) and w.get("owner") in config.ALL_AGENTS and w.get("objective")][:4]
+        ws = [w for w in ws if isinstance(w, dict) and w.get("owner") in (config.AGENTS + [a for a in (route.get("participants") or []) if a in config.OPTIONAL_AGENTS])
+              and w.get("objective")][:4]   # 10-Nov: DeepSeek owns a workstream only when Tarek brought it in
         rename = {}
         for i, w in enumerate(ws):  # the id is agent-controlled: never let it reach a task id or file name
             rename[str(w.get("id"))] = f"w{i + 1}"
