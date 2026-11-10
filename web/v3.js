@@ -547,10 +547,11 @@ function renderHome() {
   $('homeHello').textContent = greet();
   renderNewBox(); renderHomeBody();
 }
-function cleanTitle(t) { return String(t || '').replace(/^\s*#+\s*/, '').replace(/\*\*|__|`/g, '').replace(/\s+/g, ' ').trim() || 'محادثة'; }
+function cleanTitle(t) { return String(t || '').replace(/^\s*#+\s*/, '').replace(/\*+|__|`/g, '').replace(/\s+/g, ' ').trim() || 'محادثة'; }
 function sortSessions(list) { return list.slice().sort((a, b) => (b.updated || b.created) - (a.updated || a.created)); }
 function statusCls(s) { return ACTIVE.includes(s.status) ? (['awaiting_confirmation', 'paused'].includes(s.status) ? 'warn' : 'run') : statusWord(s)[1] === 'bad' ? 'bad' : statusWord(s)[1] === 'warn' ? 'warn' : 'ok'; }
-function needRows(ib) {
+function needRows(ib) { return needRows0(ib).map((r) => ({ ...r, t: cleanTitle(r.t) })); }   // 10-Nov: no markdown marks
+function needRows0(ib) {
   const WS = { awaiting_confirmation: 'مستنية تأكيدك قبل ما تبدأ', paused: 'متوقفة مؤقتًا', interrupted: 'اتقطعت لما البرنامج اتقفل' };
   if (ib.decisions) return [   // 09-Nov: decisions first; a failure the system handles itself is not a decision
     ...ib.decisions.map((d) => ({ cls: 'w', ic: '?', t: d.kind === 'proposal' ? (d.title || 'اقتراح') : (d.title || 'محادثة'), s: DEC_WORD[d.kind] || d.why || '', open: `${d.session_id}|props` })),
