@@ -732,3 +732,9 @@ label.chk { display: flex; gap: 6px; align-items: center; }
 .toolsteps .tech { display: block; font-family: ui-monospace, Consolas, monospace; font-size: var(--fs-xs); color: var(--ink-3);
   overflow-wrap: anywhere; text-align: start; margin-top: 1px; }
 .livesteps ol { margin: 6px 0 0; padding-inline-start: 20px; display: grid; gap: 4px; }
+
+/* 10-Nov: What the team knows: a formatted task that opens on demand, new items marked */
+.kreq { line-height: 1.7; overflow-wrap: anywhere; }
+.kreq.clamp { max-height: 7.2em; overflow: hidden; -webkit-mask-image: linear-gradient(to bottom, #000 60%, transparent); mask-image: linear-gradient(to bottom, #000 60%, transparent); }
+.kreq > :first-child { margin-top: 0; }
+.klist li.kn.new { border-color: var(--accent); }

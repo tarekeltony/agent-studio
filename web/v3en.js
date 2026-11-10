@@ -1129,7 +1129,7 @@ function askHead(c, total) {
   const text = String(u.text || '');
   const long = text.length > 700 && !S.askFull.has(c.key);
   return `<div class="chap-n">Chapter ${c.n}<span class="when">${esc(clock(u.ts))}${u.brief ? ' · Original request' : ''}</span>${tog}</div>
-    <div class="ask-h${long && isOpen ? ' long' : ''}" dir="${dirOf(text)}"${u.seq ? ` id="e${u.seq}"` : ''}>${markMentions(esc(text))}</div>
+    <div class="ask-h${long && isOpen ? ' long' : ''}" dir="${dirOf(text)}"${u.seq ? ` id="e${u.seq}"` : ''}>${markMentions(esc(text)).replace(/\*\*([^*\n]+?)\*\*/g, '<b>$1</b>')}</div>
     ${isOpen ? `<div class="ask-m"><span>You → ${esc(to)}</span>${deliv}${ref ? `<button class="lnk" type="button" data-jump="${ref.seq}">Revision of reply from ${esc(LABEL[ref.sender] || ref.sender)}</button>` : ''}${u.carries ? `<span>plus ${u.carries} notes</span>` : ''}${(u.atts || []).length ? `<span>Attachments: ${u.atts.map((a) => esc(a.name)).join(', ')}</span>` : ''}${long ? `<button class="lnk" type="button" data-askfull="${esc(c.key)}">Show full request</button>` : ''}<button class="lnk" type="button" data-branch="${esc(u.seq || '')}">Explore an alternative from here</button></div>` : ''}`;
 }
 function contrib(it) {
@@ -1637,6 +1637,12 @@ async function loadBranches() {
   const sid = S.sid;
   try { const d = await api(`/api/sessions/${sid}/branches`); if (S.sid === sid) { S.branches = { sid, d }; renderWs(true); } } catch (_) {}
 }
+const KNOW_BASE = {};
+function knowBase(sid, rev) {
+  if (!(sid in KNOW_BASE)) KNOW_BASE[sid] = Number(pref('knowSeen.' + sid) || 0);
+  pref('knowSeen.' + sid, String(rev || 0));
+  return KNOW_BASE[sid];
+}
 function knowTab(s) {
   if (!S.know || S.know.sid !== s.id) { loadKnow(); return '<p class="sub">Loading what the team knows…</p>'; }
   if (S.know.seq !== S.lastSeq) loadKnow();
@@ -1645,30 +1651,36 @@ function knowTab(s) {
   const o = d.objective || {};
   const ins = d.instructions || [];
   const live = ins.filter((i) => i.status === 'active'), gone = ins.filter((i) => i.status !== 'active');
+  const base = knowBase(s.id, d.revision), isNew = (seq) => !!base && Number(seq) > base;
   const item = (i) => {
     const tag = i.inherited ? 'from the main path' : i.correction ? 'correction' : i.standing ? 'standing' : i.kind === 'note' ? 'notes' : 'instruction';
     const acts = i.inherited ? '' : i.status === 'active'
       ? `<button class="lnk" type="button" data-know="${i.seq}|withdraw">Withdraw</button><button class="lnk" type="button" data-know="${i.seq}|standing">${i.standing ? 'Not standing' : 'Make it standing'}</button><button class="lnk" type="button" data-know="${i.seq}|edit">Edit wording</button>`
       : `<button class="lnk" type="button" data-know="${i.seq}|restore">Restore</button>`;
-    return `<li class="kn ${esc(i.status)}"><span class="badge ${i.correction ? 'warn' : 'mute'}">${esc(tag)}</span>${i.hint ? '<span class="badge mute" title="The wording looks like a correction; Agent Studio never cancels anything on its own">possible correction</span>' : ''}
+    return `<li class="kn ${esc(i.status)}${isNew(i.seq) ? ' new' : ''}">${isNew(i.seq) ? '<span class="badge ok">New</span>' : ''}<span class="badge ${i.correction ? 'warn' : 'mute'}">${esc(tag)}</span>${i.hint ? '<span class="badge mute" title="The wording looks like a correction; Agent Studio never cancels anything on its own">possible correction</span>' : ''}
       <span class="x" dir="auto">${esc(i.text)}</span><span class="sub">#${esc(i.seq)}${i.status !== 'active' ? ' · ' + esc(ISTAT[i.status] || i.status) : ''}${(i.history || []).length ? ` · edited ${i.history.length} times` : ''}</span><span class="a">${acts}</span></li>`;
   };
   const dec = d.decisions || {}, p = d.progress || {};
-  return `<div class="wsnote">This is what every agent receives about this task (revision ${esc(d.revision)}). Your later words win on conflict, and nothing is cancelled unless you do it.</div>
-    <h3>The task</h3><p dir="auto">${esc(o.request || '')}</p>${o.acceptance ? `<p class="sub" dir="auto">Acceptance criteria: ${esc(o.acceptance)}</p>` : ''}
+  // 10-Nov: last update, and what is new since Tarek last opened this panel (this computer only)
+  const upd = (S.events.find((e) => e.seq === d.revision) || S.events[S.events.length - 1] || {}).ts;
+  const req = String(o.request || '').split('\n\n### Earlier in this conversation')[0];
+  const longReq = req.split('\n').length > 5 || req.length > 420;
+  const nNew = live.filter((i) => isNew(i.seq)).length;
+  return `<div class="wsnote">This is what every agent receives about this task${upd ? ` · last updated ${esc(clock(upd))}` : ''}${nNew ? ` · <b>${esc(nAr(nNew, 'new item', 'new items', 'new items', 'new item'))} since you last opened it</b>` : ''}. Your later words win on conflict, and nothing is cancelled unless you do it.</div>
+    <h3>The task</h3><div class="kreq${longReq && !S.knowFull ? ' clamp' : ''}" dir="auto">${richCached('know:' + s.id, req)}</div>${longReq ? `<button class="lnk" type="button" data-act="knowfull">${S.knowFull ? 'Show less' : 'Show full request'}</button>` : ''}${o.acceptance ? `<p class="sub" dir="auto">Acceptance criteria: ${esc(o.acceptance)}</p>` : ''}
     ${o.branch_of ? `<p class="sub">This is an alternative branched from another conversation at message #${esc(o.branch_of.at_seq)}; the main path does not change.</p>` : ''}
+    <h3>Where things stand</h3><p>${esc(nAr(p.calls_done || 0, 'call finished', 'calls finished', 'calls finished', 'call finished'))} of ${esc(p.calls_total || 0)}${(p.open_failures || []).length ? ` · ${esc(nAr(p.open_failures.length, 'step still open', 'steps still open', 'steps still open', 'step still open'))}` : ''}</p>
+    ${(p.remaining || []).length ? `<ul class="klist">${p.remaining.map((r) => `<li><span class="x" dir="auto">${esc(r.text)}</span><span class="sub">remaining</span></li>`).join('')}</ul>` : ''}
+    ${p.next_step ? `<p dir="auto"><b>Next step:</b> ${esc(p.next_step.text)}</p>` : ''}
     <h3>Your instructions and corrections <span class="sub">${esc(nAr(sm.instructions || 0, 'in force', 'in force', 'in force', 'in force'))}</span></h3>
     ${live.length ? `<ul class="klist">${live.map(item).join('')}</ul>` : '<p class="sub">No instructions after the original request.</p>'}
     ${gone.length ? `<details class="more"><summary>No longer in force (${gone.length})</summary><ul class="klist">${gone.map(item).join('')}</ul></details>` : ''}
     <h3>Decisions you approved</h3>${(dec.approved || []).length ? `<ul class="klist">${dec.approved.map((x) => `<li><span class="x" dir="auto">${esc(x.title)}</span>${x.version ? `<span class="sub">version ${esc(x.version)}</span>` : ''}</li>`).join('')}</ul>` : '<p class="sub">Nothing yet.</p>'}
     ${(dec.rejected || []).length ? `<h3>Alternatives you rejected</h3><ul class="klist">${dec.rejected.map((x) => `<li><span class="x" dir="auto">${esc(x.title)}</span>${x.reason ? `<span class="sub" dir="auto">Reason: ${esc(x.reason)}</span>` : ''}</li>`).join('')}</ul>` : ''}
-    ${(d.references || []).length ? `<h3>References</h3><ul class="klist">${d.references.map((r) => `<li><span class="x" dir="auto">${esc(r.name || r.title)}</span><span class="sub">${esc(r.kind || '')}${r.version ? ' · ' + esc(r.version) : ''}</span></li>`).join('')}</ul>` : ''}
-    ${(d.deliverables || []).length ? `<h3>Current files</h3><ul class="klist">${d.deliverables.map((f) => `<li><span class="x" dir="ltr">${esc(f.name)} v${esc(f.version)}</span><span class="sub">${esc(LABEL[f.owner] || f.owner)} · ${esc(f.verification || '')}</span></li>`).join('')}</ul>` : ''}
-    ${(d.questions || []).length || (d.assumptions || []).length ? `<h3>Assumptions and questions from the agents <span class="sub">(not confirmed by you)</span></h3><ul class="klist">${(d.assumptions || []).map((a) => `<li><span class="x" dir="auto">${esc(a.text)}</span><span class="sub">assumption · ${esc(LABEL[a.agent] || a.agent)}</span></li>`).join('')}${(d.questions || []).map((q) => `<li><span class="x" dir="auto">${esc(q.text)}</span><span class="sub">question · ${esc(LABEL[q.agent] || q.agent)}</span></li>`).join('')}</ul>` : ''}
     ${(d.disagreements || []).length ? `<h3>Open disagreements</h3><ul class="klist">${d.disagreements.map((x) => `<li><span class="x" dir="auto">${esc(x.text)}</span><span class="sub">${esc(LABEL[x.agent] || x.agent)}</span></li>`).join('')}</ul>` : ''}
-    <h3>Where things stand</h3><p>${esc(nAr(p.calls_done || 0, 'call finished', 'calls finished', 'calls finished', 'call finished'))} of ${esc(p.calls_total || 0)}${(p.open_failures || []).length ? ` · ${esc(nAr(p.open_failures.length, 'step still open', 'steps still open', 'steps still open', 'step still open'))}` : ''}</p>
-    ${(p.remaining || []).length ? `<ul class="klist">${p.remaining.map((r) => `<li><span class="x" dir="auto">${esc(r.text)}</span><span class="sub">remaining</span></li>`).join('')}</ul>` : ''}
-    ${p.next_step ? `<p dir="auto"><b>Next step:</b> ${esc(p.next_step.text)}</p>` : ''}`;
+    ${(d.questions || []).length || (d.assumptions || []).length ? `<h3>Assumptions and questions from the agents <span class="sub">(not confirmed by you)</span></h3><ul class="klist">${(d.assumptions || []).map((a) => `<li><span class="x" dir="auto">${esc(a.text)}</span><span class="sub">assumption · ${esc(LABEL[a.agent] || a.agent)}</span></li>`).join('')}${(d.questions || []).map((q) => `<li><span class="x" dir="auto">${esc(q.text)}</span><span class="sub">question · ${esc(LABEL[q.agent] || q.agent)}</span></li>`).join('')}</ul>` : ''}
+    ${(d.references || []).length ? `<h3>References</h3><ul class="klist">${d.references.map((r) => `<li><span class="x" dir="auto">${esc(r.name || r.title)}</span><span class="sub">${esc(r.kind || '')}${r.version ? ' · ' + esc(r.version) : ''}</span></li>`).join('')}</ul>` : ''}
+    ${(d.deliverables || []).length ? `<h3>Current files</h3><ul class="klist">${d.deliverables.map((f) => `<li><span class="x" dir="ltr">${esc(f.name)} v${esc(f.version)}</span><span class="sub">${esc(LABEL[f.owner] || f.owner)} · ${esc(f.verification || '')}</span></li>`).join('')}</ul>` : ''}`;
 }
 async function editKnow(spec) {
   const [seq, action] = spec.split('|');
@@ -2738,6 +2750,7 @@ document.addEventListener('click', (ev) => {
   if (d.target && !t.closest('.to')) { stop(); keepDraft(); S.target = d.target; renderComposer(); if (NARROW.matches) setWs(false, null, false); const b = $('box'); if (b) b.focus(); return; }
   switch (d.act) {
     case 'cmore': stop(); keepDraft(); S.cmore = !S.cmore; S.modePick = false; renderComposer(); return;
+    case 'knowfull': stop(); S.knowFull = !S.knowFull; renderWs(true); return;
     case 'modepick': stop(); keepDraft(); S.modePick = !S.modePick; S.cmore = false; renderComposer(); return;
     case 'outtoggle': stop(); S.outOpen = !S.outOpen; S.nearBottom = false; renderConv(); return;
     case 'sidemore': stop(); S.sideAll = true; renderSessList(); return;
