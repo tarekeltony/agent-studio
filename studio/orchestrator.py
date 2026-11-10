@@ -2361,6 +2361,13 @@ class SessionRunner:
             if it not in self.inbox or it.get("side"):
                 continue
             self.msg_base = self.call_count       # a new message from Tarek: a fresh call allowance
+            nxt = (self.s.get("settings") or {}).get("mode_next")
+            if nxt and it["target"] in ("coordinator", "all") and it.get("kind") != "note":
+                if self.run_in_new_mode(it, nxt):
+                    continue
+                coord, route = self.s["coordinator"], self.s.get("routing") or {}     # chat: continue as chat
+                group, mem = route.get("pattern") == "group", self.members_now()
+                chat = route.get("pattern") in ("group", "direct")
             listed = ([a for a in it["target"].split(",") if a in config.ALL_AGENTS] if "," in it["target"] else
                       mem if it["target"] == "all" else [it["target"]] if it["target"] in config.ALL_AGENTS else [])
             if collab_request(it.get("text") or "", listed):   # one piece of work from several agents
@@ -2413,6 +2420,43 @@ class SessionRunner:
                     self.inbox = [m for m in self.inbox if m is not it]
             if r.ok and it["kind"] in ("correction", "constraint", "message", "source") and target == coord:
                 self.set_final(r, "revised by follow-up")
+
+    def run_in_new_mode(self, it, nxt):
+        """10-Nov: the first message after Tarek changed the way of working. It is routed again WITH this message (Auto
+        then picks for it); a work pattern runs it as a new round (plan, workstreams, integration, check), with the
+        conversation's start and current result as context. Chat patterns return False: the message continues as chat."""
+        s = self.s
+        st = dict(s.get("settings") or {})
+        st.pop("mode_next", None)
+        b = self.brief()
+        text = it.get("text") or ""
+        route = self.mgr.route_for(text, b.get("attachments") or [], nxt.get("mode") or "auto",
+                                   nxt.get("coordinator") or "auto", b.get("constraints") or "", b.get("acceptance") or "",
+                                   copy.deepcopy({**config.DEFAULT_SETTINGS, **st}), bool(s.get("sensitive")), s.get("retention"))
+        route["planned_calls"] = router.planned_calls(route, {**config.DEFAULT_SETTINGS, **st})
+        self.store.update_session(self.sid, routing=route, mode=route["pattern"], coordinator=route["coordinator"], settings=st)
+        self.ev("mode.applied", meta={"pattern": route["pattern"], "coordinator": route["coordinator"],
+                "participants": route["participants"], "message_seq": it.get("event_seq"), "reasons": route.get("reasons", []),
+                "note": "your message after the change of mode runs in the new way of working"})
+        if route["pattern"] in ("group", "direct"):
+            return False
+        orig = (self.store.brief(self.sid, 1) or {}).get("request") or ""
+        final = getattr(self, "final", None) or self.current_final()
+        req = (text + "\n\n### Earlier in this conversation\nIt started with this request:\n" + orig[:2000]
+               + (f"\n\nThe current result ({config.AGENT_LABEL.get(final.agent, final.agent)}):\n{final.text[:4000]}"
+                  if final and getattr(final, "text", "") else ""))
+        nb = {k: v for k, v in b.items() if k != "version"}
+        nb["request"] = req
+        v = (b.get("version") or 1) + 1
+        self.store.put_brief(self.sid, v, nb)
+        self.ev("brief.updated", meta={"version": v, "changed": ["request"],
+                "note": "after the change of mode, your message is the task of this new round"})
+        try:
+            self.run_pattern()
+        finally:
+            with self.lock:
+                self.inbox = [m for m in self.inbox if m is not it]
+        return True
 
     def followup_everyone(self, it, mem, coord, group):
         """A message to Everyone: each member answers in its own thread, in parallel (the Codex slot still applies).
@@ -2616,6 +2660,14 @@ class Manager:
     def create(self, request, mode="auto", coordinator="auto", constraints="", acceptance="", attachments=(),
                settings=None, sensitive=False, retention=None, title=None, confirmed=False, start=True):
         st = copy.deepcopy({**config.DEFAULT_SETTINGS, **(settings or {})})
+        route = self.route_for(request, attachments, mode, coordinator, constraints, acceptance, st, sensitive, retention)
+        retention = retention or ("ephemeral" if sensitive else "persist")
+        title = title or ("Sensitive session" if sensitive and retention == "ephemeral" else (request.strip().splitlines() or ["Session"])[0][:80])
+        return self._create_routed(request, mode, coordinator, constraints, acceptance, attachments, st, sensitive,
+                                   retention, title, confirmed, start, route)
+
+    def route_for(self, request, attachments, mode, coordinator, constraints, acceptance, st, sensitive, retention):
+        """The routing of a conversation: used when it is created and when Tarek changes its mode inside it (10-Nov)."""
         route = router.decide(request, attachments, mode, coordinator, constraints, acceptance,
                               auto_join=bool(st.get("auto_join", True)),
                               unavailable=[a for a in config.ALL_AGENTS if self.limited(a)], roles=st.get("roles"),
@@ -2631,8 +2683,37 @@ class Manager:
         if mode == "direct" and coordinator in config.ALL_AGENTS:
             route.update(pattern="direct", coordinator=coordinator, participants=[coordinator],
                          roles={coordinator: "executor"}, verifier=None)
-        retention = retention or ("ephemeral" if sensitive else "persist")
-        title = title or ("Sensitive session" if sensitive and retention == "ephemeral" else (request.strip().splitlines() or ["Session"])[0][:80])
+        return route
+
+    MODE_CHANGEABLE = ("group", "direct", "handoff", "review", "discussion", "team")
+
+    def change_mode(self, sid, mode, coordinator="auto"):
+        """10-Nov (Tarek: "اضافة امكانية التعديل حتي اثناء الجلسات"): a new way of working inside this conversation. It
+        applies to Tarek's next message (routed again with that message); nothing already done changes."""
+        r = self.runner(sid)
+        if r.busy or r.stopping:
+            raise ValueError("busy: a reply is still running; change the way of working when it ends, or stop it first")
+        s = self.store.session(sid)
+        old = s.get("routing") or {}
+        if old.get("pattern") not in self.MODE_CHANGEABLE or (s.get("settings") or {}).get("arena"):
+            raise ValueError("fixed: this conversation runs a saved team or a comparison, so its way of working is fixed")
+        st = dict(s.get("settings") or {})
+        b = r.brief()
+        route = self.route_for(b.get("request") or "", b.get("attachments") or [], mode, coordinator,
+                               b.get("constraints") or "", b.get("acceptance") or "",
+                               copy.deepcopy({**config.DEFAULT_SETTINGS, **st}), bool(s.get("sensitive")), s.get("retention"))
+        route["planned_calls"] = router.planned_calls(route, {**config.DEFAULT_SETTINGS, **st})
+        st["mode_next"] = {"mode": mode, "coordinator": coordinator}
+        self.store.update_session(sid, routing=route, mode=route["pattern"], coordinator=route["coordinator"], settings=st)
+        self.store.add_event(sid, "mode.changed", sender="you", meta={
+            "from": old.get("pattern"), "from_coordinator": old.get("coordinator"), "mode_requested": mode,
+            "coordinator_requested": coordinator, "pattern": route["pattern"], "coordinator": route["coordinator"],
+            "participants": route["participants"], "has_body": False,
+            "note": "your next message runs in this way of working; what was already done stays as it is"})
+        return route
+
+    def _create_routed(self, request, mode, coordinator, constraints, acceptance, attachments, st, sensitive, retention,
+                       title, confirmed, start, route):
         sid = self.store.create_session(title, route["pattern"], route["coordinator"], retention, sensitive, st,
                                         fixture=getattr(self.adapter, "is_fixture", False))
         self.store.put_brief(sid, 1, {"request": request, "constraints": constraints, "acceptance": acceptance,

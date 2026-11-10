@@ -996,6 +996,28 @@ async def update_session_settings(sid: str, request: Request):
     return {"changed": changed}
 
 
+@app.post("/api/sessions/{sid}/mode")
+async def change_mode(sid: str, request: Request):
+    """10-Nov (Tarek: "هل بالامكان اضافة امكانية التعديل حتي اثناء الجلسات"): change the way of working inside a
+    conversation; his next message runs in it."""
+    s = store.session(sid)
+    if not s:
+        raise HTTPException(404)
+    d = await request.json()
+    mode, coord = d.get("mode", "auto"), d.get("coordinator", "auto")
+    if mode not in ("auto", "group", "team", "review", "discussion", "direct") or coord not in ("auto", *config.ALL_AGENTS):
+        raise HTTPException(400, "invalid mode or coordinator")
+    if coord in config.OPTIONAL_AGENTS:
+        why = config.optional_refusal(coord, bool(s.get("sensitive")), s.get("retention") == "ephemeral")
+        if why:
+            raise HTTPException(409, why)
+    try:
+        route = mgr.change_mode(sid, mode, coord)
+    except ValueError as ex:
+        raise HTTPException(409, str(ex))
+    return {"pattern": route["pattern"], "coordinator": route["coordinator"], "participants": route["participants"]}
+
+
 @app.post("/api/sessions/{sid}/brief")
 async def update_brief(sid: str, request: Request):
     d = await request.json()

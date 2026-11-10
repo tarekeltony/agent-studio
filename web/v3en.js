@@ -285,6 +285,8 @@ function noteFor(e) {
     case 'native.mismatch': return ['warn', `${LABEL[m.agent]} returned a different conversation number, and it was recorded separately.`];
     case 'native.rollover': return ['', `${LABEL[m.agent]}: its conversation grew too large, so we started a new linked one.`];
     case 'status.reply': return ['status', statusReplyText(m)];
+    case 'mode.changed': return ['', `You changed the way of working to “${modeLabelOf(m.pattern, m.coordinator, m.mode_requested)}”. Your next message runs this way; what was already done stays as it is.`];
+    case 'mode.applied': return ['', `Your message ran as “${modeLabelOf(m.pattern, m.coordinator)}»${m.pattern === 'group' || m.pattern === 'direct' ? '' : `: ${LABEL[m.coordinator] || m.coordinator} splits and integrates, with ${(m.participants || []).map((a) => LABEL[a] || a).join(', ')}`}.`];
     case 'followup.side': return ['', `${(m.agents || []).map((a) => LABEL[a] || a).join(', ')} was free, so your message went to it at once; it answers beside the reply still running.`];
     case 'checkpoint.continued': return ['warn', `${LABEL[m.agent] || m.agent} reached the time limit while still working, so it continues once more from where it stopped (it first checks what is already done).`];
     case 'independence.at_risk': return ['warn', `${LABEL[m.agent]} touched a place with other agents’ work during the independent round, so its independence is not guaranteed.`];
@@ -423,6 +425,31 @@ const TM = { a: null, m: null };
 function taskOf(id) { const a = (S.sess && S.sess.tasks) || []; if (TM.a !== a) { TM.a = a; TM.m = new Map(a.map((t) => [t.id, t])); } return TM.m.get(id); }
 function participants() { const r = (S.sess && S.sess.routing) || {}; return r.members || r.participants || []; }
 function isGroup(s) { return ((s && s.routing) || {}).pattern === 'group'; }
+// 10-Nov (Tarek: "اضافة امكانية التعديل حتي اثناء الجلسات"): the way of working, changeable inside a conversation
+const PATTERN_AR = { group: 'Group chat', team: 'Split work', review: 'Independent review', discussion: 'Discussion', direct: 'One agent', handoff: 'Bounded task and check' };
+function modeLabelOf(pattern, coordinator, requested) {
+  if (pattern === 'team' && coordinator === 'hermes') return 'Hermes leads';
+  return `${requested === 'auto' ? 'Auto: ' : ''}${PATTERN_AR[pattern] || pattern || ''}`;
+}
+function sessModeKey(s) { const r = (s && s.routing) || {}; return r.pattern === 'team' && r.coordinator === 'hermes' ? 'hermes_lead' : r.pattern; }
+function canChangeMode(s) { const p = ((s && s.routing) || {}).pattern; return !!s && ['group', 'direct', 'handoff', 'review', 'discussion', 'team'].includes(p) && !((s.settings || {}).arena); }
+function modePickHtml(s) {
+  const cur = sessModeKey(s), busy = s.live && s.live.busy, next = (s.settings || {}).mode_next;
+  const opts = MODES.filter(([k]) => k !== 'hermes_lead' || hermesUp());
+  return `<div class="menu-pop" id="modemenu" role="menu"><div class="lab">Way of working from your next message</div>
+    ${busy ? '<div class="sub" style="padding:4px 10px">A reply is still running: change the way when it ends, or stop it first.</div>' : ''}
+    ${opts.map(([k, l, d]) => `<button type="button" role="menuitemradio" aria-checked="${k === cur && !next}" class="${k === cur ? 'on' : ''}" data-switchmode="${k}"${busy ? ' disabled' : ''}><span>${esc(l)}${k === cur ? ' (now)' : ''}</span><small>${esc(d)}</small></button>`).join('')}</div>`;
+}
+async function switchMode(k) {
+  const s = S.sess; if (!s) return;
+  const body = k === 'hermes_lead' ? { mode: 'team', coordinator: 'hermes' } : k === 'direct' && AGENTS.includes(S.target) ? { mode: 'direct', coordinator: S.target } : { mode: k, coordinator: 'auto' };
+  try {
+    await post(`/api/sessions/${s.id}/mode`, body);
+    S.modePick = false;
+    toast(k === 'group' || k === 'direct' ? 'Way of working changed; just carry on talking' : 'Way of working changed; your next message runs in it');
+    S.sess = await api(`/api/sessions/${S.sid}`); keepDraft(); renderComposer(); renderHeader();
+  } catch (e) { toast(e.message, true); }
+}
 function statusWord(s) {
   if (isGroup(s) && s.status === 'completed_unverified') return ['Replied', 'ok'];
   return SESSION_WORD[s.status] || [s.status, 'mute'];
@@ -1336,9 +1363,10 @@ function renderComposer() {
         <button class="ibtn talk${VM.on ? ' on' : ''}" data-act="voice" type="button" aria-pressed="${VM.on}" aria-label="${VM.on ? 'Stop talking' : 'Talk'}" title="${VM.on ? 'Stop talking' : 'Talk to the agents by voice'}"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
         <button class="ibtn" data-act="cmore" type="button" aria-expanded="${S.cmore}" aria-label="More controls" title="Hold, steer, speed, split work, options"><svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/></svg></button>
         ${S.hold ? '<button class="tbtn" data-act="hold" type="button" style="color:var(--warn)">Reply now</button>' : ''}
+        ${canChangeMode(s) ? `<button class="tbtn modechip" data-act="modepick" type="button" aria-expanded="${!!S.modePick}" title="Change how they work, from your next message">Way of working: ${esc((s.settings || {}).mode_next ? modeLabelOf(s.routing.pattern, s.routing.coordinator, (s.settings.mode_next || {}).mode) + ' (from your next message)' : modeLabelOf(s.routing.pattern, s.routing.coordinator))}</button>` : ''}
         <span class="sp"></span><span class="sub" id="draftNote">${S.draft ? 'Draft saved' : ''}</span>
         <button class="btn primary" data-act="send" type="button" id="sendBtn">${S.hold ? 'Add note' : sendLabel()}</button></div>
-      ${S.cmore ? cmoreHtml(s) : ''}</div>
+      ${S.cmore ? cmoreHtml(s) : ''}${S.modePick && canChangeMode(s) ? modePickHtml(s) : ''}</div>
     ${voiceBar()}<div class="chint" id="msgHint">${esc(composerHint())}</div>`;
   const key = S.sid + html.replace(/<textarea[\s\S]*?<\/textarea>/, '').replace(/<span class="sub" id="draftNote">[^<]*<\/span>/, '').replace(/<div class="chint" id="msgHint">[^<]*<\/div>/, '').replace(/id="sendBtn">[^<]*</, 'id="sendBtn"><');
   if (c.dataset.key === key && $('box')) { const h = $('msgHint'); if (h) h.textContent = composerHint(); const sb = $('sendBtn'); if (sb && !S.hold) sb.textContent = sendLabel(); renderSessPop(); return; }
@@ -2682,6 +2710,7 @@ document.addEventListener('click', (ev) => {
   if (d.askfull) { stop(); S.askFull.add(d.askfull); S.nearBottom = false; renderConv(); return; }
   if (d.filter) { stop(); S.filter = d.filter; S.nearBottom = false; renderConv(); renderPulse(); $('conv').scrollTop = 0; return; }
   if (d.goto) { stop(); goChap(d.goto); return; }
+  if (d.switchmode) { stop(); keepDraft(); switchMode(d.switchmode); return; }
   if (d.mode) { stop(); if ($('optsPanel')) readOpts(); const o = S.newOpts || (S.newOpts = defaultOpts()); o.mode = d.mode; keepDraft(); renderNewBox(); previewRoute(); const b = $('box'); if (b) b.focus(); return; }
   if (d.projtoggle != null) { stop(); S.projClosed.has(d.projtoggle) ? S.projClosed.delete(d.projtoggle) : S.projClosed.add(d.projtoggle); pref('projClosed', JSON.stringify([...S.projClosed])); renderSessList(); return; }
   if (d.ask2) {
@@ -2695,7 +2724,8 @@ document.addEventListener('click', (ev) => {
   }
   if (d.target && !t.closest('.to')) { stop(); keepDraft(); S.target = d.target; renderComposer(); if (NARROW.matches) setWs(false, null, false); const b = $('box'); if (b) b.focus(); return; }
   switch (d.act) {
-    case 'cmore': stop(); keepDraft(); S.cmore = !S.cmore; renderComposer(); return;
+    case 'cmore': stop(); keepDraft(); S.cmore = !S.cmore; S.modePick = false; renderComposer(); return;
+    case 'modepick': stop(); keepDraft(); S.modePick = !S.modePick; S.cmore = false; renderComposer(); return;
     case 'outtoggle': stop(); S.outOpen = !S.outOpen; S.nearBottom = false; renderConv(); return;
     case 'sidemore': stop(); S.sideAll = true; renderSessList(); return;
     case 'goclassic': stop(); goClassic(); return;
