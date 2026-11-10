@@ -697,7 +697,23 @@ label.chk { display: flex; gap: 6px; align-items: center; }
 .livesteps summary { cursor: pointer; }
 /* 10-Nov: the agent's steps so far, explained, live */
 /* 10-Nov: the way of working, changeable inside a conversation */
-.modechip { font-size: var(--fs-xs); color: var(--ink-2); border: 1px solid var(--line, rgba(0,0,0,.12)); border-radius: 999px; padding: 2px 10px; }
+.modechip { font-size: var(--fs-xs); color: var(--ink-2); border: 1px solid var(--line, rgba(0,0,0,.12)); border-radius: 999px; padding: 2px 10px;
+  max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-flex; align-items: center; gap: 6px; }
+.modechip.pending { border-color: var(--accent); color: var(--ink); }
+.modechip .pdot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); flex: none; }
+.cbar { flex-wrap: wrap; row-gap: 6px; }
+/* 3. the side footer: agent names wrap instead of running under the theme and settings icons */
+.agentsline { flex-wrap: wrap; row-gap: 3px; overflow: hidden; }
+/* 4. the header row wraps instead of cutting the filters off */
+.pulse { flex-wrap: wrap; row-gap: 6px; overflow-x: visible; }
+/* 7. one "try again" menu instead of a button per agent */
+.handto { position: relative; display: inline-block; }
+.handto > summary { list-style: none; cursor: pointer; font-size: var(--fs-sm); color: var(--ink-2); padding: 3px 10px; border: 1px solid var(--line-2); border-radius: var(--r-pill); }
+.handto > summary::-webkit-details-marker { display: none; }
+.handto-m { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+/* 8. a reply Tarek stopped himself: quiet, not a failure */
+.contrib.stopped { border-color: var(--line-2); border-inline-start-color: var(--ink-4); }
+.contrib.stopped .ct { opacity: 1; }
 #modemenu button[disabled] { opacity: .5; cursor: not-allowed; }
 .toolsteps { margin: 6px 0 4px; font-size: var(--fs-sm); color: var(--ink-2); }
 .toolsteps ol { list-style: none; margin: 4px 0 0; padding: 0; display: grid; gap: 5px; }

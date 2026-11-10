@@ -548,7 +548,7 @@ function renderHome() {
   $('homeHello').textContent = greet();
   renderNewBox(); renderHomeBody();
 }
-function cleanTitle(t) { return String(t || '').replace(/^\s*#+\s*/, '').trim() || 'Conversation'; }
+function cleanTitle(t) { return String(t || '').replace(/^\s*#+\s*/, '').replace(/\*\*|__|`/g, '').replace(/\s+/g, ' ').trim() || 'Conversation'; }
 function sortSessions(list) { return list.slice().sort((a, b) => (b.updated || b.created) - (a.updated || a.created)); }
 function statusCls(s) { return ACTIVE.includes(s.status) ? (['awaiting_confirmation', 'paused'].includes(s.status) ? 'warn' : 'run') : statusWord(s)[1] === 'bad' ? 'bad' : statusWord(s)[1] === 'warn' ? 'warn' : 'ok'; }
 function needRows(ib) {
@@ -1018,8 +1018,9 @@ function retryTools(it) {
   const others = (S.sess && S.sess.routing && S.sess.routing.participants) || AGENTS;
   const alt = others.filter((a) => a !== it.agent && !lim[a] && LABEL[a]);
   const same = lim[it.agent] ? `Try ${esc(LABEL[it.agent])} again` : 'Try again';
-  return `<button class="retry" data-retry="${esc(it.task)}" type="button" title="Run this call again; the rest of the conversation is saved">${same}</button>`
-    + alt.map((a) => `<button class="retry alt" data-retry="${esc(it.task)}" data-retry-agent="${esc(a)}" type="button" title="Give it to ${esc(LABEL[a])}; the rest of the conversation is saved">Give it to ${esc(LABEL[a])}</button>`).join('');
+  return `<details class="handto"><summary>Try again ▾</summary><div class="handto-m">`
+    + `<button class="retry" data-retry="${esc(it.task)}" type="button" title="Run this call again; the rest of the conversation is saved">${same}</button>`
+    + alt.map((a) => `<button class="retry alt" data-retry="${esc(it.task)}" data-retry-agent="${esc(a)}" type="button" title="Give it to ${esc(LABEL[a])}; the rest of the conversation is saved">Give it to ${esc(LABEL[a])}</button>`).join('') + '</div></details>';
 }
 function proposalFor(ev) { return ev ? proposals().find((p) => p.source_event_id === ev.id) : null; }
 const PSTATUS = { proposed: 'Proposal · waiting on you', approved: '✓ Approved', rejected: '✕ Rejected' };
@@ -1139,7 +1140,7 @@ function contrib(it) {
   const def = (S.models || {})[it.agent] || {};
   const mtxt = mtagText(t.model || it.model || def.own_model || '', it.effort || def.own_effort || '');
   const prop = proposalFor(msg);
-  const head = `<div class="ch">${av(it.agent)}<span class="who" title="${esc(mtxt)}">${esc(LABEL[it.agent] || it.agent)}</span>${to ? `<span>${document.documentElement.dir === 'ltr' ? '→' : '←'} ${esc(to)}</span>` : ''}${roleTxt ? `<span class="role" dir="auto">${esc(roleTxt)}</span>` : ''}${it.retryOf ? '<span>Retry</span>' : ''}${(() => { const mb = memberOf(it.task); return mb ? `<span class="role" dir="auto">${esc(mb.member_name)}${mb.temporary ? ' (temporary)' : ''}</span>` : ''; })()}${(() => { const cn = continuityOf(it.task); return cn ? `<span class="cont ${esc(cn.how)}" title="${esc(cn.note || '')}">${esc(CONT[cn.how] || cn.how)}</span>` : ''; })()}
+  const head = `<div class="ch">${av(it.agent)}<span class="who" title="${esc(mtxt)}">${esc(LABEL[it.agent] || it.agent)}</span>${to ? `<span>${document.documentElement.dir === 'ltr' ? '→' : '←'} ${esc(to)}</span>` : ''}${roleTxt ? `<span class="role" dir="auto">${esc(roleTxt)}</span>` : ''}${it.retryOf ? '<span>Retry</span>' : ''}${(() => { const mb = memberOf(it.task); return mb ? `<span class="role" dir="auto">${esc(mb.member_name)}${mb.temporary ? ' (temporary)' : ''}</span>` : ''; })()}${(() => { const cn = continuityOf(it.task); return cn && cn.how === 'resume' ? `<span class="cont ${esc(cn.how)}" title="${esc(cn.note || '')}">${esc(CONT[cn.how] || cn.how)}</span>` : ''; })()}
     ${!['completed', 'running', 'queued'].includes(status) ? `<span class="badge ${bad ? 'bad' : 'warn'}">${esc(TASK_WORD[status] || status)}</span>` : ''}
     ${prop ? `<button class="ptag ${prop.status}" type="button" data-ws="props">${esc(PSTATUS[prop.status] || prop.status)}</button>` : ''}
     <span class="when">${esc(clock((msg && msg.ts) || it.ts))}${t.started && t.ended ? ' · ' + dur(t.ended - t.started) : ''}</span></div>`;
@@ -1181,7 +1182,7 @@ function contrib(it) {
   const lim = Math.round(((S.sess && S.sess.settings && S.sess.settings.timeout_s) || 600) / 60);
   const why = status === 'timeout' ? `Stopped at the time limit (${lim} minutes per call) before it finished.` : `${esc(TASK_WORD[status] || status)}${err ? ': ' + esc(err) : ''}`;
   const rt = ['completed', ...RETRYABLE].includes(status) ? `<button class="lnk retry" data-retry-reply="${esc(it.task)}" type="button">Retry reply</button>` + (RETRYABLE.includes(status) ? retryTools(it) : '') : '';
-  return `<article class="${cls} failed">${head}<div class="sub">${why}</div>${rt ? `<div class="ct always">${rt}</div>` : ''}</article>`;
+  return `<article class="${cls} ${status === 'cancelled' ? 'stopped' : 'failed'}">${head}<div class="sub">${why}</div>${rt ? `<div class="ct always">${rt}</div>` : ''}</article>`;
 }
 function chapBody(c) {
   let h = '';
@@ -1363,7 +1364,7 @@ function renderComposer() {
         <button class="ibtn talk${VM.on ? ' on' : ''}" data-act="voice" type="button" aria-pressed="${VM.on}" aria-label="${VM.on ? 'Stop talking' : 'Talk'}" title="${VM.on ? 'Stop talking' : 'Talk to the agents by voice'}"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
         <button class="ibtn" data-act="cmore" type="button" aria-expanded="${S.cmore}" aria-label="More controls" title="Hold, steer, speed, split work, options"><svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/></svg></button>
         ${S.hold ? '<button class="tbtn" data-act="hold" type="button" style="color:var(--warn)">Reply now</button>' : ''}
-        ${canChangeMode(s) ? `<button class="tbtn modechip" data-act="modepick" type="button" aria-expanded="${!!S.modePick}" title="Change how they work, from your next message">Way of working: ${esc((s.settings || {}).mode_next ? modeLabelOf(s.routing.pattern, s.routing.coordinator, (s.settings.mode_next || {}).mode) + ' (from your next message)' : modeLabelOf(s.routing.pattern, s.routing.coordinator))}</button>` : ''}
+        ${canChangeMode(s) ? (() => { const pend = !!(s.settings || {}).mode_next, lab = modeLabelOf(s.routing.pattern, s.routing.coordinator, pend ? (s.settings.mode_next || {}).mode : ''); return `<button class="tbtn modechip${pend ? ' pending' : ''}" data-act="modepick" type="button" aria-expanded="${!!S.modePick}" title="${esc(pend ? `Way of working “${lab}” applies from your next message. Click to change it` : 'Change how they work, from your next message')}">${pend ? '<span class="pdot"></span>' : ''}${esc(lab)}</button>`; })() : ''}
         <span class="sp"></span><span class="sub" id="draftNote">${S.draft ? 'Draft saved' : ''}</span>
         <button class="btn primary" data-act="send" type="button" id="sendBtn">${S.hold ? 'Add note' : sendLabel()}</button></div>
       ${S.cmore ? cmoreHtml(s) : ''}${S.modePick && canChangeMode(s) ? modePickHtml(s) : ''}</div>
@@ -1388,6 +1389,12 @@ function canSteer(s) { const md = s && s.live && s.live.mandate; const sp = s &&
 function composerHint() {
   const s = S.sess; if (!s) return '';
   if (canSteer(s)) return 'The mandate is running. “Steer” changes its direction and it continues; “Send” asks the team, and they reply when the current work round finishes.';
+  const nx = (s.settings || {}).mode_next, r0 = s.routing || {};
+  if (nx && S.target === 'all' && !mentionsIn(($('box') && $('box').value) || S.draft).length && !['group', 'direct'].includes(r0.pattern)) {
+    const lead = LABEL[r0.coordinator] || r0.coordinator, others = participants().filter((a) => a !== r0.coordinator).map((a) => LABEL[a] || a).join(', ');
+    return r0.pattern === 'team' ? `From your next message: ${lead} will take it, split it into workstreams for ${others}, and pull the result together; then someone else checks it.`
+      : `Your next message runs as “${modeLabelOf(r0.pattern, r0.coordinator)}” from the start, with what was done in this conversation.`;
+  }
   if (S.hold) return 'Holding: what you type or say is saved as a note and no one is called. Press “Reply now” when you finish; your notes go out together.';
   const typed = ($('box') && $('box').value) || S.draft || '';
   if (isGroup(s) && BUILD_RX.test(typed)) return 'This looks like a task to carry out, not a question: “Do it as split work” divides it among the agents in parallel with one reviewing, and that is much faster than a group chat.' + estimateText();
@@ -1733,7 +1740,7 @@ function memberOf(taskId) {
   return e && e.meta && e.meta.member_name ? e.meta : null;
 }
 const DEC_WORD = { confirm: 'needs your approval before it starts', proposal: 'A proposal waits for your decision', agent_needs_decision: 'An agent stopped at something only you can decide' };
-function opText(o) { return [o.role ? `${LABEL[o.agent] || o.agent || ''} (${roleAr(o.role)})` : (o.agent ? LABEL[o.agent] || o.agent : ''), o.why, o.next ? 'next: ' + o.next : ''].filter(Boolean).join(' · '); }
+function opText(o) { const ra = o.role ? roleAr(o.role) : ''; return [ra ? `${LABEL[o.agent] || o.agent || ''} (${ra})` : (o.agent ? LABEL[o.agent] || o.agent : ''), o.why, o.next ? 'next: ' + o.next : ''].filter(Boolean).join(' · '); }
 function detailsTab(s) {
   const r = s.routing || {}, o = s.outcome || {};
   const tasks = s.tasks || [], usage = o.usage || {};
