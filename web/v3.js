@@ -685,7 +685,7 @@ function optionsHtml() {
     <label>مين يكتب الإجابة النهائية${selHtml('optCoord', o.coordinator, [['auto', 'Auto'], ['claude', 'Claude'], ['codex', 'Codex'], ['agy', 'agy'], ['hermes', 'Hermes'], ...(dsOk(null) && !o.sensitive ? [['deepseek', 'DeepSeek']] : [])])}</label>
     <label>أقصى عدد جولات<input id="optRounds" type="number" min="1" max="99" placeholder="من طلبك، وإلا 2" value="${esc(o.rounds)}"></label>
     <label>المشروع${selHtml('optProject', o.project || '', [['', 'من غير مشروع'], ...projects().map((x) => [x.name, x.name])])}</label>
-    <label>أقصى عدد مكالمات للمحادثة<input id="optCap" type="number" min="1" max="80" placeholder="${esc((S.appSt && S.appSt.max_calls_hard) || 40)}" value="${esc(o.cap || '')}"></label>
+    <label>أقصى عدد مكالمات لكل رسالة<input id="optCap" type="number" min="1" max="80" placeholder="${esc((S.appSt && S.appSt.max_calls_hard) || 40)}" value="${esc(o.cap || '')}"></label>
     <label class="full">الإجابة الكويسة لازم يكون فيها (اختياري)<input id="optAcc" type="text" dir="auto" value="${esc(o.acceptance)}" placeholder="الـ agent اللي بيراجع الإجابة النهائية بيستخدم ده"></label>
     <div class="full sub">كل الـ agents عندهم صلاحية تنفيذ كاملة في كل محادثة، من أول رسالة.</div>
     <div class="full sub">الموديل والـ effort للمحادثة دي (سيبها "زي الإعدادات" عشان تمشي على الإعدادات):</div>
@@ -1857,7 +1857,7 @@ function renderSettings() {
     limits: `<div class="set-row"><div class="set-txt"><b>حد الوقت للمكالمة</b><span>بعده المكالمة بتقف، والشغل اللي خلص بيتحفظ.</span></div>${num('timeout_min', d.timeout_min, 1, 60, 'دقيقة')}</div>
       <div class="set-row"><div class="set-txt"><b>أقصى عدد جولات</b><span>في النقاش والمراجعة. «من غير حد»: بيعملوا عدد الجولات اللي تطلبه في رسالتك (وإلا 2)، وحد المكالمات والوقت لسه شغالين.</span></div><span id="roundsStep"${Number(d.max_rounds) === 0 ? ' hidden' : ''}>${num('max_rounds', Number(d.max_rounds) === 0 ? 3 : (d.max_rounds ?? 3), 1, 99)}</span><span class="sub">من غير حد</span><button type="button" class="switch" role="switch" aria-checked="${Number(d.max_rounds) === 0}" data-setsw="_roundsFree" aria-label="عدد الجولات من غير حد"><i></i></button></div>
       <div class="set-row"><div class="set-txt"><b>اسألني قبل ما تبدأ أكتر من</b><span>لو الخطة محتاجة مكالمات أكتر، بتستنى موافقتك.</span></div>${num('confirm_calls', d.confirm_calls ?? 8, 1, 80, 'مكالمة')}</div>
-      <div class="set-row"><div class="set-txt"><b>أقصى عدد مكالمات للمحادثة</b><span>سقف ثابت؛ وتقدر تغيّره لمحادثة واحدة من خياراتها.</span></div>${num('max_calls_hard', d.max_calls_hard ?? 40, 1, 80, 'مكالمة')}</div>`,
+      <div class="set-row"><div class="set-txt"><b>أقصى عدد مكالمات لكل رسالة منك</b><span>سقف أمان بيتحسب من أول كل رسالة؛ وتقدر تغيّره لمحادثة واحدة من خياراتها.</span></div>${num('max_calls_hard', d.max_calls_hard ?? 40, 1, 80, 'مكالمة')}</div>`,
     look: `<div class="set-row"><div class="set-txt"><b>اللغة</b><span>لغة الواجهة؛ ردود الـ agents بتفضل باللغة اللي بيكتبوا بيها.</span></div>${seg('_lang', document.documentElement.lang === 'en' ? 'en' : 'ar', [['ar', 'العربي'], ['en', 'English']])}</div>
       <div class="set-row"><div class="set-txt"><b>الشكل</b><span>بيتحفظ على الجهاز ده.</span></div>${seg('_theme', document.documentElement.getAttribute('data-theme'), [['light', 'فاتح'], ['dark', 'داكن']])}</div>
       <div class="set-row"><div class="set-txt"><b>الواجهة اللي البرنامج يفتح عليها</b><span>تقدر تبدّل في أي وقت من زرار «الواجهة القديمة».</span></div>${seg('_ui', (() => { try { return localStorage.getItem('as.ui') === 'classic' ? 'classic' : 'v2'; } catch (_) { return 'v2'; } })(), [['v2', 'الجديدة'], ['classic', 'القديمة']])}</div>
@@ -1871,6 +1871,7 @@ function renderSettings() {
       ${sw('chat_parallel_open', d.chat_parallel_open !== false, 'السؤال المفتوح يتجاوب من الكل مرة واحدة', 'وبعدين جولة رد قصيرة.')}
       ${sw('house_rules', d.house_rules !== false, 'قواعدي الثابتة على كل ملف', 'من غير em-dash، و«فلاورد» مش «فلورد»، والأكواد القديمة للدرجات تتعلّم عليها، ومعايير المسميات، وفحص هوية فلاورد على Word وPowerPoint. بتتقال للـ agents وبتتفحص على كل نسخة ملف.')}
       ${sw('deepseek_enabled', !!d.deepseek_enabled, 'DeepSeek كـ agent رابع', dsHelp())}
+      <div class="set-row"><div class="set-txt"><b>مساحة الحوار بينهم</b><span>بعد رسالتك بيكمّلوا مع بعض طول ما حد بيسأل حد، ويقفوا لما الكلام يرجعلك أو تكتب إنت.</span></div>${seg('group_handoff_turns', String(d.group_handoff_turns ?? 8), [['2', 'قصير'], ['8', 'طبيعي'], ['20', 'مفتوح لحد ما أتدخل']])}</div>
       <div class="set-row"><div class="set-txt"><b>جولات الرد في الدردشة</b></div>${num('chat_reaction_turns', d.chat_reaction_turns ?? 2, 0, 6, 'جولة')}</div>
       <div class="set-row"><div class="set-txt"><b>مكالمات في نفس الوقت</b><span>للمحادثة الواحدة. Codex بيشتغل مكالمة واحدة في المرة على مستوى البرنامج كله.</span></div>${num('max_parallel', d.max_parallel ?? 3, 1, 3, 'مكالمة')}</div>
       <div class="set-row"><div class="set-txt"><b>مدة النقاش</b></div>${num('discussion_minutes', d.discussion_minutes ?? 3, 1, 15, 'دقيقة')}</div>
@@ -1906,7 +1907,7 @@ async function saveSettings() {
       voices: Object.fromEntries(Object.entries(d.voices || {}).filter(([, x]) => x)), max_rounds: Number(d.max_rounds ?? 3), timeout_s: Math.round(Number(d.timeout_min || 10) * 60),
       confirm_calls: Number(d.confirm_calls ?? 8), max_calls_hard: Number(d.max_calls_hard ?? 40), approved_roots: d.approved_roots, projects: d.projects.filter((p) => (p.name || '').trim()).map(projOut),
       roles: d.roles, deepseek_enabled: !!d.deepseek_enabled, web: d.web !== false, resume_sessions: d.resume_sessions !== false, auto_join: d.auto_join !== false,
-      chat_parallel_open: d.chat_parallel_open !== false, chat_reaction_turns: Number(d.chat_reaction_turns ?? 2), max_parallel: Number(d.max_parallel ?? 3),
+      chat_parallel_open: d.chat_parallel_open !== false, chat_reaction_turns: Number(d.chat_reaction_turns ?? 2), group_handoff_turns: Number(d.group_handoff_turns ?? 8), max_parallel: Number(d.max_parallel ?? 3),
       discussion_minutes: Number(d.discussion_minutes ?? 3), discussion_max_turns: Number(d.discussion_max_turns ?? 12),
       mandate_max_rounds: Number(d.mandate_max_rounds ?? 6), mandate_minutes: Number(d.mandate_minutes ?? 30),
       claude_budget_usd: d.claude_budget_usd === '' || d.claude_budget_usd == null ? null : Number(d.claude_budget_usd),

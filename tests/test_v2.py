@@ -702,9 +702,18 @@ def test_agent_asked_by_name_answers_by_itself():
     assert steps[-1] == "reply1-claude", steps          # Hermes (last) asked Claude: Claude answered without Tarek
 
 
-def test_named_requests_stop_after_two_hops():
-    steps = _group_after("go [fixture:ask-hermes-claude] [fixture:ask-claude-codex] [fixture:ask-codex-claude]")
-    assert [s for s in steps if s.startswith("reply")] == ["reply1-claude", "reply2-codex"], steps
+def test_named_requests_stop_at_the_room_to_talk_setting():
+    """10-Nov (Tarek "نفذ"): agents keep answering each other up to Settings' group_handoff_turns (2 / 8 / 20)."""
+    chain = "go [fixture:ask-hermes-claude] [fixture:ask-claude-codex] [fixture:ask-codex-claude]"
+    try:
+        c.put("/api/settings", json={"group_handoff_turns": 2}, headers=H)
+        steps = _group_after(chain)
+        assert [s for s in steps if s.startswith("reply")] == ["reply1-claude", "reply2-codex"], steps
+        c.put("/api/settings", json={"group_handoff_turns": 8}, headers=H)
+        hops = [s for s in _group_after(chain) if s.startswith("reply")]
+        assert len(hops) == 8 and hops[:3] == ["reply1-claude", "reply2-codex", "reply3-claude"], hops
+    finally:
+        c.put("/api/settings", json={"group_handoff_turns": 8}, headers=H)
 
 
 def test_no_handoff_without_a_named_request():

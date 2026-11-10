@@ -272,6 +272,7 @@ class SessionRunner:
         self.inbox = []           # queued user messages (dicts)
         self.lock = threading.RLock()
         self.call_count = 0
+        self.msg_base = 0      # 10-Nov: the call ceiling counts from Tarek's latest message (calls_used)
         try:     # 09-Nov (Codex review): a scheduled run resumed after a restart keeps its calls under the same cap
             if (self.store.session(sid) or {}).get("settings", {}).get("scheduled"):
                 self.call_count = len(self.store.tasks(sid))
@@ -511,7 +512,7 @@ class SessionRunner:
                     "note": "this step was interrupted in a session with external-action authorization; it may already "
                             "have acted. Check the target system, then re-run it explicitly."})
             return Result(prior[-1]["id"], agent, "blocked", "", {}, {"error": "manual check required before re-run"})
-        if self.call_count >= int(st.get("max_calls_hard", 40)):
+        if self.calls_used() >= int(st.get("max_calls_hard", 40)):
             self.ev("limit.reached", meta={"limit": "max_calls_hard", "value": st.get("max_calls_hard", 40),
                                            "note": "call limit reached; no further dispatches"})
             raise Cancelled()
@@ -799,7 +800,7 @@ class SessionRunner:
         if target not in self.members_now() or target == res.agent or not q:   # members only (DeepSeek when it is one)
             self.ev("consult.refused", task_id=res.task_id, meta={"reason": "invalid consult request", "requested": c})
             return res
-        if self.call_count + 2 > self.settings().get("max_calls_hard", 40):
+        if self.calls_used() + 2 > self.settings().get("max_calls_hard", 40):
             self.ev("consult.refused", task_id=res.task_id, meta={"reason": "call budget reached"})
             return res
         self.ev("consult.routed", task_id=res.task_id, sender="router", recipient=target, meta={
@@ -1476,6 +1477,11 @@ class SessionRunner:
                           "reasoning, numbers and code, very long material; it works only in its own folder, without "
                           "web search or a shell"}
 
+    def calls_used(self):
+        """Calls since Tarek's latest message: max_calls_hard is a ceiling PER MESSAGE from him (10-Nov), so a long chat
+        does not stop on its own after a few messages; every message still has its own runaway ceiling."""
+        return self.call_count - getattr(self, "msg_base", 0)
+
     def members_now(self):
         s = self.s
         return router.members(s.get("routing") or {}, bool(s.get("sensitive")), config.native_auth(s.get("settings")),
@@ -1492,7 +1498,9 @@ class SessionRunner:
                 "what someone already said; a different view is welcome when you have one; never say you cannot see "
                 "or reach the others: the transcript below IS the conversation. Reply in Tarek's language (Egyptian "
                 "Arabic when he writes Egyptian Arabic); in Arabic his name is spelled طارق. Add to your peer-result "
-                "block \"next\": who should speak next (" + ", ".join(f'"{a}"' for a in mem) + ' or "tarek").')
+                "block \"next\": who should speak next (" + ", ".join(f'"{a}"' for a in mem) + ' or "tarek"). When the exchange '
+                "has run its course or Tarek has to decide something, set next to \"tarek\"; do not keep it going "
+                "with agreement or thanks only.")
 
     def transcript(self, limit=16, per=900):
         """The conversation so far, every speaker, latest last (ids and content of this session only)."""
@@ -1645,7 +1653,7 @@ class SessionRunner:
                 reason = "max_rounds"
             elif time.time() > deadline:
                 reason = "time"
-            elif self.call_count + len(pending) > hard:
+            elif self.calls_used() + len(pending) > hard:
                 reason = "call_limit"
             else:
                 reason = None
@@ -1653,7 +1661,7 @@ class SessionRunner:
                 break
             md["rounds"] = n
             self.ev("mandate.round", round=rnd + n, meta={"round": n, "of": md["max_rounds"], "agents": pending,
-                    "seconds_left": int(deadline - time.time()), "calls_left": hard - self.call_count})
+                    "seconds_left": int(deadline - time.time()), "calls_left": hard - self.calls_used()})
             ctx = "### The conversation so far (latest last)\n" + self.transcript()
 
             def work(a, n=n, ctx=ctx):
@@ -1903,7 +1911,7 @@ class SessionRunner:
             self.ev("round.completed", round=rnd + 2, meta={"label": "checked by " + ", ".join(
                 config.AGENT_LABEL[c.agent] for c in checks), "positions": {c.agent: c.pr.get("position") for c in checks}})
         final = merged
-        if objections and self.call_count + 1 <= int(st.get("max_calls_hard", 40)):
+        if objections and self.calls_used() + 1 <= int(st.get("max_calls_hard", 40)):
             obj = "\n".join(f"- {config.AGENT_LABEL[a]}: {o}" for a, o in objections)
             rev = self.call(merger, "merger (revision)", "decision",
                             "Revise the merged deliverable to address the objections below from the other agents (or say "
@@ -1923,9 +1931,12 @@ class SessionRunner:
         away, without waiting for Tarek. A few hops at most per message from Tarek; his new message stops it.
         A peer is not Tarek: the answer is conversation only, run READ-ONLY whatever the agent's own access is, so one
         agent can never get another to change files or run actions (security review 02-Nov). Doing it needs Tarek."""
-        limit = int(self.settings().get("group_handoff_turns", 2))
+        st = self.settings()
+        limit = max(0, min(int(st.get("group_handoff_turns", 8)), 20))
         for hop in range(1, limit + 1):
             if not last or not last.ok or self.tarek_wrote():
+                return
+            if self.calls_used() + 1 > int(st.get("max_calls_hard", 40)):
                 return
             want = str(last.pr.get("next") or "").lower()
             said = CONTRACT_BLOCK.sub("", last.text or "")
@@ -1957,7 +1968,7 @@ class SessionRunner:
                 return
             if time.time() > deadline - 15:          # leave room for the wrap-up
                 break
-            if self.call_count + 2 > int(st.get("max_calls_hard", 40)):
+            if self.calls_used() + 2 > int(st.get("max_calls_hard", 40)):
                 break
             want = str((last.pr.get("next") if last and last.ok else "") or "").lower()
             prev = last.agent if last else None
@@ -2252,6 +2263,7 @@ class SessionRunner:
         for it in items:
             if it not in self.inbox:
                 continue
+            self.msg_base = self.call_count       # a new message from Tarek: a fresh call allowance
             listed = ([a for a in it["target"].split(",") if a in config.ALL_AGENTS] if "," in it["target"] else
                       mem if it["target"] == "all" else [it["target"]] if it["target"] in config.ALL_AGENTS else [])
             if collab_request(it.get("text") or "", listed):   # one piece of work from several agents
