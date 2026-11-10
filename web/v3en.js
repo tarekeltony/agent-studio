@@ -423,7 +423,11 @@ function setSide(show) {
 function toggleSide() { if (SMALL.matches) setSide(!$('app').classList.contains('side-open')); else setSide($('app').classList.contains('side-hidden')); }
 function greet() { const h = new Date().getHours(); return h < 12 ? 'Good morning, Tarek' : h < 18 ? 'Hello, Tarek' : 'Good evening, Tarek'; }
 const MODES = [['auto', 'Auto', 'The app chooses'], ['group', 'Group chat', 'Each replies on their own'], ['review', 'Independent review', 'Each works alone, then compare'],
-  ['discussion', 'Discussion', 'They discuss and one summarizes'], ['team', 'Split work', 'Parallel workstreams and a reviewer'], ['direct', 'One agent', 'Fastest reply']];
+  ['discussion', 'Discussion', 'They discuss and one summarizes'], ['team', 'Split work', 'Parallel workstreams and a reviewer'], ['direct', 'One agent', 'Fastest reply'],
+  ['hermes_lead', 'Hermes leads', 'Takes the task, assigns the rest of the team, and pulls the result together']];
+// 10-Nov: "Hermes leads" = the team pattern with Hermes as coordinator (plans the workstreams, integrates the result)
+function sendMode(o) { return o.mode === 'hermes_lead' ? { mode: 'team', coordinator: 'hermes' } : { mode: o.mode, coordinator: o.coordinator }; }
+function hermesUp() { const h = S.health && S.health.agents && S.health.agents.hermes; return !S.health || !!(h && h.cli_found); }
 function renderHome() {
   const h = $('vHome');
   if (!h.dataset.built) {
@@ -658,7 +662,7 @@ function renderNewBox() {
     ${voiceBar()}
     <div class="route" id="routeLine">${esc(S.routeText || 'Auto picks the agents and how they work together based on your request; you’ll see here who’s working and how before you start.')}</div>
     <div id="modeHint" class="mhint" aria-live="polite">${modeHintHtml()}</div>
-    <div class="modes" role="radiogroup" aria-label="Work mode">${MODES.filter(([k]) => k === 'auto' || k === o.mode || S.modesOpen).map(([k, l, s]) => `<button type="button" class="mode${o.mode === k ? ' on' : ''}" role="radio" aria-checked="${o.mode === k}" data-mode="${k}"><b>${esc(l)}</b><span>${esc(s)}</span></button>`).join('')}<button type="button" class="mode more" data-act="modesmore" aria-expanded="${S.modesOpen}"><b>${S.modesOpen ? 'less' : 'Another way'}</b><span>${S.modesOpen ? 'Hide the other ways' : 'Chat, review, discussion, split work, one agent'}</span></button></div>
+    <div class="modes" role="radiogroup" aria-label="Work mode">${MODES.filter(([k]) => k === 'auto' || (k === 'hermes_lead' && hermesUp()) || k === o.mode || S.modesOpen).map(([k, l, s]) => `<button type="button" class="mode${o.mode === k ? ' on' : ''}" role="radio" aria-checked="${o.mode === k}" data-mode="${k}"><b>${esc(l)}</b><span>${esc(s)}</span></button>`).join('')}<button type="button" class="mode more" data-act="modesmore" aria-expanded="${S.modesOpen}"><b>${S.modesOpen ? 'less' : 'Another way'}</b><span>${S.modesOpen ? 'Hide the other ways' : 'Chat, review, discussion, split work, one agent'}</span></button></div>
     ${templatesRow()}`;
   if (S.newPop) renderNewPop(true);
 }
@@ -694,7 +698,7 @@ async function loadModels() { try { S.models = await api('/api/models'); } catch
 function optionsHtml() {
   const o = S.newOpts || (S.newOpts = defaultOpts());
   return `<div class="options" id="optsPanel">
-    <label>How they work together${selHtml('optMode', o.mode, [['auto', 'Auto (recommended)'], ['group', 'Group chat: everyone replies'], ['direct', 'One agent replies'], ['discussion', 'Discussion'], ['review', 'Independent review'], ['team', 'Split into workstreams']])}</label>
+    <label>How they work together${selHtml('optMode', o.mode, [['auto', 'Auto (recommended)'], ['group', 'Group chat: everyone replies'], ['direct', 'One agent replies'], ['discussion', 'Discussion'], ['review', 'Independent review'], ['team', 'Split into workstreams'], ['hermes_lead', 'Hermes leads and assigns the work']])}</label>
     <label>Who writes the final answer${selHtml('optCoord', o.coordinator, [['auto', 'Auto'], ['claude', 'Claude'], ['codex', 'Codex'], ['agy', 'agy'], ['hermes', 'Hermes'], ['kimi', 'Kimi'], ...(dsOk(null) ? [['deepseek', 'DeepSeek']] : [])])}</label>
     <label>Max rounds<input id="optRounds" type="number" min="1" max="99" placeholder="From your request, otherwise 2" value="${esc(o.rounds)}"></label>
     <label>Project${selHtml('optProject', o.project || '', [['', 'No project'], ...projects().map((x) => [x.name, x.name])])}</label>
@@ -729,9 +733,9 @@ function previewRoute() {
     if (!text.trim()) { S.routeText = ''; if (line()) line().textContent = 'Auto picks the agents and how they work together.'; return; }
     const o = S.newOpts || defaultOpts();
     try {
-      const r = await post('/api/route-preview', { request: text, mode: o.mode, coordinator: o.coordinator, attachments: S.newAtts });
+      const r = await post('/api/route-preview', { request: text, ...sendMode(o), attachments: S.newAtts });
       const how = r.collab ? 'Shared work: each agent writes a draft on its own, one merges the drafts, and the rest review' : HOW_WORD[r.pattern] || r.pattern;
-      S.routeText = `${o.mode === 'auto' ? 'Auto: ' : ''}${how} · ${r.participants.map((a) => LABEL[a]).join(', ')}${r.rounds ? ` · ${r.rounds} rounds` : ''} · about ${r.planned_calls} calls${r.estimate ? ' · ' + estText(r.estimate) : ''}`;
+      S.routeText = `${o.mode === 'auto' ? 'Auto: ' : o.mode === 'hermes_lead' ? 'Hermes leads: ' : ''}${how} · ${r.participants.map((a) => LABEL[a]).join(', ')}${r.rounds ? ` · ${r.rounds} rounds` : ''} · about ${r.planned_calls} calls${r.estimate ? ' · ' + estText(r.estimate) : ''}`;
       if (line()) line().textContent = S.routeText;
       S.modeHint = r.mode_hint || null;
       if ($('modeHint')) $('modeHint').innerHTML = modeHintHtml();
@@ -1676,7 +1680,7 @@ async function startSession() {
   const settings = { modes: o.modes, web: !!o.web, agent_models: o.models };
   if (o.rounds) settings.max_rounds = Number(o.rounds);
   if (o.cap) settings.max_calls_hard = Number(o.cap);
-  const body = { request: text, mode: o.mode, coordinator: o.coordinator, attachments: S.newAtts, settings, acceptance: o.acceptance || '',
+  const body = { request: text, ...sendMode(o), attachments: S.newAtts, settings, acceptance: o.acceptance || '',
     sensitive: !!o.sensitive, sensitive_authorization: o.sensitive ? o.sensAuth : '', native_history_authorization: o.sensitive ? o.nativeAuth : '', unenforced_ack: true,
     spoken: !!S.spokenNext, project: o.project || '' };
   S.spokenNext = false;

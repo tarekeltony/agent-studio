@@ -422,7 +422,11 @@ function setSide(show) {
 function toggleSide() { if (SMALL.matches) setSide(!$('app').classList.contains('side-open')); else setSide($('app').classList.contains('side-hidden')); }
 function greet() { const h = new Date().getHours(); return h < 12 ? 'صباح الخير يا طارق' : h < 18 ? 'أهلًا يا طارق' : 'مساء الخير يا طارق'; }
 const MODES = [['auto', 'Auto', 'البرنامج يختار'], ['group', 'دردشة', 'كل واحد يرد لنفسه'], ['review', 'مراجعة مستقلة', 'كل واحد لوحده وبعدين مقارنة'],
-  ['discussion', 'نقاش', 'يتناقشوا وواحد يلخّص'], ['team', 'شغل متقسم', 'مسارات بالتوازي ومراجع'], ['direct', 'agent واحد', 'أسرع رد']];
+  ['discussion', 'نقاش', 'يتناقشوا وواحد يلخّص'], ['team', 'شغل متقسم', 'مسارات بالتوازي ومراجع'], ['direct', 'agent واحد', 'أسرع رد'],
+  ['hermes_lead', 'Hermes يدير', 'بيستلم منك، يوزّع على الباقيين، ويجمع النتيجة']];
+// 10-Nov: "Hermes leads" = the team pattern with Hermes as coordinator (plans the workstreams, integrates the result)
+function sendMode(o) { return o.mode === 'hermes_lead' ? { mode: 'team', coordinator: 'hermes' } : { mode: o.mode, coordinator: o.coordinator }; }
+function hermesUp() { const h = S.health && S.health.agents && S.health.agents.hermes; return !S.health || !!(h && h.cli_found); }
 function renderHome() {
   const h = $('vHome');
   if (!h.dataset.built) {
@@ -657,7 +661,7 @@ function renderNewBox() {
     ${voiceBar()}
     <div class="route" id="routeLine">${esc(S.routeText || 'Auto بيختار الـ agents وطريقة شغلهم من طلبك؛ هتشوف هنا مين وإزاي قبل ما تبدأ.')}</div>
     <div id="modeHint" class="mhint" aria-live="polite">${modeHintHtml()}</div>
-    <div class="modes" role="radiogroup" aria-label="طريقة الشغل">${MODES.filter(([k]) => k === 'auto' || k === o.mode || S.modesOpen).map(([k, l, s]) => `<button type="button" class="mode${o.mode === k ? ' on' : ''}" role="radio" aria-checked="${o.mode === k}" data-mode="${k}"><b>${esc(l)}</b><span>${esc(s)}</span></button>`).join('')}<button type="button" class="mode more" data-act="modesmore" aria-expanded="${S.modesOpen}"><b>${S.modesOpen ? 'أقل' : 'طريقة تانية'}</b><span>${S.modesOpen ? 'خبّي باقي الطرق' : 'دردشة، مراجعة، نقاش، شغل متقسم، agent واحد'}</span></button></div>
+    <div class="modes" role="radiogroup" aria-label="طريقة الشغل">${MODES.filter(([k]) => k === 'auto' || (k === 'hermes_lead' && hermesUp()) || k === o.mode || S.modesOpen).map(([k, l, s]) => `<button type="button" class="mode${o.mode === k ? ' on' : ''}" role="radio" aria-checked="${o.mode === k}" data-mode="${k}"><b>${esc(l)}</b><span>${esc(s)}</span></button>`).join('')}<button type="button" class="mode more" data-act="modesmore" aria-expanded="${S.modesOpen}"><b>${S.modesOpen ? 'أقل' : 'طريقة تانية'}</b><span>${S.modesOpen ? 'خبّي باقي الطرق' : 'دردشة، مراجعة، نقاش، شغل متقسم، agent واحد'}</span></button></div>
     ${templatesRow()}`;
   if (S.newPop) renderNewPop(true);
 }
@@ -693,7 +697,7 @@ async function loadModels() { try { S.models = await api('/api/models'); } catch
 function optionsHtml() {
   const o = S.newOpts || (S.newOpts = defaultOpts());
   return `<div class="options" id="optsPanel">
-    <label>طريقة شغلهم مع بعض${selHtml('optMode', o.mode, [['auto', 'Auto (المقترح)'], ['group', 'دردشة جماعية: كل واحد يرد'], ['direct', 'agent واحد يرد'], ['discussion', 'نقاش'], ['review', 'مراجعة مستقلة'], ['team', 'تقسيم لمسارات شغل']])}</label>
+    <label>طريقة شغلهم مع بعض${selHtml('optMode', o.mode, [['auto', 'Auto (المقترح)'], ['group', 'دردشة جماعية: كل واحد يرد'], ['direct', 'agent واحد يرد'], ['discussion', 'نقاش'], ['review', 'مراجعة مستقلة'], ['team', 'تقسيم لمسارات شغل'], ['hermes_lead', 'Hermes يدير الشغل ويوزّعه']])}</label>
     <label>مين يكتب الإجابة النهائية${selHtml('optCoord', o.coordinator, [['auto', 'Auto'], ['claude', 'Claude'], ['codex', 'Codex'], ['agy', 'agy'], ['hermes', 'Hermes'], ['kimi', 'Kimi'], ...(dsOk(null) ? [['deepseek', 'DeepSeek']] : [])])}</label>
     <label>أقصى عدد جولات<input id="optRounds" type="number" min="1" max="99" placeholder="من طلبك، وإلا 2" value="${esc(o.rounds)}"></label>
     <label>المشروع${selHtml('optProject', o.project || '', [['', 'من غير مشروع'], ...projects().map((x) => [x.name, x.name])])}</label>
@@ -728,9 +732,9 @@ function previewRoute() {
     if (!text.trim()) { S.routeText = ''; if (line()) line().textContent = 'Auto بيختار الـ agents وطريقة شغلهم مع بعض.'; return; }
     const o = S.newOpts || defaultOpts();
     try {
-      const r = await post('/api/route-preview', { request: text, mode: o.mode, coordinator: o.coordinator, attachments: S.newAtts });
+      const r = await post('/api/route-preview', { request: text, ...sendMode(o), attachments: S.newAtts });
       const how = r.collab ? 'شغل مشترك: كل واحد يكتب مسودة لوحده، وواحد يدمج المسودات، والباقي يراجعوا' : HOW_WORD[r.pattern] || r.pattern;
-      S.routeText = `${o.mode === 'auto' ? 'Auto: ' : ''}${how} · ${r.participants.map((a) => LABEL[a]).join('، ')}${r.rounds ? ` · ${r.rounds} جولات` : ''} · حوالي ${r.planned_calls} مكالمة${r.estimate ? ' · ' + estText(r.estimate) : ''}`;
+      S.routeText = `${o.mode === 'auto' ? 'Auto: ' : o.mode === 'hermes_lead' ? 'Hermes يدير: ' : ''}${how} · ${r.participants.map((a) => LABEL[a]).join('، ')}${r.rounds ? ` · ${r.rounds} جولات` : ''} · حوالي ${r.planned_calls} مكالمة${r.estimate ? ' · ' + estText(r.estimate) : ''}`;
       if (line()) line().textContent = S.routeText;
       S.modeHint = r.mode_hint || null;
       if ($('modeHint')) $('modeHint').innerHTML = modeHintHtml();
@@ -1675,7 +1679,7 @@ async function startSession() {
   const settings = { modes: o.modes, web: !!o.web, agent_models: o.models };
   if (o.rounds) settings.max_rounds = Number(o.rounds);
   if (o.cap) settings.max_calls_hard = Number(o.cap);
-  const body = { request: text, mode: o.mode, coordinator: o.coordinator, attachments: S.newAtts, settings, acceptance: o.acceptance || '',
+  const body = { request: text, ...sendMode(o), attachments: S.newAtts, settings, acceptance: o.acceptance || '',
     sensitive: !!o.sensitive, sensitive_authorization: o.sensitive ? o.sensAuth : '', native_history_authorization: o.sensitive ? o.nativeAuth : '', unenforced_ack: true,
     spoken: !!S.spokenNext, project: o.project || '' };
   S.spokenNext = false;
