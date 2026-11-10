@@ -1391,7 +1391,8 @@ def inbox():
     waiting = [{"session_id": s["id"], "title": s["title"], "status": s["status"]} for s in store.sessions(None, "all")
                if s["status"] in ("awaiting_confirmation", "paused", "interrupted")]
     props = [{**p, "session_title": title(p["session_id"])} for p in store.all_pending_proposals()]
-    failed = [{**t, "session_title": title(t["session_id"])} for t in store.recent_failed_tasks(time.time() - 2 * 86400)]
+    failed = [{**t, "session_title": title(t["session_id"])} for t in store.recent_failed_tasks(time.time() - 2 * 86400)
+              if not inbox_cleared(t)]
     # 09-Nov: "Separate Decisions needed from Operational issues. Do not present every execution failure as something
     # requiring my decision. Replace generic titles such as 'agy failed' with the task name, an understandable cause and
     # the recommended next action."
@@ -1433,6 +1434,39 @@ def inbox():
     need_you = sum(1 for o in operational if o.get("needs") == "you")
     return {"waiting": waiting, "proposals": props, "failed": failed, "decisions": decisions, "operational": operational,
             "count": len(decisions) + need_you, "decision_count": len(decisions), "operational_count": len(operational)}
+
+
+def inbox_cleared(f):
+    """10-Nov (Tarek: "عايزها تتشال"): a failed call no longer waits on Tarek once the conversation moved on after it
+    (he wrote again there, or a later call there finished) or he removed it from the list himself."""
+    end = f.get("ended") or 0
+    for e in store.events(f["session_id"]):
+        if e["type"] == "inbox.dismissed" and (e.get("meta") or {}).get("task_id") in (f["task_id"], "*"):
+            return "removed by you"
+        if e["type"] == "user.message" and (e.get("ts") or 0) > end:
+            return "you wrote again in this conversation"
+    if any(t["status"] in ("completed", "partial", "verified") and (t.get("ended") or 0) > end
+           for t in store.tasks(f["session_id"])):
+        return "a later call in this conversation finished"
+    return ""
+
+
+@app.post("/api/inbox/dismiss")
+async def inbox_dismiss(request: Request):
+    """Remove failed calls from "Waiting on you" (one task_id, or all=true for every one listed now). Only the list
+    changes: the conversation keeps the call and its record."""
+    d = await request.json()
+    if d.get("all"):
+        ids = [(f["session_id"], f["task_id"]) for f in inbox()["failed"]]
+    else:
+        t = store.task(str(d.get("task_id") or ""))
+        if not t:
+            raise HTTPException(404)
+        ids = [(t["session_id"], t["id"])]
+    for sid, tid in ids:
+        store.add_event(sid, "inbox.dismissed", sender="you", meta={"task_id": tid, "has_body": False,
+                        "note": "removed from Waiting on you; the conversation keeps the call"})
+    return {"removed": len(ids)}
 
 
 @app.get("/api/usage")

@@ -556,12 +556,12 @@ function needRows0(ib) {
   const WS = { awaiting_confirmation: 'Waiting for your confirmation before starting', paused: 'Paused', interrupted: 'Interrupted when the app closed' };
   if (ib.decisions) return [   // 09-Nov: decisions first; a failure the system handles itself is not a decision
     ...ib.decisions.map((d) => ({ cls: 'w', ic: '?', t: d.kind === 'proposal' ? (d.title || 'Proposal') : (d.title || 'Conversation'), s: DEC_WORD[d.kind] || d.why || '', open: `${d.session_id}|props` })),
-    ...ib.operational.filter((o) => o.needs === 'you').map((o) => ({ cls: o.kind === 'failed_call' ? 'bad' : 'w', ic: o.kind === 'failed_call' ? '×' : '!', t: o.title || 'Conversation', s: opText(o), open: `${o.session_id}|` })),
+    ...ib.operational.filter((o) => o.needs === 'you').map((o) => ({ cls: o.kind === 'failed_call' ? 'bad' : 'w', ic: o.kind === 'failed_call' ? '×' : '!', t: o.title || 'Conversation', s: opText(o), open: `${o.session_id}|`, task: o.kind === 'failed_call' ? o.task_id : '' })),
   ];
   return [
     ...ib.waiting.map((w) => ({ cls: 'w', ic: '!', t: w.title || 'Conversation', s: WS[w.status] || w.status, open: `${w.session_id}|props` })),
     ...ib.proposals.map((p) => ({ cls: 'w', ic: '?', t: p.title || 'Proposal', s: `Proposal from ${LABEL[p.author] || p.author || ''} · ${p.session_title || ''}`, open: `${p.session_id}|props` })),
-    ...ib.failed.map((f) => ({ cls: 'bad', ic: '×', t: `${LABEL[f.agent] || f.agent} ${TASK_WORD[f.status] || f.status}`, s: `${f.session_title || ''} · ${when(f.ended || 0)}`, open: `${f.session_id}|` })),
+    ...ib.failed.map((f) => ({ cls: 'bad', ic: '×', t: `${LABEL[f.agent] || f.agent} ${TASK_WORD[f.status] || f.status}`, s: `${f.session_title || ''} · ${when(f.ended || 0)}`, open: `${f.session_id}|`, task: f.task_id })),
   ];
 }
 // 09-Nov: what changed since Tarek last opened the app (this computer only; read from the conversation list)
@@ -699,7 +699,8 @@ function renderSessList() {
   let h = `<label class="sr" for="homeSearch">Filter conversations</label><input id="homeSearch" class="side-search" style="margin:0 4px 6px;width:calc(100% - 8px)" type="search" placeholder="Filter by name" value="${esc(S.q)}" autocomplete="off">`;
   if (S.selecting) h += `<div class="selbar"><span>${S.selected.size} selected</span><button class="tbtn" type="button" id="btnSelAll">Everyone</button><button class="tbtn stop" type="button" id="btnSelDelete"${S.selected.size ? '' : ' disabled'}>Delete</button><button class="tbtn" type="button" id="btnSelect">Cancel</button></div>`;
   const rows = needRows(ib);
-  if (rows.length) h += `<div class="sgh">Waiting on you <span class="n">${rows.length}</span></div>${rows.slice(0, 6).map((r) => `<button class="ibx ${r.cls === 'bad' ? 'bad' : ''}" type="button" data-inbox-open="${esc(r.open)}"><span class="ic">${r.ic}</span><span class="x"><b dir="auto">${esc(r.t)}</b><span dir="auto">${esc(r.s)}</span></span></button>`).join('')}`;
+  // 10-Nov (Tarek: "عايزها تتشال"): old failed attempts can be removed from the list (the conversation keeps them)
+  if (rows.length) h += `<div class="sgh">Waiting on you <span class="n">${rows.length}</span>${rows.some((r) => r.task) ? '<button type="button" data-inbox-dismiss="all" title="Remove every failed attempt from this list; the conversations themselves do not change">Clear old attempts</button>' : ''}</div>${rows.slice(0, 6).map((r) => `<div class="ibxw"><button class="ibx ${r.cls === 'bad' ? 'bad' : ''}" type="button" data-inbox-open="${esc(r.open)}"><span class="ic">${r.ic}</span><span class="x"><b dir="auto">${esc(r.t)}</b><span dir="auto">${esc(r.s)}</span></span></button>${r.task ? `<button class="ibx-x" type="button" data-inbox-dismiss="${esc(r.task)}" title="Remove it from this list; the conversation itself does not change" aria-label="Remove from list">×</button>` : ''}</div>`).join('')}`;
   if (running.length) h += `<div class="sgh">Running now</div>${running.map((s) => siItem(s)).join('')}`;
   if (pinned.length) h += `<div class="sgh">Pinned</div>${pinned.map((s) => siItem(s)).join('')}`;
   h += `<div class="sgh">Projects<button type="button" data-act="newproj" title="New project">+ Project</button></div>`;
@@ -2502,6 +2503,10 @@ document.addEventListener('click', async (ev) => {
   if (d.tpl != null) return useTemplate(Number(d.tpl));
   if (d.tplDel != null) { deleteTemplate(Number(d.tplDel)); return; }
   if (d.projFilter != null) { S.proj = d.projFilter; pref('proj', S.proj || null); renderSessList(); return; }
+  if (d.inboxDismiss) {
+    try { const r = await post('/api/inbox/dismiss', d.inboxDismiss === 'all' ? { all: true } : { task_id: d.inboxDismiss }); toast(r.removed > 1 ? `Removed ${r.removed} attempts from the list` : 'Removed from the list'); } catch (e) { toast(e.message, true); }
+    await loadInbox(); renderSessList(); return;
+  }
   if (d.inboxOpen) { const [sid, tab] = d.inboxOpen.split('|'); await openSession(sid); if (tab) setWs(true, tab); return; }
   if (d.mention) return pickMention(d.mention);
   if (d.kpi != null) { S.kpi = S.kpi === d.kpi || d.kpi === 'all' ? '' : d.kpi; renderSessList(); return; }
