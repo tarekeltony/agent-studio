@@ -120,6 +120,7 @@ async function loadSessions() {
 async function loadHealth() {
   try { S.health = await api('/api/health'); } catch (_) {}
   try { S.appSt = await api('/api/settings'); } catch (_) {}
+  if (S.appSt && S.appSt.ui_text_size) applyTextSize(S.appSt.ui_text_size);
   try { S.ds = await api('/api/deepseek'); } catch (_) {}
   try { S.limits = await api('/api/agents/limits'); } catch (_) {}
   renderHomeLists();
@@ -513,6 +514,41 @@ function renderRailState() {
 }
 function applyTheme(t) { document.documentElement.setAttribute('data-theme', t); }
 applyTheme(pref('theme') || (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'));
+// 11-Nov (Tarek: "اريد اضافة التحكم فى حجم الخط"): the whole screen grows or shrinks together. Saved in Settings,
+// because the app opens on a new address each launch and the browser's memory alone would forget it.
+const TEXT_STEPS = [0.85, 0.9, 1, 1.1, 1.2, 1.3, 1.45];
+function textSize() { return Number(document.documentElement.style.getPropertyValue('--z')) || 1; }
+function textPct() { return `${Math.round(textSize() * 100)}%`; }
+function applyTextSize(v) {
+  v = Math.max(TEXT_STEPS[0], Math.min(TEXT_STEPS[TEXT_STEPS.length - 1], Number(v) || 1));
+  document.documentElement.style.setProperty('--z', String(v)); pref('textSize', String(v));
+  document.querySelectorAll('.tsz-val').forEach((e) => { e.textContent = textPct(); });
+  document.querySelectorAll('[data-tstep]').forEach((b) => {
+    const k = b.dataset.tstep; b.disabled = (k === '-1' && v <= TEXT_STEPS[0]) || (k === '1' && v >= TEXT_STEPS[TEXT_STEPS.length - 1]) || (k === '0' && v === 1);
+  });
+}
+applyTextSize(pref('textSize') || 1);
+let textSaveT = 0;
+function stepText(dir) {
+  const cur = textSize();
+  let i = TEXT_STEPS.reduce((b, x, j) => (Math.abs(x - cur) < Math.abs(TEXT_STEPS[b] - cur) ? j : b), 0);
+  i = dir === 0 ? TEXT_STEPS.indexOf(1) : Math.max(0, Math.min(TEXT_STEPS.length - 1, i + dir));
+  const v = TEXT_STEPS[i];
+  applyTextSize(v);
+  if (S.appSt) S.appSt.ui_text_size = v;
+  clearTimeout(textSaveT);
+  textSaveT = setTimeout(() => api('/api/settings', { method: 'PUT', body: JSON.stringify({ ui_text_size: v }) }).catch((e) => toast(e.message, true)), 400);
+}
+function textCtl() {
+  const v = textSize(), off = (c) => (c ? ' disabled' : '');
+  return `<span class="tsz"><button class="tbtn" type="button" data-tstep="-1" dir="ltr" aria-label="Smaller text" title="Smaller text"${off(v <= TEXT_STEPS[0])}>A−</button><b class="tsz-val" aria-live="polite">${textPct()}</b><button class="tbtn" type="button" data-tstep="1" dir="ltr" aria-label="Bigger text" title="Bigger text"${off(v >= TEXT_STEPS[TEXT_STEPS.length - 1])}>A+</button><button class="lnk" type="button" data-tstep="0"${off(v === 1)}>Normal</button></span>`;
+}
+function toggleTextPop(open) {
+  const p = $('textPop'), b = $('goText'); if (!p || !b) return;
+  const on = open === undefined ? p.hidden : open;
+  if (on) { p.innerHTML = `<div class="lab">Text size</div>${textCtl()}<small>Makes everything on the screen bigger or smaller, and stays that way next time.</small>`; applyTextSize(textSize()); }
+  p.hidden = !on; b.setAttribute('aria-expanded', String(on));
+}
 function toggleTheme() { const t = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark'; pref('theme', t); applyTheme(t); }
 // the inspector: closed by default; it explains, it is never needed to work
 const WS_ALIAS = { board: 'props', tl: 'tl', files: 'files', props: 'props', details: 'details', agents: 'agents' };
@@ -2025,6 +2061,7 @@ function renderSettings() {
       <div class="set-row"><div class="set-txt"><b>Most calls per message from you</b><span>A safety ceiling counted from each message; you can change it for one conversation in its options.</span></div>${num('max_calls_hard', d.max_calls_hard ?? 40, 1, 80, 'calls')}</div>`,
     look: `<div class="set-row"><div class="set-txt"><b>Language</b><span>Interface language; the agents’ replies stay in the language they write in.</span></div>${seg('_lang', document.documentElement.lang === 'en' ? 'en' : 'ar', [['ar', 'العربي'], ['en', 'English']])}</div>
       <div class="set-row"><div class="set-txt"><b>Appearance</b><span>Saved on this device.</span></div>${seg('_theme', document.documentElement.getAttribute('data-theme'), [['light', 'Light'], ['dark', 'Dark']])}</div>
+      <div class="set-row"><div class="set-txt"><b>Text size</b><span>Makes everything on the screen bigger or smaller together, and stays that way next time. Also on the Aa button at the bottom.</span></div>${textCtl()}</div>
       <div class="set-row"><div class="set-txt"><b>Screen the app opens on</b><span>You can switch at any time with the “Classic screen” button.</span></div>${seg('_ui', (() => { try { return localStorage.getItem('as.ui') === 'classic' ? 'classic' : 'v2'; } catch (_) { return 'v2'; } })(), [['v2', 'New'], ['classic', 'Classic']])}</div>
       <div class="set-row"><div class="set-txt"><b>Desktop notifications</b><span>When the work finishes, needs your decision, or an agent gets stuck.</span></div><button type="button" class="switch" role="switch" aria-checked="${!!S.notify}" data-act="notify" aria-label="Notifications"><i></i></button></div>`,
     roles: `<p class="lead2">Automatic assignment asks for a role, and here you decide who fills it. If this agent is not available, the app picks another and tells you why.</p>
@@ -2166,7 +2203,7 @@ function palItems(q) {
   if (m && S.sid) { const a = MENTION_AGENT[m[1].toLowerCase()]; return [{ g: 'Send', ic: '➤', t: `Send to ${LABEL[a]}: «${m[2]}»`, s: 'Enter', run: () => sendFromPal(a, m[2]) }]; }
   const ql = q.toLowerCase(), hit = (t) => !ql || String(t || '').toLowerCase().includes(ql);
   const cmds = [
-    ['New conversation', '+', newConversation], ['Home', '⌂', newConversation], ['Settings', '⚙', openSettings], ['Outside conversations', '↩', openOutside], ['Light or dark', '◐', toggleTheme],
+    ['New conversation', '+', newConversation], ['Home', '⌂', newConversation], ['Settings', '⚙', openSettings], ['Outside conversations', '↩', openOutside], ['Light or dark', '◐', toggleTheme], ['Bigger text', 'A+', () => stepText(1)], ['Smaller text', 'A−', () => stepText(-1)],
     ...(S.sid ? [['Open conversation', '💬', () => setView('session')], ['Focus mode', '◎', toggleFocus], ['Files', '📄', () => setWs(true, 'files')], ['Team proposals', '!', () => setWs(true, 'props')],
       ['Timeline', '⋮', () => setWs(true, 'tl')], ['Board', '▦', () => setWs(true, 'board')], ['Details and agents’ history', 'i', () => setWs(true, 'details')], ['Conversation options', '⚙', () => { setView('session'); S.pop = true; renderSessPop(true); }]] : []),
     ...(S.sess && S.sess.live && S.sess.live.busy ? [['Stop all', '■', () => control('cancel')]] : []),
@@ -2742,6 +2779,7 @@ document.addEventListener('click', (ev) => {
   if (d.askfull) { stop(); S.askFull.add(d.askfull); S.nearBottom = false; renderConv(); return; }
   if (d.filter) { stop(); S.filter = d.filter; S.nearBottom = false; renderConv(); renderPulse(); $('conv').scrollTop = 0; return; }
   if (d.goto) { stop(); goChap(d.goto); return; }
+  if (d.tstep != null) { stop(); stepText(Number(d.tstep)); return; }
   if (d.switchmode) { stop(); keepDraft(); switchMode(d.switchmode); return; }
   if (d.mode) { stop(); if ($('optsPanel')) readOpts(); const o = S.newOpts || (S.newOpts = defaultOpts()); o.mode = d.mode; keepDraft(); renderNewBox(); previewRoute(); const b = $('box'); if (b) b.focus(); return; }
   if (d.projtoggle != null) { stop(); S.projClosed.has(d.projtoggle) ? S.projClosed.delete(d.projtoggle) : S.projClosed.add(d.projtoggle); pref('projClosed', JSON.stringify([...S.projClosed])); renderSessList(); return; }
@@ -2770,6 +2808,11 @@ document.addEventListener('click', (ev) => {
 $('goNew').onclick = () => { newConversation(); if (SMALL.matches) setSide(false); };
 $('goPal').onclick = () => openPal();
 $('goTheme').onclick = toggleTheme;
+if ($('goText')) {
+  $('goText').onclick = (ev) => { ev.stopPropagation(); toggleTextPop(); };
+  document.addEventListener('click', (ev) => { const p = $('textPop'); if (p && !p.hidden && !p.contains(ev.target) && ev.target !== $('goText')) toggleTextPop(false); });
+  document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && $('textPop') && !$('textPop').hidden) toggleTextPop(false); });
+}
 $('goSettings').onclick = () => { openSettings(); if (SMALL.matches) setSide(false); };
 $('goOutside').onclick = openOutside;
 if ($('goTeams')) $('goTeams').onclick = openTeamsArea;

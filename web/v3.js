@@ -119,6 +119,7 @@ async function loadSessions() {
 async function loadHealth() {
   try { S.health = await api('/api/health'); } catch (_) {}
   try { S.appSt = await api('/api/settings'); } catch (_) {}
+  if (S.appSt && S.appSt.ui_text_size) applyTextSize(S.appSt.ui_text_size);
   try { S.ds = await api('/api/deepseek'); } catch (_) {}
   try { S.limits = await api('/api/agents/limits'); } catch (_) {}
   renderHomeLists();
@@ -512,6 +513,41 @@ function renderRailState() {
 }
 function applyTheme(t) { document.documentElement.setAttribute('data-theme', t); }
 applyTheme(pref('theme') || (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'));
+// 11-Nov (Tarek: "اريد اضافة التحكم فى حجم الخط"): the whole screen grows or shrinks together. Saved in Settings,
+// because the app opens on a new address each launch and the browser's memory alone would forget it.
+const TEXT_STEPS = [0.85, 0.9, 1, 1.1, 1.2, 1.3, 1.45];
+function textSize() { return Number(document.documentElement.style.getPropertyValue('--z')) || 1; }
+function textPct() { return `${Math.round(textSize() * 100)}%`; }
+function applyTextSize(v) {
+  v = Math.max(TEXT_STEPS[0], Math.min(TEXT_STEPS[TEXT_STEPS.length - 1], Number(v) || 1));
+  document.documentElement.style.setProperty('--z', String(v)); pref('textSize', String(v));
+  document.querySelectorAll('.tsz-val').forEach((e) => { e.textContent = textPct(); });
+  document.querySelectorAll('[data-tstep]').forEach((b) => {
+    const k = b.dataset.tstep; b.disabled = (k === '-1' && v <= TEXT_STEPS[0]) || (k === '1' && v >= TEXT_STEPS[TEXT_STEPS.length - 1]) || (k === '0' && v === 1);
+  });
+}
+applyTextSize(pref('textSize') || 1);
+let textSaveT = 0;
+function stepText(dir) {
+  const cur = textSize();
+  let i = TEXT_STEPS.reduce((b, x, j) => (Math.abs(x - cur) < Math.abs(TEXT_STEPS[b] - cur) ? j : b), 0);
+  i = dir === 0 ? TEXT_STEPS.indexOf(1) : Math.max(0, Math.min(TEXT_STEPS.length - 1, i + dir));
+  const v = TEXT_STEPS[i];
+  applyTextSize(v);
+  if (S.appSt) S.appSt.ui_text_size = v;
+  clearTimeout(textSaveT);
+  textSaveT = setTimeout(() => api('/api/settings', { method: 'PUT', body: JSON.stringify({ ui_text_size: v }) }).catch((e) => toast(e.message, true)), 400);
+}
+function textCtl() {
+  const v = textSize(), off = (c) => (c ? ' disabled' : '');
+  return `<span class="tsz"><button class="tbtn" type="button" data-tstep="-1" dir="ltr" aria-label="صغّر الخط" title="صغّر الخط"${off(v <= TEXT_STEPS[0])}>A−</button><b class="tsz-val" aria-live="polite">${textPct()}</b><button class="tbtn" type="button" data-tstep="1" dir="ltr" aria-label="كبّر الخط" title="كبّر الخط"${off(v >= TEXT_STEPS[TEXT_STEPS.length - 1])}>A+</button><button class="lnk" type="button" data-tstep="0"${off(v === 1)}>العادي</button></span>`;
+}
+function toggleTextPop(open) {
+  const p = $('textPop'), b = $('goText'); if (!p || !b) return;
+  const on = open === undefined ? p.hidden : open;
+  if (on) { p.innerHTML = `<div class="lab">حجم الخط</div>${textCtl()}<small>بيكبّر أو يصغّر كل حاجة في الشاشة، وبيفضل كده المرة الجاية.</small>`; applyTextSize(textSize()); }
+  p.hidden = !on; b.setAttribute('aria-expanded', String(on));
+}
 function toggleTheme() { const t = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark'; pref('theme', t); applyTheme(t); }
 // the inspector: closed by default; it explains, it is never needed to work
 const WS_ALIAS = { board: 'props', tl: 'tl', files: 'files', props: 'props', details: 'details', agents: 'agents' };
@@ -2024,6 +2060,7 @@ function renderSettings() {
       <div class="set-row"><div class="set-txt"><b>أقصى عدد مكالمات لكل رسالة منك</b><span>سقف أمان بيتحسب من أول كل رسالة؛ وتقدر تغيّره لمحادثة واحدة من خياراتها.</span></div>${num('max_calls_hard', d.max_calls_hard ?? 40, 1, 80, 'مكالمة')}</div>`,
     look: `<div class="set-row"><div class="set-txt"><b>اللغة</b><span>لغة الواجهة؛ ردود الـ agents بتفضل باللغة اللي بيكتبوا بيها.</span></div>${seg('_lang', document.documentElement.lang === 'en' ? 'en' : 'ar', [['ar', 'العربي'], ['en', 'English']])}</div>
       <div class="set-row"><div class="set-txt"><b>الشكل</b><span>بيتحفظ على الجهاز ده.</span></div>${seg('_theme', document.documentElement.getAttribute('data-theme'), [['light', 'فاتح'], ['dark', 'داكن']])}</div>
+      <div class="set-row"><div class="set-txt"><b>حجم الخط</b><span>بيكبّر أو يصغّر كل حاجة في الشاشة مع بعض، وبيفضل كده المرة الجاية. تلاقيه كمان في زرار «Aa» تحت.</span></div>${textCtl()}</div>
       <div class="set-row"><div class="set-txt"><b>الواجهة اللي البرنامج يفتح عليها</b><span>تقدر تبدّل في أي وقت من زرار «الواجهة القديمة».</span></div>${seg('_ui', (() => { try { return localStorage.getItem('as.ui') === 'classic' ? 'classic' : 'v2'; } catch (_) { return 'v2'; } })(), [['v2', 'الجديدة'], ['classic', 'القديمة']])}</div>
       <div class="set-row"><div class="set-txt"><b>إشعارات على الكمبيوتر</b><span>لما الشغل يخلص، أو يحتاج قرارك، أو agent يعلق.</span></div><button type="button" class="switch" role="switch" aria-checked="${!!S.notify}" data-act="notify" aria-label="الإشعارات"><i></i></button></div>`,
     roles: `<p class="lead2">التوزيع التلقائي بيطلب دور، وهنا بتحدد مين بيقوم بيه. لو الـ agent ده مش متاح، البرنامج بيختار غيره ويقولك ليه.</p>
@@ -2165,7 +2202,7 @@ function palItems(q) {
   if (m && S.sid) { const a = MENTION_AGENT[m[1].toLowerCase()]; return [{ g: 'ابعت', ic: '➤', t: `ابعت لـ ${LABEL[a]}: «${m[2]}»`, s: 'Enter', run: () => sendFromPal(a, m[2]) }]; }
   const ql = q.toLowerCase(), hit = (t) => !ql || String(t || '').toLowerCase().includes(ql);
   const cmds = [
-    ['محادثة جديدة', '+', newConversation], ['الرئيسية', '⌂', newConversation], ['الإعدادات', '⚙', openSettings], ['محادثات من برّه البرنامج', '↩', openOutside], ['فاتح أو داكن', '◐', toggleTheme],
+    ['محادثة جديدة', '+', newConversation], ['الرئيسية', '⌂', newConversation], ['الإعدادات', '⚙', openSettings], ['محادثات من برّه البرنامج', '↩', openOutside], ['فاتح أو داكن', '◐', toggleTheme], ['كبّر الخط', 'A+', () => stepText(1)], ['صغّر الخط', 'A−', () => stepText(-1)],
     ...(S.sid ? [['المحادثة المفتوحة', '💬', () => setView('session')], ['وضع التركيز', '◎', toggleFocus], ['الملفات', '📄', () => setWs(true, 'files')], ['اقتراحات الفريق', '!', () => setWs(true, 'props')],
       ['الخط الزمني', '⋮', () => setWs(true, 'tl')], ['اللوحة', '▦', () => setWs(true, 'board')], ['التفاصيل وتاريخ الـ agents', 'i', () => setWs(true, 'details')], ['خيارات المحادثة', '⚙', () => { setView('session'); S.pop = true; renderSessPop(true); }]] : []),
     ...(S.sess && S.sess.live && S.sess.live.busy ? [['إيقاف الكل', '■', () => control('cancel')]] : []),
@@ -2741,6 +2778,7 @@ document.addEventListener('click', (ev) => {
   if (d.askfull) { stop(); S.askFull.add(d.askfull); S.nearBottom = false; renderConv(); return; }
   if (d.filter) { stop(); S.filter = d.filter; S.nearBottom = false; renderConv(); renderPulse(); $('conv').scrollTop = 0; return; }
   if (d.goto) { stop(); goChap(d.goto); return; }
+  if (d.tstep != null) { stop(); stepText(Number(d.tstep)); return; }
   if (d.switchmode) { stop(); keepDraft(); switchMode(d.switchmode); return; }
   if (d.mode) { stop(); if ($('optsPanel')) readOpts(); const o = S.newOpts || (S.newOpts = defaultOpts()); o.mode = d.mode; keepDraft(); renderNewBox(); previewRoute(); const b = $('box'); if (b) b.focus(); return; }
   if (d.projtoggle != null) { stop(); S.projClosed.has(d.projtoggle) ? S.projClosed.delete(d.projtoggle) : S.projClosed.add(d.projtoggle); pref('projClosed', JSON.stringify([...S.projClosed])); renderSessList(); return; }
@@ -2769,6 +2807,11 @@ document.addEventListener('click', (ev) => {
 $('goNew').onclick = () => { newConversation(); if (SMALL.matches) setSide(false); };
 $('goPal').onclick = () => openPal();
 $('goTheme').onclick = toggleTheme;
+if ($('goText')) {
+  $('goText').onclick = (ev) => { ev.stopPropagation(); toggleTextPop(); };
+  document.addEventListener('click', (ev) => { const p = $('textPop'); if (p && !p.hidden && !p.contains(ev.target) && ev.target !== $('goText')) toggleTextPop(false); });
+  document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && $('textPop') && !$('textPop').hidden) toggleTextPop(false); });
+}
 $('goSettings').onclick = () => { openSettings(); if (SMALL.matches) setSide(false); };
 $('goOutside').onclick = openOutside;
 if ($('goTeams')) $('goTeams').onclick = openTeamsArea;

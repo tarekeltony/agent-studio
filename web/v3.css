@@ -738,3 +738,30 @@ label.chk { display: flex; gap: 6px; align-items: center; }
 .kreq.clamp { max-height: 7.2em; overflow: hidden; -webkit-mask-image: linear-gradient(to bottom, #000 60%, transparent); mask-image: linear-gradient(to bottom, #000 60%, transparent); }
 .kreq > :first-child { margin-top: 0; }
 .klist li.kn.new { border-color: var(--accent); }
+
+/* 11-Nov: text size (Tarek: "اريد اضافة التحكم فى حجم الخط"). --z scales the whole screen; anything sized from the
+   window (vh, vw) is divided by it so the layout still fits the window. */
+:root { --z: 1; }
+html { zoom: var(--z); }
+.app { height: calc(100vh / var(--z)); }
+.overlay { padding-top: calc(12vh / var(--z)); }
+.pal { width: min(640px, calc(100vw / var(--z) - 32px)); }
+#palRes { max-height: calc(56vh / var(--z)); }
+.modal { max-height: calc(86vh / var(--z)); }
+.toast { max-width: min(560px, calc(100vw / var(--z) - 32px)); }
+.viewer { height: calc(70vh / var(--z)); }
+.diff { max-height: calc(66vh / var(--z)); }
+.pop { max-height: min(calc(70vh / var(--z)), 640px); }
+.set-end { height: calc(40vh / var(--z)); }
+.ask textarea { max-height: calc(40vh / var(--z)); }
+@media (max-width: 1280px) { .app.insp-open .insp { width: min(var(--insp), calc(92vw / var(--z))); } }
+@media (max-width: 900px) { .side { width: min(300px, calc(86vw / var(--z))); } }
+.side-f { position: relative; }
+#goText .aa { font-weight: 700; font-size: 13px; letter-spacing: -.02em; line-height: 1; }
+.tsz-pop { position: absolute; bottom: calc(100% + 6px); inset-inline-start: 10px; z-index: 30; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-lg); box-shadow: var(--shadow-3); padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; width: 260px; }
+.tsz-pop .lab { font-size: var(--fs-sm); font-weight: 700; color: var(--ink-2); }
+.tsz-pop small { font-size: 12px; color: var(--ink-3); line-height: 1.5; }
+.tsz { display: inline-flex; align-items: center; gap: 6px; flex: none; }
+.tsz .tbtn { min-width: 40px; justify-content: center; font-weight: 700; }
+.tsz .tsz-val { min-width: 48px; text-align: center; font-variant-numeric: tabular-nums; }
+.tsz button:disabled { opacity: .4; cursor: default; }

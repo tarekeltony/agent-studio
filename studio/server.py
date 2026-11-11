@@ -88,6 +88,11 @@ def clean_settings(d, session=False):
         if k in d and d[k] is not None:
             st[k] = int(d[k])
     st["max_rounds"] = 0 if st["max_rounds"] <= 0 else max(1, min(st["max_rounds"], config.ROUNDS_CAP))   # 0 = no ceiling (Tarek 08-Nov)
+    if d.get("ui_text_size") is not None:   # 11-Nov (Tarek: "اريد اضافة التحكم فى حجم الخط"): the screen's size, 85%..145%
+        try:
+            st["ui_text_size"] = round(max(0.85, min(1.45, float(d["ui_text_size"]))), 2)
+        except (TypeError, ValueError):
+            pass
     st["max_parallel"] = max(1, min(st["max_parallel"], 3))
     st["timeout_s"] = max(60, min(st["timeout_s"], 3600))
     st["max_calls_hard"] = max(1, min(st.get("max_calls_hard", 40), 80))
