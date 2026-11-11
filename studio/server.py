@@ -101,6 +101,8 @@ def clean_settings(d, session=False):
             except (KeyError, TypeError, ValueError):
                 pass
         st["ui_panels"] = cur
+    if isinstance(d.get("ui_companions"), bool) and not session:
+        st["ui_companions"] = d["ui_companions"]
     st["max_parallel"] = max(1, min(st["max_parallel"], 3))
     st["timeout_s"] = max(60, min(st["timeout_s"], 3600))
     st["max_calls_hard"] = max(1, min(st.get("max_calls_hard", 40), 80))

@@ -37,6 +37,7 @@
       <button class="ibtn" id="sideShow" type="button" aria-label="اعرض القايمة (Ctrl B)" title="اعرض القايمة (Ctrl B)" hidden><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
       <div class="ttl"><h1 id="title" dir="auto">مهمة جديدة</h1><div class="status" id="status"></div></div>
       <div class="actions" id="actions"></div>
+      <button class="ibtn companion-peek" id="companionPeek" type="button" aria-label="تحديث الشخصية" aria-controls="companion" aria-expanded="false" hidden></button>
       <button class="ibtn" id="btnInsp" type="button" aria-pressed="false" aria-label="التفاصيل: الـ agents والملفات والسجل (Ctrl I)" title="التفاصيل: الـ agents والملفات والسجل (Ctrl I)" hidden><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M15 4v16M17.5 9h1M17.5 12h1"/></svg></button>
       <button class="ibtn" id="btnMore" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="خيارات المحادثة" title="خيارات المحادثة" hidden><svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/></svg></button>
       <div class="sess-menu" id="moreMenu" role="menu" hidden></div>
@@ -50,6 +51,7 @@
       <div class="pulse" id="pulse" aria-label="مين شغال دلوقتي"></div>
       <div class="stage">
         <section class="conv" id="conv" aria-live="polite"><div class="conv-inner" id="inner"></div></section>
+        <aside class="companion" id="companion" aria-label="تحديث الشخصية" hidden></aside>
         <nav class="scrub" id="scrub" aria-label="فصول المحادثة"></nav>
         <button class="jump" id="jump" type="button" hidden>آخر نشاط &#8595;</button>
       </div>

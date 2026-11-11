@@ -27,6 +27,7 @@ def test_the_page_uses_the_pictures_and_keeps_the_letter_for_tarek():
     for f in ("v3.js", "v3en.js"):
         js = (WEB / f).read_text(encoding="utf-8")
         assert "const AV_PIC = new Set(['claude', 'codex', 'agy', 'hermes', 'kimi', 'deepseek']);" in js
-        assert '<img src="/static/av-${esc(a)}.png"' in js and "${INI[a] || '?'}" in js
+        assert '<img src="/static/myth-portrait-${esc(a)}.png"' in js   # 11-Nov: Codex's portraits replaced the first set
+        assert "${INI[a] || '?'}" in js
     css = (WEB / "v3.css").read_text(encoding="utf-8")
     assert ".av.img { background: var(--surface-2); border-radius: 50%;" in css and "prefers-reduced-motion" in css

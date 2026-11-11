@@ -90,6 +90,16 @@ class FakeHandle:
                            "error": "FIXTURE: sensitive input authorized for transfer, but this mode has no enforced write boundary"}
             return
         token = f"FIXTURE-ANSWER-{s.agent.upper()}-{s.task_id[-4:]}"
+        if "[fixture:companion-hold]" in obj:
+            self.on_event({"type": "tool.started", "tool": "Bash", "tool_id": "read1", "summary": "Get-Content inputs.txt"})
+            self.on_event({"type": "tool.completed", "tool": "Bash", "tool_id": "read1", "status": "ok", "exit_code": 0})
+            if self.cancelled.wait(1.5):
+                return
+            self.on_event({"type": "output.chunk", "text": "تحديث مف"})
+            self.on_event({"type": "output.chunk", "text": "يد: لقيت ٣ صفوف من غير حالة، فاستبعدتهم من الحصر لحد ما تتراجع.\n"})
+            self.cancelled.wait(20)
+            self.result = {"transport": "timeout", "task_status": "timeout_partial", "result_text": "", "duration_s": 20}
+            return
         if "[fixture:steps]" in obj:      # 09-Nov: progress updates separated by tool calls, then keeps running until stopped
             for i, step in enumerate(("Checked the inputs.", "Built the draft.", "Now reviewing the screenshots.")):
                 if i:
@@ -113,6 +123,11 @@ class FakeHandle:
             self.on_event({"type": "output.chunk", "text": text[i:i + 20]})
         pr = {"status": "done", "summary": "fixture answer", "artifacts": [], "evidence": "fixture", "checks": [],
               "unresolved": []}
+        if "[fixture:companion-result]" in obj:
+            pr["studio_takeaway"] = "الحصر فيه ٦ وحدات نشطة بإجمالي ٦٥٠٠، بعد استبعاد الصفوف الناقصة."
+            pr["studio_tip"] = "راجع الصفوف اللي من غير حالة الأول عشان تعرف لو فيه وحدات هترجع للحصر."
+        if "[fixture:companion-decision]" in obj:
+            pr["needs_decision"] = "نستبعد الصفوف الناقصة من الحصر، ولا نضمها مؤقتًا لحد ما تتراجع؟"
         # team workflow steps (09-Nov): a review verdict, a message to another member, a specialist request
         if "This is a REVIEW step" in obj:
             pr["outcome"] = "fail" if ("[fixture:review-fail-once]" in obj and ", round 1" in obj) else "pass"

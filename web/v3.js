@@ -4,6 +4,7 @@
 import { marked } from '/static/vendor/marked.esm.js';
 import DOMPurify from '/static/vendor/purify.es.mjs';
 import { openTeams, renderTeamRun } from './teams.js';
+import { animateCompanion } from './companion-motion.js';
 
 const TOKEN = document.querySelector('meta[name=studio-token]').content;
 const FIXTURE = document.querySelector('meta[name=studio-fixture]').content === '1';
@@ -107,7 +108,7 @@ function targetNames(t) { return String(t || '').split(',').map((a) => LABEL[a] 
 // 11-Nov (Tarek: "اشكال حقيقية رائعة avatar"): each agent's 3D character picture instead of its letter (web/av-<agent>.png)
 const AV_PIC = new Set(['claude', 'codex', 'agy', 'hermes', 'kimi', 'deepseek']);
 function av(a) {
-  return AV_PIC.has(a) ? `<span class="av img ${esc(a)}" aria-hidden="true"><img src="/static/av-${esc(a)}.png" alt="" draggable="false" decoding="async"></span>`
+  return AV_PIC.has(a) ? `<span class="av img ${esc(a)}" aria-hidden="true"><img src="/static/myth-portrait-${esc(a)}.png" alt="" draggable="false" decoding="async"></span>`
     : `<span class="av ${esc(a)}" aria-hidden="true">${INI[a] || '?'}</span>`;
 }
 function ext(n) { const m = /\.([a-z0-9]+)$/i.exec(n || ''); return m ? m[1].toUpperCase() : 'ملف'; }
@@ -138,16 +139,18 @@ function saveDraft() { const b = $('box'); if (!b) return; S.draft = b.value; pr
 // (so typing survives streaming), which means clearing S.draft alone left the sent text on screen (08-Nov).
 function clearBox() { clearTimeout(dT); S.draft = ''; pref(draftKey(), null); const b = $('box'); if (b) { b.value = ''; b.style.height = 'auto'; b.setAttribute('dir', 'auto'); } const n = $('draftNote'); if (n) n.textContent = ''; }
 function keepDraft() { if ($('box')) S.draft = $('box').value; }
-async function openSession(sid, push = true) {
+async function openSession(sid, push = true, newRun = false) {
   if (S.es) { S.es.close(); S.es = null; }
+  resetCompanion();
   Object.assign(S, { sid, sess: null, events: [], lastSeq: 0, native: null, target: 'all', msgAtts: [], focusAgent: null, hold: false, lastNote: '', soDraft: null, replyTo: null, pop: false, chOpen: new Map(), compare: new Set(), filter: 'all', askFull: new Set(), outOpen: false, curChap: '', cmore: false });
   S.draft = pref('draft.' + sid) || '';
   if (push) history.replaceState(null, '', '#' + sid);
   setView('session'); renderConv(); renderPulse(); renderComposer();
   if (VM.on) VM.queue = []; VM.hold.clear();
   try {
-    S.sess = await api(`/api/sessions/${sid}`);
-    S.events = await api(`/api/sessions/${sid}/events`);
+    const [sess, events] = await Promise.all([api(`/api/sessions/${sid}`), api(`/api/sessions/${sid}/events`)]);
+    if (S.sid !== sid) return;
+    Object.assign(S, { sess, events });
   } catch (e) { toast('مقدرتش أفتح المحادثة دي: ' + e.message, true); return; }
   S.lastSeq = S.events.length ? S.events[S.events.length - 1].seq : 0;
   if (VM.on) { VM.fromSeq = S.lastSeq; VM.queue = []; VM.hold.clear(); }
@@ -156,12 +159,15 @@ async function openSession(sid, push = true) {
   { const aw = awayCompute(S.seenBase, S.events, S.sess); if (aw) S.away = { sid, data: aw }; }
   renderAll();
   markSeen(true);
+  if (newRun) for (const event of S.events) companionEvent(event);
+  else restoreCompanion();
   if (S.sess.outcome && S.sess.outcome.final_task && !isGroup(S.sess)) { S.scrolledFinal.delete(sid); scrollToFinal(); } else scrollBottom();
   connect();
   if (S.wsOpen && (S.wsTab === 'details' || S.wsTab === 'agents')) loadNative();
 }
 function newConversation() {
   if (S.es) { S.es.close(); S.es = null; }
+  resetCompanion();
   if (S.view === 'session') saveDraft();   // keep this conversation's draft under its own key before leaving
   S.view = 'home';
   Object.assign(S, { sid: null, sess: null, events: [], lastSeq: 0, native: null, newAtts: [], focusAgent: null, replyTo: null, pop: false });
@@ -176,11 +182,13 @@ function connect() {
   const es = new EventSource(withToken(`/api/sessions/${S.sid}/stream?after=${S.lastSeq}`));
   S.es = es;
   es.addEventListener('studio', (m) => {
+    if (S.es !== es) return;
     const e = JSON.parse(m.data);
     if (e.seq <= S.lastSeq) return;
     S.lastSeq = e.seq; S.events.push(e);
     if ((e.type === 'side.message' || e.type === 'side.failed') && e.meta) sideRedraw(e.meta.agent);
     if (e.type !== 'output.chunk') markSeen(false);
+    companionEvent(e);
     speakIfDue(e);
     if (e.body == null && e.meta && e.meta.has_body) refetchBody(S.sid, e.seq);
     if (e.type !== 'output.chunk') scheduleRefresh();
@@ -229,7 +237,7 @@ function refetchBody(sid, seq, tries = 0) {
     if (!e || e.body) return;
     try {
       const fresh = (await api(`/api/sessions/${sid}/events?after=${seq - 1}`)).find((x) => x.seq === seq);
-      if (fresh && fresh.body) { e.body = fresh.body; e.content_retained = true; MODEL.k = ''; speakIfDue(e); scheduleRender(); return; }
+      if (fresh && fresh.body) { e.body = fresh.body; e.content_retained = true; MODEL.k = ''; speakIfDue(e); refreshCompanionText(e); scheduleRender(); return; }
     } catch (_) {}
     if (tries < 3) refetchBody(sid, seq, tries + 1);
   }, [600, 1500, 4000, 10000][tries]);
@@ -240,8 +248,13 @@ function scheduleRefresh() {
   clearTimeout(fT);
   fT = setTimeout(async () => {
     if (!S.sid) return;
+    const sid = S.sid;
     const was = S.sess && S.sess.status;
-    try { S.sess = await api(`/api/sessions/${S.sid}`); } catch (_) { return; }
+    try {
+      const sess = await api(`/api/sessions/${sid}`);
+      if (S.sid !== sid) return;
+      S.sess = sess;
+    } catch (_) { return; }
     keepDraft();
     renderAll();
     if (S.wsOpen && (S.wsTab === 'details' || S.wsTab === 'agents')) loadNative();
@@ -571,6 +584,7 @@ function setWs(open, tab, remember = true) {
   if (remember && !NARROW.matches) pref('insp', open ? '1' : '0');
   if (open && (S.wsTab === 'details' || S.wsTab === 'agents')) loadNative();
   renderWs(true);
+  renderCompanion();
 }
 // 11-Nov (Tarek: "اضف ميزة تكبير وتصغير حجم ال panels على الجوانب عن طريق الماوس"): drag the inner edge of the side
 // list or the details panel; double-click puts the default back. Saved in Settings (the address changes every launch).
@@ -589,9 +603,11 @@ let panelSaveT = 0;
 function savePanels() {
   const o = { side: panelW('side'), insp: panelW('insp') };
   pref('panels', JSON.stringify(o)); if (S.appSt) S.appSt.ui_panels = o;
+  renderCompanion();
   clearTimeout(panelSaveT);
   panelSaveT = setTimeout(() => api('/api/settings', { method: 'PUT', body: JSON.stringify({ ui_panels: o }) }).catch((e) => toast(e.message, true)), 400);
 }
+window.addEventListener('resize', () => { if (S.view === 'session') renderCompanion(); });
 function panelGrip(k) {
   const host = $(PANEL[k].host); if (!host) return;
   const g = document.createElement('div');
@@ -1095,6 +1111,219 @@ function renderPulse() {
   const f = (k, l, n) => `<button type="button" data-filter="${k}" class="${S.filter === k ? 'on' : ''}" aria-pressed="${S.filter === k}">${l}${n != null ? `<span class="n">${n}</span>` : ''}</button>`;
   const ph = `${pills}<span class="sp"></span>${C.chs.length > 2 ? `<span class="filters" role="group" aria-label="اعرض">${f('all', 'الكل', null)}${f('dec', 'قرارات', counts.dec)}${f('fr', 'خلافات وأعطال', counts.fr)}${f('files', 'ملفات', counts.files)}</span>` : ''}${C.chs.length > 2 ? `<select class="only-sm chapjump" id="chapJump" aria-label="روح لفصل"><option value="">الفصول</option>${C.chs.map((c) => `<option value="${esc(c.key)}">${c.n}. ${esc(excerpt((c.user && c.user.text) || '', 40))}</option>`).join('')}</select>` : ''}`;
   if (p.dataset.html !== ph) { p.dataset.html = ph; p.innerHTML = ph; }
+}
+// Transient, per-chat presentation of existing session events.
+const COMPANION = { card: null, live: new Map(), shown: 0, closed: false, open: false, tip: false };
+const COMPANION_LABEL = {
+  progress: 'تحديث مهم', discovery: 'ملف جديد تقدر تراجعه',
+  attention: 'محتاج قرارك', done: 'النتيجة جاهزة', partial: 'نتيجة فيها نقاط مفتوحة',
+  stopped: 'الشغل اتوقف', failed: 'الشغل ماكملش',
+};
+function resetCompanion() {
+  COMPANION.live.clear();
+  Object.assign(COMPANION, { card: null, shown: 0, closed: false, open: false, tip: false });
+  renderCompanion();
+}
+function egyptianCompanionLine(value) {
+  if (typeof value !== 'string') return '';
+  const line = noteLine(value);
+  return /[\u0621-\u064a]{2}.*[\u0621-\u064a]{2}/u.test(line) && line.length <= 160 ? line : '';
+}
+function companionSummary(reply, outcome) {
+  const text = egyptianCompanionLine(reply?.body?.peer_result?.studio_takeaway);
+  if (text) return text;
+  const summary = egyptianCompanionLine(reply?.body?.peer_result?.summary);
+  if (/(?:لقيت|طلع|شلت|عدّت|فيه|دلوقتي|اتراجع|اتأكد|بعد ما|لسه|اشتغلت)/u.test(summary)) return summary;
+  if (outcome?.unresolved?.length) return `فيه نقاط لسه مفتوحة في التسليم (${outcome.unresolved.length}).`;
+  const reviewer = outcome?.verification?.by;
+  if (outcome?.status === 'verified' && LABEL[reviewer]) return `النتيجة عدّت المراجعة المستقلة من ${LABEL[reviewer]}.`;
+  return '';
+}
+function companionTestResult(e) {
+  const m = e.meta || {};
+  const started = S.events.findLast((x) => x.type === 'tool.started' && x.task_id === e.task_id && x.meta?.tool_id === m.tool_id);
+  const command = started?.body?.summary || e.body?.summary;
+  if (typeof command !== 'string' || !/\b(?:pytest|vitest|jest|npm\s+(?:run\s+)?test|pnpm\s+test|dotnet\s+test|go\s+test|cargo\s+test)\b/i.test(command)) return '';
+  const output = typeof e.body?.output === 'string' ? e.body.output : '';
+  const passed = output.match(/\b(\d+) passed\b/i)?.[1];
+  const failed = output.match(/\b(\d+) failed\b/i)?.[1];
+  if (Number(failed) > 0) return `عدد الاختبارات اللي فشلت: ${failed}. افتح المتابعة عشان تشوف السبب.`;
+  if (m.status === 'error' || (m.exit_code != null && m.exit_code !== 0)) return 'تشغيل الاختبارات وقف بخطأ. افتح المتابعة عشان تشوف السبب.';
+  if (Number(passed) > 0) return `الاختبارات اللي اشتغلت عدّت كلها (${passed}).`;
+  return m.exit_code === 0 ? 'تشغيل الاختبارات خلص بنجاح.' : '';
+}
+function companionLiveLine(e) {
+  if (!e.task_id || !e.body?.text) return '';
+  const chunks = ((COMPANION.live.get(e.task_id) || '') + e.body.text).split('\n');
+  COMPANION.live.set(e.task_id, chunks.pop().slice(-640));
+  for (const chunk of chunks.reverse()) {
+    const match = chunk.match(/^\s*تحديث مفيد\s*:\s*(.+)$/u);
+    const line = egyptianCompanionLine(match?.[1]);
+    if (line) return line;
+  }
+  return '';
+}
+function refreshCompanionText(e) {
+  const card = COMPANION.card;
+  if (!card?.final || (card.source !== e.seq && card.jump !== e.seq)) return;
+  if (card.currentFinal && e.type === 'final.result' && e.body?.outcome?.final_artifact) card.artifact = e.body.outcome.final_artifact;
+  const reply = e.type === 'agent.message' ? e : S.events.find((x) => x.seq === card.jump);
+  card.text ||= companionSummary(reply, card.currentFinal ? e.body?.outcome : null);
+  card.tip ||= egyptianCompanionLine(reply?.body?.peer_result?.studio_tip);
+  renderCompanion();
+}
+function showCompanion(card) {
+  const current = COMPANION.card;
+  if (!AV_PIC.has(card.agent) || (current && current.priority > card.priority)) return;
+  if (card.priority === 1 && (Date.now() - COMPANION.shown < 25000 || current?.text === card.text)) return;
+  if (COMPANION.closed || document.hidden || S.view !== 'session') card.quiet = true;
+  if (document.hidden || S.view !== 'session') COMPANION.open = false;
+  COMPANION.card = card;
+  COMPANION.shown = Date.now();
+  COMPANION.tip = false;
+  if (!card.restoring) renderCompanion();
+}
+function restoreCompanion() {
+  const lastAsk = S.events.findLast((event) => event.type === 'user.message' && event.msg_type !== 'note')?.seq || 0;
+  const sources = new Set(['artifact.created', 'decision.needed', 'confirmation.required',
+    'team.decision.taken', 'confirmation.given', 'final.result', 'control.stopped']);
+  for (const event of S.events) {
+    if (event.seq > lastAsk && sources.has(event.type)) companionEvent(event, true);
+  }
+  renderCompanion();
+}
+function companionEvent(e, restoring = false) {
+  if (e.type === 'user.message' && e.msg_type !== 'note') { resetCompanion(); return; }
+  if (S.appSt?.ui_companions === false) return;
+  // Retain background deliveries as an optional recap rather than replaying their arrival.
+  const quiet = restoring || document.hidden || S.view !== 'session' || (e.ts && Date.now() - e.ts * 1000 > 20000);
+  const m = e.meta || {};
+  const agent = [e.sender, m.agent, m.owner, S.sess?.coordinator].find((a) => AV_PIC.has(a));
+  if (!agent) return;
+  const card = { agent, source: e.seq, priority: 1, quiet, restoring };
+  if (e.type === 'output.chunk' || e.type === 'tool.completed') {
+    const text = e.type === 'output.chunk' ? companionLiveLine(e) : companionTestResult(e);
+    if (text) showCompanion({ ...card, kind: 'progress', text });
+  } else if (e.type === 'artifact.created' && m.artifact_id && m.name !== 'final_result.md') {
+    showCompanion({ ...card, kind: 'discovery', priority: 2, artifact: m.artifact_id, text: m.name });
+  } else if (e.type === 'decision.needed' || e.type === 'confirmation.required') {
+    const source = [...S.events].reverse().find((x) => x.type === 'agent.message' && x.task_id && x.task_id === e.task_id);
+    showCompanion({ ...card, kind: 'attention', priority: 4, jump: source?.seq, team: !!m.team, dock: e.type === 'confirmation.required',
+      text: egyptianCompanionLine(m.text) || (m.planned_calls ? `الخطة فيها ${m.planned_calls} مكالمات. قرّر نبدأ ولا لأ.` : '') });
+  } else if (e.type === 'team.decision.taken' || e.type === 'confirmation.given') {
+    if (COMPANION.card?.kind === 'attention') resetCompanion();
+  } else if (e.type === 'final.result' || e.type === 'control.stopped') {
+    COMPANION.live.clear();
+    const o = e.body?.outcome || {};
+    const status = m.status || o.status;
+    const lastAsk = S.events.findLast((x) => x.type === 'user.message' && x.msg_type !== 'note')?.seq || 0;
+    const exact = S.events.findLast((x) => x.type === 'agent.message' && x.seq > lastAsk
+      && m.final_task && x.task_id === m.final_task);
+    // In follow-ups the session outcome can still point to the original answer.
+    const reply = exact || S.events.findLast((x) => x.type === 'agent.message' && x.seq > lastAsk
+      && ['completed', 'partial'].includes(x.meta?.status));
+    const currentFinal = !!exact || !m.final_task;
+    const artifact = currentFinal ? o.final_artifact
+      : reply && S.events.findLast((x) => x.type === 'artifact.created' && x.seq > lastAsk
+        && x.task_id === reply.task_id)?.meta?.artifact_id;
+    const kind = e.type === 'control.stopped' || status === 'cancelled' ? 'stopped'
+      : ['verified', 'completed_unverified'].includes(status) ? 'done'
+        : ['partial', 'checked_with_gaps'].includes(status) ? 'partial' : 'failed';
+    const stoppedTask = kind === 'stopped' && S.events.findLast((x) => x.seq > lastAsk && x.type === 'task.cancelled');
+    const stoppedAgent = AV_PIC.has(stoppedTask?.meta?.agent) ? stoppedTask.meta.agent : null;
+    const savedReplies = kind === 'stopped' ? S.events.filter((x) => x.seq > lastAsk && x.type === 'agent.message'
+      && x.meta?.status === 'completed').length : 0;
+    showCompanion({ ...card, kind, priority: kind === 'stopped' ? 5 : 3, agent: stoppedAgent || o.final_agent || reply?.sender || agent,
+      artifact: kind === 'stopped' ? null : artifact, jump: ['done', 'partial', 'stopped'].includes(kind) ? reply?.seq : null,
+      final: e.type === 'final.result' && ['done', 'partial'].includes(kind), currentFinal,
+      text: ['done', 'partial'].includes(kind) ? companionSummary(reply, currentFinal ? o : null)
+        : savedReplies ? `الردود اللي خلصت قبل الإيقاف محفوظة (${savedReplies}).` : '',
+      tip: kind === 'done' ? egyptianCompanionLine(reply?.body?.peer_result?.studio_tip) : '' });
+  }
+}
+function renderCompanion() {
+  const pane = $('companion'), peek = $('companionPeek'), card = COMPANION.card;
+  if (!pane || !peek) return;
+  const active = card && S.view === 'session' && S.appSt?.ui_companions !== false;
+  const stage = pane.parentElement.getBoundingClientRect(), conv = $('conv').getBoundingClientRect(), inner = $('inner').getBoundingClientRect();
+  const scale = pane.parentElement.offsetWidth ? stage.width / pane.parentElement.offsetWidth : 1;
+  const isRtl = document.documentElement.dir === 'rtl';
+  const gaps = [(inner.left - conv.left) / scale, (conv.right - inner.right) / scale];
+  const wsSide = isRtl ? 0 : 1;
+  const side = S.wsOpen ? (1 - wsSide) : (gaps[0] > gaps[1] + 2 ? 0 : gaps[1] > gaps[0] + 2 ? 1 : isRtl ? 1 : 0);
+  const minGap = S.wsOpen ? 180 : 156;
+  const wide = gaps[side] >= minGap && stage.height >= 270 && !SMALL.matches && !(S.wsOpen && NARROW.matches);
+  const automatic = wide && !COMPANION.closed;
+  peek.hidden = !active || automatic;
+  pane.hidden = !active || (!automatic && !COMPANION.open);
+  if (!active) { pane.dataset.key = ''; return; }
+  const icon = av(card.agent);
+  const peekLabel = card.kind === 'attention' ? 'محتاج قرارك'
+    : ['done', 'partial'].includes(card.kind) ? 'الخلاصة' : 'آخر تحديث';
+  const peekKey = card.agent + ':' + peekLabel;
+  if (peek.dataset.avatar !== peekKey) {
+    peek.innerHTML = icon + `<span class="companion-peek-label">${peekLabel}</span>`;
+    peek.dataset.avatar = peekKey;
+  }
+  peek.title = LABEL[card.agent] + ' · ' + COMPANION_LABEL[card.kind];
+  peek.setAttribute('aria-label', peek.title);
+  peek.setAttribute('aria-expanded', String(!automatic && COMPANION.open));
+  pane.classList.toggle('compact', !wide);
+  const width = Math.min(204, gaps[side] - 20);
+  if (wide) {
+    pane.style.setProperty('--companion-width', width + 'px');
+    const left = side === 0 ? inner.left - stage.left - (width + 10) * scale : inner.right - stage.left + 10 * scale;
+    pane.style.setProperty('--companion-left', (left / scale) + 'px');
+  }
+  const key = [card.agent, card.source, card.kind, card.text, card.tip, card.artifact, COMPANION.tip].join('|');
+  if (pane.hidden || pane.dataset.key === key) return;
+  pane.dataset.key = key;
+  pane.dataset.state = card.kind;
+  pane.dataset.agent = card.agent;
+  pane.dataset.restored = String(!!card.quiet && !COMPANION.open);
+  const pose = card.agent === 'codex' ? { progress: 'work', discovery: 'inspect', attention: 'attention', done: 'deliver', partial: 'inspect' }[card.kind] : '';
+  const img = `/static/myth-${card.agent}${pose ? '-' + pose : ''}.png`;
+  const action = card.team ? 'data-ws="team"' : card.dock ? 'data-companion="dock"'
+    : card.artifact ? `data-preview="${esc(card.artifact)}"` : card.jump ? `data-jump="${card.jump}"`
+      : card.final && card.currentFinal ? 'data-companion="final"' : `data-agent="${card.agent}"`;
+  const label = card.team || card.dock || card.kind === 'attention' && card.jump ? 'افتح القرار'
+    : card.artifact ? 'افتح الملف' : card.kind === 'stopped' && card.jump ? 'افتح آخر رد محفوظ'
+      : card.jump || card.final ? 'شوف النتيجة' : 'تابع الشغل';
+  const oldArt = pane.querySelector('.companion-art');
+  const gestureKey = S.sid + ':' + card.source + ':' + img;
+  const sameGesture = oldArt?.dataset.source === gestureKey;
+  pane.innerHTML = `<div class="companion-art" aria-hidden="true"><img src="${img}" alt="" draggable="false"></div>
+    <div class="companion-note"><button type="button" class="companion-close" data-companion="close" aria-label="اخفي الشخصية">×</button>
+      <div class="companion-name">${icon}<b dir="auto">${esc(LABEL[card.agent])}</b></div>
+      <div class="companion-status" role="status">${COMPANION_LABEL[card.kind]}${card.text ? `<p dir="auto">${esc(card.text)}</p>` : ''}</div>
+      <div class="companion-actions"><button type="button" class="btn small" ${action}>${label}</button>
+      ${card.tip ? `<button type="button" class="lnk" data-companion="tip" aria-pressed="${COMPANION.tip}">نصيحة</button>` : ''}</div>
+      ${COMPANION.tip && card.tip ? `<p class="companion-tip" dir="auto">${esc(card.tip)}</p>` : ''}</div>`;
+  const art = pane.querySelector('.companion-art');
+  if (sameGesture) art.replaceWith(oldArt);
+  else {
+    art.dataset.source = gestureKey;
+    if (!document.hidden && (!card.quiet || COMPANION.open)) animateCompanion(art, card.agent);
+  }
+}
+function companionClick(t) {
+  if (t.id === 'companionPeek') { COMPANION.open = !COMPANION.open; renderCompanion(); return true; }
+  const a = t.dataset.companion;
+  if (a === 'close') { tuckCompanion(); return true; }
+  if (a === 'tip') { COMPANION.tip = !COMPANION.tip; renderCompanion(); $('companion').querySelector('[data-companion="tip"]')?.focus(); return true; }
+  if (a === 'dock') { tuckCompanion(); $('dock').querySelector('button')?.focus(); return true; }
+  if (a === 'final') { tuckCompanion(); $('finalCard')?.scrollIntoView({ block: 'start' }); return true; }
+  if (t.closest('#companion')) {
+    tuckCompanion();
+    return false;
+  }
+  return false;
+}
+function tuckCompanion() {
+  COMPANION.closed = true;
+  if (COMPANION.card) COMPANION.card.quiet = true;
+  COMPANION.open = false;
+  renderCompanion();
 }
 function renderStrip() { renderPulse(); }
 // ---------------------------------------------------------------- conversation
@@ -1972,7 +2201,7 @@ async function startSession() {
     if (o.project) { try { await api(`/api/sessions/${r.id}`, { method: 'PATCH', body: JSON.stringify({ project: o.project }) }); } catch (_) {} }
     clearTimeout(dT); if ($('box')) $('box').value = ''; S.draft = ''; pref('draft.new', null); S.newAtts = []; S.routeText = ''; S.newPop = false;
     await loadSessions();
-    openSession(r.id);
+    openSession(r.id, true, true);
   } catch (e) {
     toast(e.message, true); if (btn) btn.disabled = false;
   }
@@ -2170,6 +2399,7 @@ function renderSettings() {
       <div class="set-row"><div class="set-txt"><b>اسألني قبل ما تبدأ أكتر من</b><span>لو الخطة محتاجة مكالمات أكتر، بتستنى موافقتك.</span></div>${num('confirm_calls', d.confirm_calls ?? 8, 1, 80, 'مكالمة')}</div>
       <div class="set-row"><div class="set-txt"><b>أقصى عدد مكالمات لكل رسالة منك</b><span>سقف أمان بيتحسب من أول كل رسالة؛ وتقدر تغيّره لمحادثة واحدة من خياراتها.</span></div>${num('max_calls_hard', d.max_calls_hard ?? 40, 1, 80, 'مكالمة')}</div>`,
     look: `<div class="set-row"><div class="set-txt"><b>اللغة</b><span>لغة الواجهة؛ ردود الـ agents بتفضل باللغة اللي بيكتبوا بيها.</span></div>${seg('_lang', document.documentElement.lang === 'en' ? 'en' : 'ar', [['ar', 'العربي'], ['en', 'English']])}</div>
+      ${sw('ui_companions', d.ui_companions !== false, 'شخصيات المحادثة', 'شخصية واحدة جنب المحادثة عند تقدم مهم، قرار، أو نتيجة.')}
       <div class="set-row"><div class="set-txt"><b>الشكل</b><span>بيتحفظ على الجهاز ده.</span></div>${seg('_theme', document.documentElement.getAttribute('data-theme'), [['light', 'فاتح'], ['dark', 'داكن']])}</div>
       <div class="set-row"><div class="set-txt"><b>حجم الخط</b><span>بيكبّر أو يصغّر كل حاجة في الشاشة مع بعض، وبيفضل كده المرة الجاية. تلاقيه كمان في زرار «Aa» تحت.</span></div>${textCtl()}</div>
       <div class="set-row"><div class="set-txt"><b>الواجهة اللي البرنامج يفتح عليها</b><span>تقدر تبدّل في أي وقت من زرار «الواجهة القديمة».</span></div>${seg('_ui', (() => { try { return localStorage.getItem('as.ui') === 'classic' ? 'classic' : 'v2'; } catch (_) { return 'v2'; } })(), [['v2', 'الجديدة'], ['classic', 'القديمة']])}</div>
@@ -2215,6 +2445,7 @@ async function saveSettings() {
   const d = S.set.draft;
   try {
     const body = {
+      ui_companions: d.ui_companions !== false,
       full_access_standing: true, sensitive_check: !!d.sensitive_check, voice_fast_replies: d.voice_fast_replies !== false, chat_fast_replies: d.chat_fast_replies !== false,
       voice_engine: d.voice_engine, voice_gemini_names: d.voice_gemini_names, voice_egyptian_tashkeel: d.voice_egyptian_tashkeel !== false, agent_models: d.agent_models,
       voices: Object.fromEntries(Object.entries(d.voices || {}).filter(([, x]) => x)), max_rounds: Number(d.max_rounds ?? 3), timeout_s: Math.round(Number(d.timeout_min || 10) * 60),
@@ -2651,6 +2882,9 @@ document.addEventListener('click', async (ev) => {
   if (S.menuFor && !ev.target.closest('.sess-menu') && !ev.target.closest('.more')) { S.menuFor = null; renderSessList(); }
   if (S.pop && !ev.target.closest('#sessPop') && !(t && t.dataset.act === 'opts')) { S.pop = false; renderSessPop(); }
   if (!t || t.closest('.rich')) return;     // inside rendered agent text only ordinary link navigation happens
+  if (t.id === 'companionPeek' || t.closest('#companion')) {
+    if (companionClick(t)) return;
+  }
   const d = t.dataset;
   if (S.view === 'settings' && t.closest('#vSettings') && settingsClick(t)) return;
   if (d.pal != null) return runPal(Number(d.pal));
@@ -2988,7 +3222,7 @@ SMALL.addEventListener('change', () => { $('app').classList.remove('side-open');
 // the LOCAL speech worker; the text is sent as a normal message (mentions work by voice too). Replies are spoken in
 // each agent's own voice in arrival order. Speaking while an agent talks stops it (barge-in).
 const VM = { hold: new Set(), on: false, state: 'off', fromSeq: 0, queue: [], playing: null, preview: null, level: 0, ctx: null, stream: null, node: null,
-  buf: [], pre: [], hearing: false, loud: 0, quiet: 0, floor: 0.01, speaker: '' };
+  buf: [], pre: [], hearing: false, loud: 0, quiet: 0, floor: 0.01, speaker: '', interimAt: 0, interimBusy: false, interimText: '', specLen: 0, specPromise: null };
 const VOICE_WORDS = () => ({ listening: 'بسمعك… اتكلم عادي', hearing: 'سامعك…', thinking: 'بحوّل كلامك لنص…',
   speaking: `${LABEL[VM.speaker] || ''} بيتكلم (اتكلم عشان تقاطعه)` });
 function voiceBar() {
@@ -3000,6 +3234,26 @@ function voiceRefresh() {
   const dot = document.querySelector('#voiceBar .vdot'); if (dot) dot.className = 'vdot ' + VM.state;
   if ($('voiceLevel')) $('voiceLevel').style.width = Math.min(100, Math.round(VM.level * 400)) + '%';
 }
+VM.requestListen = function (chunks, interim = false) {
+  const wav = encodeWav16k(chunks, VM.ctx.sampleRate);
+  const fd = new FormData(); fd.append('file', new Blob([wav], { type: 'audio/wav' }), 'speech.wav');
+  if (S.sid) fd.append('session_id', S.sid);
+  if (interim) fd.append('interim', '1');
+  return api('/api/voice/listen', { method: 'POST', body: fd });
+};
+VM.livePreview = function () {
+  if (!VM.hearing || VM.interimBusy || !VM.ctx || !VM.buf.length) return;
+  VM.interimBusy = true; VM.interimAt = Date.now();
+  const snap = VM.buf.slice();
+  VM.requestListen(snap, true).then((r) => {
+    const t = (r && r.text || '').trim();
+    if (t && r.reason !== 'silence' && VM.hearing) {
+      VM.interimText = t;
+      const b = $('box');
+      if (b) { b.value = t; b.style.height = 'auto'; b.style.height = Math.min(b.scrollHeight, 220) + 'px'; b.setAttribute('dir', dirOf(t) === 'rtl' ? 'rtl' : 'auto'); }
+    }
+  }).catch(() => {}).finally(() => { VM.interimBusy = false; });
+};
 VM.start = async function () {
   try {
     VM.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
@@ -3010,6 +3264,7 @@ VM.start = async function () {
   VM.node.onaudioprocess = (ev) => VM.onAudio(ev.inputBuffer.getChannelData(0));
   src.connect(VM.node); VM.node.connect(VM.ctx.destination);
   VM.on = true; VM.state = 'listening'; VM.fromSeq = S.lastSeq; VM.queue = []; VM.hold.clear();
+  VM.interimText = ''; VM.specLen = 0; VM.specPromise = null;
   rerenderInput();
 };
 VM.stop = function () {
@@ -3018,6 +3273,7 @@ VM.stop = function () {
   try { VM.ctx && VM.ctx.close(); } catch (_) {}
   if (VM.stream) VM.stream.getTracks().forEach((t) => t.stop());
   VM.stream = VM.ctx = VM.node = null; VM.hearing = false; VM.buf = []; VM.pre = [];
+  VM.interimText = ''; VM.specLen = 0; VM.specPromise = null;
   rerenderInput();
 };
 VM.onAudio = function (data) {
@@ -3030,28 +3286,44 @@ VM.onAudio = function (data) {
   const speaking = !!VM.playing;
   const thr = Math.max(0.018, VM.floor * 3) * (speaking ? 2.5 : 1);      // louder needed to interrupt a speaking agent
   const step = data.length / VM.ctx.sampleRate;
-  if (rms > thr) { VM.loud += step; VM.quiet = 0; } else { VM.quiet += step; if (!VM.hearing) VM.loud = 0; }
-  if (!VM.hearing && VM.loud > 0.18) {
+  if (rms > thr) { VM.loud += step; VM.quiet = 0; VM.specLen = 0; VM.specPromise = null; } else { VM.quiet += step; if (!VM.hearing) VM.loud = 0; }
+  if (!VM.hearing && VM.loud > 0.16) {
     VM.hearing = true; VM.buf = VM.pre.slice(); VM.pre = []; VM.state = 'hearing';
+    VM.interimText = ''; VM.interimAt = Date.now(); VM.specLen = 0; VM.specPromise = null;
     if (speaking) { VM.stopPlayback(); VM.queue = []; VM.hold.clear(); }                      // barge-in: Tarek talks, the agent stops
   }
   if (VM.hearing) {
     VM.buf.push(chunk);
     const dur = VM.buf.length * step;
-    if ((VM.quiet > 0.9 && dur > 0.6) || dur > 30) { const b = VM.buf; VM.buf = []; VM.hearing = false; VM.loud = 0; VM.finish(b); }
+    if (dur >= 0.65 && Date.now() - VM.interimAt >= 850 && !VM.interimBusy && VM.quiet < 0.18) VM.livePreview();
+    if (VM.quiet >= 0.18 && dur > 0.45 && !VM.specPromise) {
+      VM.specLen = VM.buf.length;
+      VM.specPromise = VM.requestListen(VM.buf.slice(), false).catch(() => null);
+    }
+    if ((VM.quiet > 0.48 && dur > 0.45) || dur > 30) { const b = VM.buf; VM.buf = []; VM.hearing = false; VM.loud = 0; VM.finish(b); }
   }
 };
 VM.finish = async function (chunks) {
   VM.state = 'thinking'; voiceRefresh();
   try {
-    const wav = encodeWav16k(chunks, VM.ctx.sampleRate);
-    const fd = new FormData(); fd.append('file', new Blob([wav], { type: 'audio/wav' }), 'speech.wav');
-    const r = await api('/api/voice/listen', { method: 'POST', body: fd });
-    const text = (r.text || '').trim();
-    if (text && r.reason !== 'silence') {
+    let r = null;
+    if (VM.specPromise && Math.abs(chunks.length - VM.specLen) <= 10) {
+      r = await VM.specPromise;
+    }
+    VM.specPromise = null; VM.specLen = 0;
+    if (!r) r = await VM.requestListen(chunks, false);
+    const text = ((r && r.text) || VM.interimText || '').trim();
+    VM.interimText = '';
+    if (text && (!r || r.reason !== 'silence')) {
       S.spokenNext = true;
       if ($('box')) $('box').value = text;
-      if (S.sid && S.view === 'session') await sendMessage(); else await startSession();
+      const ok = S.sid && S.view === 'session' ? await sendMessage() : await startSession();
+      if (ok) {
+        fetch('/api/voice/ack', { method: 'POST', headers: { 'X-Studio-Token': TOKEN, 'Content-Type': 'application/json' }, body: JSON.stringify({ text, session_id: S.sid || '' }) })
+          .then((res) => (res.status === 200 ? res.blob() : null))
+          .then((blob) => { if (blob && VM.on && !VM.playing && !VM.queue.length) { const au = new Audio(URL.createObjectURL(blob)); VM.preview = au; au.play().catch(() => {}); } })
+          .catch(() => {});
+      }
     }
   } catch (e) { toast('الصوت: ' + e.message, true); }
   if (VM.on) { VM.state = VM.playing ? 'speaking' : 'listening'; voiceRefresh(); }
@@ -3062,7 +3334,7 @@ function speechChunks(text) {
   const parts = String(text || '').replace(/```[\s\S]*?```/g, ' ').split(/(?<=[.!?؟\n])\s+/).map((s) => s.trim()).filter(Boolean);
   const out = []; let cur = '';
   for (const p of parts) {
-    const limit = out.length ? 260 : 120;
+    const limit = out.length ? 260 : 85;
     if (cur && (cur + ' ' + p).length > limit) { out.push(cur); cur = p; } else cur = cur ? cur + ' ' + p : p;
   }
   if (cur) out.push(cur);
@@ -3089,6 +3361,7 @@ VM.next = async function () {
   const blob = await q.wav;
   if (!blob || !VM.on || VM.playing !== 'loading') { if (q.first) VM.reveal(q.taskId); if (VM.playing === 'loading') VM.playing = null; VM.next(); return; }
   const au = new Audio(URL.createObjectURL(blob));
+  if (VM.preview) { try { VM.preview.pause(); } catch (_) {} VM.preview = null; }
   VM.playing = au; VM.speaker = q.agent; VM.state = 'speaking'; voiceRefresh();
   if (q.first) VM.reveal(q.taskId);      // the text appears as the voice starts
   const done = () => { if (VM.playing === au) { VM.playing = null; VM.speaker = ''; if (VM.on && VM.state === 'speaking') { VM.state = 'listening'; voiceRefresh(); } VM.next(); } };
@@ -3118,8 +3391,22 @@ function encodeWav16k(chunks, rate) {
   return buf;
 }
 function rerenderInput() { keepDraft(); if (S.sid && S.view === 'session') renderComposer(); else renderNewBox(); }
-function renderAll() { renderHeader(); renderConv(); if (S.view === 'session' && S.sid) renderComposer(); if (S.view === 'home') renderHome(); renderWs(); tickElapsed(); }
+function renderAll() { renderHeader(); renderConv(); if (S.view === 'session' && S.sid) renderComposer(); if (S.view === 'home') renderHome(); renderWs(); tickElapsed(); renderCompanion(); }
 (async function init() {
+  $('companionPeek')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    companionClick(e.currentTarget);
+  });
+  $('companion')?.addEventListener('click', (e) => {
+    const button = e.target.closest('button[data-companion]');
+    if (button) {
+      e.stopPropagation();
+      companionClick(button);
+    }
+  });
+  const companionLayout = new ResizeObserver(renderCompanion);
+  for (const id of ['vSession', 'conv', 'inner']) companionLayout.observe($(id));
+  window.addEventListener('resize', renderCompanion, { passive: true });
   if (!SMALL.matches) setSide(pref('side') !== '0');
   S.wsOpen = !NARROW.matches && pref('insp') === '1';
   setView('home');

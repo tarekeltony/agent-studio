@@ -1,0 +1,61 @@
+"""Refuses an install that would drop a feature another session added (11-Nov-2026).
+
+On 11-Nov two sessions (Claude and Codex) installed whole copies of web/v3.js built from different bases, and the later
+install silently removed five features of the earlier one. Run this on the folder you are about to install FROM; it
+exits 1 and names what is missing. When you add a feature, add one marker for it here in the same commit.
+
+usage: python tools/feature_guard.py <service folder>   (the folder that holds studio/ and web/)"""
+import sys
+from pathlib import Path
+
+sys.stdout.reconfigure(encoding="utf-8")
+
+MARKERS = {
+    "web/v3.js": {
+        "text size": "function applyTextSize",
+        "request card": "ask-card",
+        "resizable side panels": "function panelGrip",
+        "library": "function openLibrary",
+        "private side chat": "function openSide",
+        "while you were away": "function awayCompute",
+        "side list by time or project": "function listBy",
+        "side list footer": "footAgents",
+        "companion": "function companionEvent",
+        "companion restore": "function restoreCompanion",
+        "portraits": "myth-portrait-",
+    },
+    "web/v3.css": {
+        "side list footer": ".agentsline .sa {",
+        "side list switch": ".listby {",
+        "away card": ".away",
+        "companion": ".companion",
+    },
+    "web/v3.html": {"library button": 'id="goLib"', "text size button": 'id="goText"', "companion rail": 'id="companion"'},
+    "studio/server.py": {
+        "library": "/api/library",
+        "side chat": "/side",
+        "seen": "/seen",
+        "auto organize": "organize/backfill",
+        "list view setting": "ui_list_by",
+        "companion setting": "ui_companions",
+    },
+    "studio/orchestrator.py": {"visible steps": "events_full=", "companion update line": "studio_takeaway"},
+    "studio/adapters.py": {"visible steps": "--events-full"},
+}
+FILES = ["studio/autoname.py", "studio/sidechat.py", "studio/references.py", "web/companion-motion.js"]
+
+
+def missing(root):
+    root, out = Path(root), []
+    for rel, marks in MARKERS.items():
+        p = root / rel
+        text = p.read_text(encoding="utf-8") if p.is_file() else ""
+        out += [f"{rel}: {name}" for name, mark in marks.items() if mark not in text]
+    out += [f"{rel}: file" for rel in FILES if not (root / rel).is_file()]
+    return out
+
+
+if __name__ == "__main__":
+    gone = missing(sys.argv[1])
+    print("\n".join(["MISSING"] + gone) if gone else "all features present")
+    sys.exit(1 if gone else 0)

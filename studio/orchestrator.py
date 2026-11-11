@@ -544,6 +544,14 @@ class SessionRunner:
                  "does and why it is needed (for example: \"أشغّل الاختبارات عشان أتأكد إن التعديل ما بوّظش حاجة\"). "
                  "Before a group of steps, write one short plain line with their goal. Split long jobs into steps "
                  "rather than one long silent command.",
+                 "For Agent Studio's side character, write an optional separate line beginning 'تحديث مفيد:' only "
+                 "when you have a concrete finding or an observed check result that changes what Tarek should know. "
+                 "Use natural Egyptian Arabic in one sentence with the actual result and why it matters. Skip routine "
+                 "activity. In your existing peer-result block, optionally add studio_takeaway (one short Egyptian "
+                 "Arabic sentence stating the most useful result, with its exact count or implication when known) "
+                 "and studio_tip (one concrete shortcut or next check that follows from this work, only if useful). "
+                 "Keep each at most 160 characters. Ground both in this call's evidence. If you need Tarek's decision, "
+                 "write needs_decision in Egyptian Arabic with the actual choice he needs to make.",
                  f"Role in this session: {role}.", "", "## Your task", task,
                  "", "## Task state (what the team knows about this task)", state_block]
         if member:
