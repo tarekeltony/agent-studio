@@ -127,7 +127,7 @@ def clean_settings(d, session=False):
         st["web"] = bool(d["web"])
     if "resume_sessions" in d:
         st["resume_sessions"] = bool(d["resume_sessions"])
-    for k in ("auto_join", "chat_parallel_open", "house_rules", "deepseek_enabled", "hermes_enabled"):   # Settings > Advanced
+    for k in ("auto_join", "chat_parallel_open", "house_rules", "deepseek_enabled", "hermes_enabled", "auto_organize"):   # Settings > Advanced
         if k in d:
             st[k] = bool(d[k])
     if "group_handoff_turns" in d:      # 10-Nov: room for the agents to talk among themselves (0-20 turns)
@@ -1247,6 +1247,26 @@ def delete_session(sid: str, keep_deliverables: int = 1):
     return {"deleted": sid, "deliverables_kept": bool(keep_deliverables)}
 
 
+from . import autoname  # noqa: E402  (11-Nov: conversations name and file themselves)
+
+
+def _add_project(name):
+    st = clean_settings({"projects": (load_settings().get("projects") or []) + [{"name": name}]})
+    SETTINGS_FILE.write_text(json.dumps(st, indent=1), encoding="utf-8")
+
+
+@app.get("/api/organize")
+def organize_state():
+    return dict(autoname.state, enabled=load_settings().get("auto_organize") is not False)
+
+
+@app.post("/api/organize/backfill")
+def organize_backfill():
+    """Name and file the older conversations too, one at a time in the background (Tarek's own screen only)."""
+    autoname.state["backfill"] = True
+    return dict(autoname.state)
+
+
 @app.patch("/api/sessions/{sid}")
 async def edit_session(sid: str, request: Request):
     if not store.session(sid):
@@ -1264,6 +1284,7 @@ async def edit_session(sid: str, request: Request):
         if project and ((store.session(sid) or {}).get("settings") or {}).get("arena"):
             raise HTTPException(409, "an arena comparison stays outside projects; run the chosen team in a project instead")
     store.set_session_meta(sid, title=title, pinned=None if pinned is None else bool(pinned), project=project)
+    autoname.mark_manual(store, sid, title=title is not None, project=project is not None)   # his own choice is kept
     s = store.session(sid)
     return {"id": sid, "title": s["title"], "pinned": bool(s.get("pinned")), "project": s.get("project") or ""}
 
@@ -1727,4 +1748,5 @@ for _r in (_run_router, _teams_router, backup_api.make_router(store, mgr), artif
 if not getattr(adapter, "is_fixture", False):
     _run_router.programs.resume_all()
     _sched_router.scheduler.start()
+    autoname.start(store, adapter, load_settings, _add_project, lambda: [b["id"] for b in busy_sessions()])
     catalog.start(store)      # 09-Nov: finished conversations -> ~/.ai-context/AGENT_STUDIO_SESSIONS (shared memory)

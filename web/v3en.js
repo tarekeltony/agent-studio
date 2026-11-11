@@ -2145,6 +2145,7 @@ function renderSettings() {
       <div class="set-row"><div class="set-txt"><b>Teams you build yourself</b><span>Agent profiles with roles, models and tools, and teams with a structure and workflow steps that actually run.</span></div><button class="tbtn" type="button" data-act="openteams">Open teams</button></div>`,
     advanced: `${sw('web', d.web !== false, 'Web search for agents', 'The project can close it for its conversations.')}
       ${sw('resume_sessions', d.resume_sessions !== false, 'The agent continues its same session', 'Claude and agy continue their session in the same conversation when possible; Codex always starts a new session.')}
+      ${sw('auto_organize', d.auto_organize !== false, 'Name and file conversations automatically', 'After the first reply, the conversation gets a clear name and goes into the project that fits; when none fits, one is created. A name or project you choose yourself is never changed.')}
       ${sw('auto_join', d.auto_join !== false, 'All agents in every conversation', 'Short messages go to the group chat. DeepSeek joins them when it is on.')}
       ${sw('chat_parallel_open', d.chat_parallel_open !== false, 'The open question is answered by everyone at once', 'Then a short reply round.')}
       ${sw('house_rules', d.house_rules !== false, 'My standing rules on every file', 'No em dash, the Arabic brand spelling, legacy grade codes flagged, the job title standards, and the Floward brand check on Word and PowerPoint. Agents are told these rules and every file version is checked.')}

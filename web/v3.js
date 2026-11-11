@@ -2144,6 +2144,7 @@ function renderSettings() {
       <div class="set-row"><div class="set-txt"><b>فرق بتبنيها بنفسك</b><span>ملفات agents بأدوار وموديلات وأدوات، وفرق بهيكل وخطوات شغل بتتنفذ فعلًا.</span></div><button class="tbtn" type="button" data-act="openteams">افتح الفرق</button></div>`,
     advanced: `${sw('web', d.web !== false, 'بحث الويب للـ agents', 'المشروع يقدر يقفله لمحادثاته.')}
       ${sw('resume_sessions', d.resume_sessions !== false, 'الـ agent يكمّل نفس جلسته', 'Claude وagy بيكمّلوا جلستهم في نفس المحادثة لما ينفع؛ Codex دايمًا بيبدأ جلسة جديدة.')}
+      ${sw('auto_organize', d.auto_organize !== false, 'سمّي ورتّب المحادثات تلقائي', 'بعد أول رد، المحادثة بتاخد اسم واضح وبتتحط في المشروع المناسب، ولو مفيش مشروع مناسب بيتعمل واحد. الاسم أو المشروع اللي تختاره بإيدك مبيتغيرش.')}
       ${sw('auto_join', d.auto_join !== false, 'كل الـ agents في كل محادثة', 'الرسايل القصيرة بتروح للدردشة الجماعية. DeepSeek معاهم لما يكون شغال.')}
       ${sw('chat_parallel_open', d.chat_parallel_open !== false, 'السؤال المفتوح يتجاوب من الكل مرة واحدة', 'وبعدين جولة رد قصيرة.')}
       ${sw('house_rules', d.house_rules !== false, 'قواعدي الثابتة على كل ملف', 'من غير em-dash، و«فلاورد» مش «فلورد»، والأكواد القديمة للدرجات تتعلّم عليها، ومعايير المسميات، وفحص هوية فلاورد على Word وPowerPoint. بتتقال للـ agents وبتتفحص على كل نسخة ملف.')}
