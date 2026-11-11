@@ -207,7 +207,7 @@ def _build(store, sid, upto):
         objective["branch_of"] = {"session": s["parent_id"], "at_seq": s.get("branch_seq"), "label": s.get("branch_label"),
                                   "main_request": inherited["objective"]["request"][:1500]}
     refs_extra = []
-    if project:
+    if True:      # 11-Nov: general references and the SAP baseline apply without a project too
         try:
             from . import references as refmod    # the project's reference workspace (current entries only)
             refs_extra = refmod.for_project(project)

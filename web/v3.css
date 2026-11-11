@@ -806,3 +806,16 @@ html { zoom: var(--z); }
 @keyframes av-ring { 0%, 100% { box-shadow: 0 0 0 1.5px var(--c); } 50% { box-shadow: 0 0 0 1.5px var(--c), 0 0 0 5px color-mix(in srgb, var(--c) 30%, transparent); } }
 @keyframes av-bob { 0%, 100% { transform: translateY(0) scale(1); } 50% { transform: translateY(-1.5px) scale(1.05); } }
 @media (prefers-reduced-motion: reduce) { .av.img, .av.img img { animation: none !important; } }
+
+/* 11-Nov: dialog forms (Tarek's screenshot of "Explore an alternative": label and box on one broken line). Every label
+   in a dialog stacks over a full-width field. */
+.modal .mb label:not(.chk) { display: flex; flex-direction: column; gap: 6px; margin-top: 12px; font-size: var(--fs-sm); font-weight: 600; color: var(--ink-2); }
+.modal .mb input[type="text"], .modal .mb input[type="search"], .modal .mb textarea, .modal .mb select { width: 100%; box-sizing: border-box; border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; background: var(--field); color: var(--ink); font: inherit; font-size: var(--fs-md); font-weight: 400; }
+.modal .mb textarea { resize: vertical; min-height: 88px; line-height: 1.6; }
+.modal .mb input:focus, .modal .mb textarea:focus, .modal .mb select:focus { outline: 0; border-color: var(--line-strong); box-shadow: 0 0 0 3px var(--accent-l); }
+/* 11-Nov: the library */
+.libsec { margin-top: 18px; }
+.libh { display: flex; align-items: center; gap: 10px; } .libh h4 { flex: 1; margin: 0; font-size: var(--fs-base); }
+.libsap { display: flex; flex-direction: column; gap: 2px; border: 1px solid var(--line); border-inline-start: 3px solid var(--accent); border-radius: 8px; padding: 10px 12px; margin-top: 8px; background: var(--teal-tint); }
+.libc { margin-top: 4px; white-space: pre-wrap; }
+.librules { white-space: pre-wrap; font: 12.5px/1.6 var(--mono); background: var(--surface-2); border: 1px solid var(--line-2); border-radius: 8px; padding: 10px 12px; margin: 8px 0 0; text-align: left; }

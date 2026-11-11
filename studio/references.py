@@ -26,6 +26,8 @@ CREATE TABLE IF NOT EXISTS project_refs(id TEXT PRIMARY KEY, project TEXT, kind 
 CREATE INDEX IF NOT EXISTS pref_p ON project_refs(project, status);
 """
 _store = None
+GLOBAL = "*"               # 11-Nov: general references apply to every conversation, with or without a project
+baseline_provider = None   # set by server.py: the SAP extract in use, as one more reference agents see
 
 
 def bind(store):
@@ -132,13 +134,27 @@ def conflicts(project):
             for (k, t), rs in groups.items() if len(rs) > 1]
 
 
+def list_all():
+    cols = _cols()
+    return [_row(r, cols) for r in _store.meta.execute("SELECT * FROM project_refs ORDER BY project, created")]
+
+
 def for_project(project):
-    """What agents may use: current references only, conflicting ones flagged. Called by taskstate."""
-    if _store is None or not project:
+    """What agents may use: current references only, conflicting ones flagged. Called by taskstate.
+    11-Nov: general references (project "*") and the SAP extract in use come first, for every conversation."""
+    if _store is None:
         return []
-    clash = {i for c in conflicts(project) for i in c["ids"]}
     out = []
-    for r in list_project(project, include_all=False):
+    if baseline_provider:
+        try:
+            b = baseline_provider()
+            if b:
+                out.append(b)
+        except Exception:
+            pass
+    scopes = [GLOBAL] + ([project] if project and project != GLOBAL else [])
+    clash = {i for p in scopes for c in conflicts(p) for i in c["ids"]}
+    for r in [x for p in scopes for x in list_project(p, include_all=False)]:
         out.append({"kind": r["kind"], "name": r["title"] + (" [CONFLICT: another current reference covers the same topic; "
                                                              "ask Tarek which applies]" if r["id"] in clash else ""),
                     "path": r["path"] or None, "version": r["version"] or None, "status": "current",

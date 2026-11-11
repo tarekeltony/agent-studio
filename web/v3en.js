@@ -1091,7 +1091,7 @@ function finalCard(fin) {
   const open = o.unresolved || [];
   return `<article class="card final" id="finalCard" aria-label="Final answer">
     <div class="final-h"><h2>${/^made together/.test(o.final_label || '') ? `Made together${o.final_agent ? ` <span class="sub">Merged by ${esc(LABEL[o.final_agent])} from everyone’s drafts</span>` : ''}` : `Final answer${o.final_agent ? ` <span class="sub">written by ${esc(LABEL[o.final_agent])}</span>` : ''}`}</h2>${badge}
-      ${text ? `<button class="btn small" data-act="copy-final" type="button">Copy</button>` : ''}
+      ${text ? `<button class="btn small" data-act="copy-final" type="button">Copy</button><button class="btn small" data-act="ref-final" type="button" title="Save this answer to the library as an approved reference">Save as reference</button>` : ''}
       ${finalArt ? `<a class="btn small" href="${withToken(`/api/artifacts/${finalArt.id}/download`)}" download>Download</a>` : ''}</div>
     <div class="final-b">${text ? rich(text) : '<p class="sub">No final answer was written.</p>'}</div>
     <div class="final-f">
@@ -1348,7 +1348,7 @@ function outcomeCard(fin) {
   const together = /^made together/.test(o.final_label || '');
   return `<article class="card outcome" id="finalCard" aria-label="Result"><div class="final-h"><span class="eyebrow">Result</span>
       <h2>${together ? 'Made together' : 'Final answer'}${o.final_agent ? ` <span class="sub">${together ? 'Merged by' : 'written by'} ${esc(LABEL[o.final_agent])}</span>` : ''}</h2>${badge}
-      ${text ? '<button class="btn small" data-act="copy-final" type="button">Copy</button>' : ''}${finalArt ? `<a class="btn small" href="${withToken(`/api/artifacts/${finalArt.id}/download`)}" download>Download</a>` : ''}</div>
+      ${text ? '<button class="btn small" data-act="copy-final" type="button">Copy</button><button class="btn small" data-act="ref-final" type="button" title="Save this answer to the library as an approved reference">Save as reference</button>' : ''}${finalArt ? `<a class="btn small" href="${withToken(`/api/artifacts/${finalArt.id}/download`)}" download>Download</a>` : ''}</div>
     <div class="final-b${long ? ' clamp' : ''}">${text ? richCached('final:' + S.sid + ':' + fin.seq, text) : '<p class="sub">No final answer was written.</p>'}</div>
     ${text.length > 1200 ? `<button class="grow" type="button" data-act="outtoggle">${S.outOpen ? 'Show less' : 'Read the full result'}</button>` : ''}
     <div class="final-f">${latest.size ? `<div class="files">${[...latest.values()].map(fileChip).join('')}</div>` : ''}
@@ -1834,8 +1834,8 @@ function branchesHtml(s) {
 }
 function branchDialog(seq) {
   modal('Explore an alternative from here', `<p class="sub">Starts a new conversation from this point with the instructions, decisions and files up to here. The main path does not change.</p>
-    <label>Name of the alternative<input id="brLabel" type="text" maxlength="60" placeholder="for example: country-based structure"></label>
-    <label>What should this alternative explore?<textarea id="brReq" rows="3" dir="auto"></textarea></label>`,
+    <label class="fld">Name of the alternative<input id="brLabel" type="text" dir="auto" maxlength="60" placeholder="for example: country-based structure"></label>
+    <label class="fld">What should this alternative explore?<textarea id="brReq" rows="4" dir="auto" placeholder="Describe the idea you want this alternative to try"></textarea></label>`,
   `<button class="btn primary" type="button" data-brstart="${esc(seq)}">Start the alternative</button><button class="btn" type="button" data-act="closemodal">Cancel</button>`);
 }
 async function startBranch(seq) {
@@ -2016,7 +2016,7 @@ async function sendSteer() {
   } catch (e) { toast(e.message, true); }
 }
 async function control(action) { try { await post(`/api/sessions/${S.sid}/control`, { action }); scheduleRefresh(); } catch (e) { toast(e.message, true); } }
-function modal(title, body, foot = '') { $('modalTitle').textContent = title; $('modalBody').innerHTML = body; $('modalFoot').innerHTML = foot; $('modalBg').classList.add('open'); }
+function modal(title, body, foot = '') { document.querySelector('.modal').classList.remove('wide'); $('modalTitle').textContent = title; $('modalBody').innerHTML = body; $('modalFoot').innerHTML = foot; $('modalBg').classList.add('open'); }
 function closeModal() { $('modalBg').classList.remove('open'); }
 function openAgentFile(name) {
   const arts = ((S.sess && S.sess.artifacts) || []).filter((a) => a.name.toLowerCase() === String(name || '').toLowerCase());
@@ -2752,6 +2752,8 @@ document.addEventListener('click', async (ev) => {
     case 'pause': return control('pause');
     case 'resume': return control('resume');
     case 'confirm': return control('confirm');
+    case 'ref-final': { const f = model().final; saveRefDialog(stripContract((f && f.body && f.body.text) || ''), cleanTitle((S.sess && S.sess.title) || '').slice(0, 120)); return; }
+    case 'srsave': saveRefFromDialog(); return;
     case 'copy-final': { const f = model().final; copyText(stripContract((f && f.body && f.body.text) || ''), 'Final answer copied'); return; }
     case 'save-settings': return saveSettings();
     case 'pin-yes': return confirmPin();
@@ -2856,6 +2858,7 @@ document.addEventListener('click', (ev) => {
   if (d.filter) { stop(); S.filter = d.filter; S.nearBottom = false; renderConv(); renderPulse(); $('conv').scrollTop = 0; return; }
   if (d.goto) { stop(); goChap(d.goto); return; }
   if (d.tstep != null) { stop(); stepText(Number(d.tstep)); return; }
+  if (d.librefs != null) { stop(); openRefs(d.librefs); return; }
   if (d.switchmode) { stop(); keepDraft(); switchMode(d.switchmode); return; }
   if (d.mode) { stop(); if ($('optsPanel')) readOpts(); const o = S.newOpts || (S.newOpts = defaultOpts()); o.mode = d.mode; keepDraft(); renderNewBox(); previewRoute(); const b = $('box'); if (b) b.focus(); return; }
   if (d.projtoggle != null) { stop(); S.projClosed.has(d.projtoggle) ? S.projClosed.delete(d.projtoggle) : S.projClosed.add(d.projtoggle); pref('projClosed', JSON.stringify([...S.projClosed])); renderSessList(); return; }
@@ -2892,6 +2895,7 @@ if ($('goText')) {
 $('goSettings').onclick = () => { openSettings(); if (SMALL.matches) setSide(false); };
 $('goOutside').onclick = openOutside;
 if ($('goTeams')) $('goTeams').onclick = openTeamsArea;
+if ($('goLib')) $('goLib').onclick = () => { openLibrary(); if (SMALL.matches) setSide(false); };
 outsideEvents();
 $('sideHide').onclick = () => setSide(false);
 $('sideShow').onclick = () => setSide(true);
@@ -3128,7 +3132,7 @@ const REF_KIND = { document: 'Document', decision: 'Decision', terminology: 'Ter
 const REF_ST = { current: ['Active', 'ok'], superseded: ['Replaced by the latest', 'mute'], withdrawn: ['Withdrawn', 'mute'], needs_review: ['Needs review', 'warn'] };
 async function openRefs(project) {
   S.refsProj = project;
-  modal(`Approved references: ${project}`, '<p class="sub">Loading…</p>', '<button class="btn" type="button" data-act="closemodal">Close</button>');
+  modal(project === '*' ? 'General references (all conversations)' : `Approved references: ${project}`, '<p class="sub">Loading…</p>', '<button class="btn" type="button" data-act="closemodal">Close</button>');
   await drawRefs();
 }
 async function drawRefs(sup) {
@@ -3154,6 +3158,56 @@ async function saveRef(sup) {
   try {
     await post(`/api/projects/${encodeURIComponent(S.refsProj)}/references`, { kind: $('refKind').value, title, version: $('refVer').value, content: $('refBody').value, path: $('refPath').value, supersedes: sup || null });
     toast(sup ? 'The new version is now the active one' : 'Reference added'); await drawRefs();
+  } catch (e) { toast(e.message, true); }
+}
+
+// ---------------------------------------------------------------- 11-Nov library (Tarek: knowledge base -> "نفذ")
+// One window with everything agents rely on as reference: the SAP extract in use, general references (project "*"),
+// each project's references and the house rules. Only current references reach agents.
+function refLine(x) {
+  const st = REF_ST[x.status] || [x.status, 'mute'];
+  return `<li data-libtext="${esc((x.title + ' ' + (x.content || '') + ' ' + (x.version || '')).toLowerCase())}"><span class="badge ${st[1]}">${esc(st[0])}</span> <b dir="auto">${esc(x.title)}</b>${x.version ? ` <span class="sub">${esc(x.version)}</span>` : ''} <span class="sub">${esc(REF_KIND[x.kind] || x.kind)}${x.ref_date ? ` · <span dir="ltr">${esc(x.ref_date)}</span>` : ''}</span>${x.content ? `<div class="sub libc" dir="auto">${esc(x.content.slice(0, 220))}${x.content.length > 220 ? '…' : ''}</div>` : ''}</li>`;
+}
+async function openLibrary() {
+  modal('Library', '<p class="sub">Loading…</p>', '<button class="btn" type="button" data-act="closemodal">Close</button>');
+  document.querySelector('.modal').classList.add('wide');
+  let r;
+  try { r = await api('/api/library'); } catch (e) { $('modalBody').innerHTML = `<p class="sub">${esc(e.message)}</p>`; return; }
+  const by = {}; (r.references || []).forEach((x) => { (by[x.project] = by[x.project] || []).push(x); });
+  const names = [...new Set([...(r.projects || []), ...Object.keys(by)])].filter((p) => p !== '*');
+  const sec = (title, note, list, proj) => `<section class="libsec"><div class="libh"><h4 dir="auto">${esc(title)}</h4><button class="tbtn" type="button" data-librefs="${esc(proj)}">Add or edit</button></div>${note ? `<p class="sub">${esc(note)}</p>` : ''}
+    <ul class="reflist">${(list || []).map(refLine).join('') || '<li class="sub libempty">No references here yet.</li>'}</ul></section>`;
+  $('modalBody').innerHTML = `<p class="sub">Everything agents rely on as reference. Only current references reach them, and only you add or approve.</p>
+    <input id="libQ" type="search" dir="auto" placeholder="Search the references" aria-label="Search the references">
+    <section class="libsec"><div class="libh"><h4>SAP data in use</h4></div>
+      ${r.sap ? `<div class="libsap"><b>version <span dir="ltr">${esc(r.sap.date)}</span></b><span class="sub" dir="ltr">${esc(r.sap.file)}</span><span class="sub">The newest file in the SAP folder. Agents are told this date and state it when they use employee figures.</span></div>`
+    : '<p class="sub">No SAP file was found in the usual folder.</p>'}</section>
+    ${sec('General references', 'They apply to every conversation, with or without a project.', by['*'], '*')}
+    ${names.map((p) => sec(`Project: ${p}`, '', by[p], p)).join('')}
+    <section class="libsec"><div class="libh"><h4>House rules</h4></div><p class="sub">Sent to every agent, and every file is checked against them automatically.</p><pre class="librules" dir="ltr">${esc(r.house_rules || '')}</pre></section>`;
+  const q = $('libQ');
+  if (q) q.addEventListener('input', () => {
+    const t = q.value.trim().toLowerCase();
+    document.querySelectorAll('#modalBody [data-libtext]').forEach((li) => { li.hidden = !!t && !li.dataset.libtext.includes(t); });
+  });
+}
+function saveRefDialog(text, title) {
+  const s = S.sess; if (!s || !text) return;
+  if (s.sensitive || s.retention === 'ephemeral') { toast('A sensitive conversation is never saved as a reference or to memory.', true); return; }
+  const proj = (s.project || '').trim();
+  modal('Save as reference', `<p class="sub">The reference is saved by your decision, and agents will receive it in later work as approved information. Review the text before saving.</p>
+    <label class="fld">Title<input id="srTitle" type="text" dir="auto" maxlength="200" value="${esc(title || '')}"></label>
+    <label class="fld">Applies to<select id="srScope">${proj ? `<option value="${esc(proj)}">Project: ${esc(proj)}</option>` : ''}<option value="*">All conversations (general reference)</option></select></label>
+    <label class="fld">Type<select id="srKind">${Object.entries(REF_KIND).map(([k, l]) => `<option value="${k}"${k === 'decision' ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
+    <label class="fld">Content<textarea id="srBody" rows="9" dir="auto">${esc(text.slice(0, 20000))}</textarea></label>`,
+  '<button class="btn primary" type="button" data-act="srsave">Save reference</button><button class="btn" type="button" data-act="closemodal">Cancel</button>');
+}
+async function saveRefFromDialog() {
+  const title = ($('srTitle').value || '').trim();
+  if (!title) { toast('Enter a title for the reference', true); return; }
+  try {
+    await post(`/api/sessions/${S.sid}/reference`, { title, scope: $('srScope').value, kind: $('srKind').value, content: $('srBody').value });
+    closeModal(); toast('Saved to the library');
   } catch (e) { toast(e.message, true); }
 }
 

@@ -617,6 +617,79 @@ def get_scope(project: str):
             "enforcement": [{"part": p, "value": v, "how": h} for p, v, h in scopes.enforcement(sc)]}
 
 
+# 11-Nov (Tarek: "اضف ليهم تاريخ اخر نسخة SAP معتمدين عليها فى المعلومات"): the SAP extract in use = the newest
+# "master sheet DD-MM-YYYY.xlsx" in his SAP folder, by the date in its name. Only the name, date and path are used.
+SAP_DIR = Path(os.environ.get("STUDIO_SAP_DIR") or r"D:\Consultant Projects\Floward\_10_SAP_SuccessFactors")
+_SAP_RX = re.compile(r"^master sheet[ _-]*(\d{1,2})[-.]?(\d{1,2})[-.]?(\d{4})\.xlsx$", re.I)
+
+
+def sap_baseline():
+    import datetime
+    best = None
+    try:
+        names = os.listdir(SAP_DIR)
+    except OSError:
+        return None
+    for n in names:
+        m = _SAP_RX.match(n)
+        if not m:
+            continue
+        try:
+            day = datetime.date(int(m[3]), int(m[2]), int(m[1]))
+        except ValueError:
+            continue
+        if not best or day > best[0]:
+            best = (day, n)
+    if not best:
+        return None
+    return {"date": best[0].strftime("%d-%b-%Y"), "file": best[1], "path": str(SAP_DIR / best[1])}
+
+
+def _sap_reference():
+    b = sap_baseline()
+    return b and {"kind": "data baseline", "name": f"SAP master sheet of {b['date']} (the latest extract: employee facts come from "
+                  "this one; say this date when you quote headcount, grades or departments)", "path": b["path"],
+                  "version": b["date"], "status": "current", "source": "SAP SuccessFactors extract", "date": b["date"],
+                  "applies_to": "Floward employee data", "content": ""}
+
+
+references.baseline_provider = _sap_reference
+
+
+@app.get("/api/library")
+def library():
+    """Everything agents rely on as reference, in one place (Tarek's own screen only)."""
+    refs = references.list_all()
+    return {"sap": sap_baseline(), "references": refs, "house_rules": __import__("studio.houserules", fromlist=["BRIEF"]).BRIEF,
+            "conflicts": {p: references.conflicts(p) for p in sorted({r["project"] for r in refs})},
+            "projects": [p.get("name") for p in (load_settings().get("projects") or []) if p.get("name")]}
+
+
+@app.post("/api/sessions/{sid}/reference")
+async def save_reference(sid: str, request: Request):
+    """11-Nov: Tarek saves a final answer as a reference himself (general or the conversation's project)."""
+    s = store.session(sid)
+    if not s:
+        raise HTTPException(404)
+    if s.get("sensitive") or s.get("retention") == "ephemeral":
+        return JSONResponse({"error": "sensitive", "detail": "a sensitive or memory-only conversation is never stored as a "
+                             "reference"}, status_code=409)
+    d = await request.json()
+    scope = d.get("scope") or references.GLOBAL
+    if scope != references.GLOBAL and scope != (s.get("project") or "").strip():
+        raise HTTPException(400, "scope must be general or this conversation's project")
+    try:
+        r = references.create(scope, kind=d.get("kind") or "decision", title=d.get("title"),
+                              content=PEER_BLOCK_RX.sub("", str(d.get("content") or "")).strip(),
+                              source=f"saved by Tarek in Agent Studio: {s.get('title') or sid}",
+                              ref_date=time.strftime("%d-%b-%Y"))
+    except (ValueError, KeyError) as ex:
+        raise HTTPException(400, str(ex))
+    taskstate.forget()
+    store.add_event(sid, "reference.saved", sender="you", meta={"reference_id": r["id"], "project": scope})
+    return r
+
+
 @app.get("/api/projects/{project}/references")
 def list_refs(project: str):
     return {"references": references.list_project(project), "conflicts": references.conflicts(project)}
