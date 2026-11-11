@@ -472,10 +472,17 @@ function agentModel(a) {
   const def = (S.models || {})[a] || {};
   return { model: own.model || app.model || def.own_model || '', effort: own.effort || app.effort || def.own_effort || '' };
 }
-function mtagText(model, effort) { return [model, effort ? effort + ' effort' : ''].filter(Boolean).join(' · '); }
+// 11-Nov (Tarek: "اسماء موديلات كلود لا تظهر بشكل واضح"): a model's clear name (Opus 5.5, not "opus" or "claude-opus-5-5")
+function modelName(id) {
+  const s = String(id || ''), lb = S.models && S.models.claude && S.models.claude.labels;
+  if (lb && lb[s.replace(/\[1m\]$/i, '')]) return lb[s.replace(/\[1m\]$/i, '')] + (/\[1m\]$/i.test(s) ? ' (1M)' : '');
+  const m = /^claude-(opus|fable|sonnet|haiku)-(\d+)-(\d+)(\[1m\])?$/i.exec(s);
+  return m ? `${m[1][0].toUpperCase()}${m[1].slice(1).toLowerCase()} ${m[2]}.${m[3]}${m[4] ? ' (1M)' : ''}` : s;
+}
+function mtagText(model, effort) { return [modelName(model), effort ? effort + ' effort' : ''].filter(Boolean).join(' · '); }
 function chipModel(a) {
   const m = agentModel(a), effort = m.effort ? m.effort + ' effort' : '';
-  const mdl = m.model.replace(/\s*\((low|medium|high|xhigh|max)\)\s*$/i, (x, e) => (m.effort && e.toLowerCase() === m.effort ? '' : x));
+  const mdl = modelName(m.model).replace(/\s*\((low|medium|high|xhigh|max)\)\s*$/i, (x, e) => (m.effort && e.toLowerCase() === m.effort ? '' : x));
   const t = [mdl, effort].filter(Boolean).join(' · ');
   return t ? `<span class="mline" dir="ltr" title="المكالمة الجاية لـ ${esc(LABEL[a])}: ${esc(mtagText(m.model, m.effort))}">${esc(t)}</span>` : '';
 }
@@ -1966,7 +1973,7 @@ function renderSettings() {
   const agentCard = (a) => {
     const h = hl[a] || {}, c = cat[a] || {}, m = d.agent_models[a] || {};
     const list = c.models || [], known = !m.model || list.some((x) => x.id === m.model);
-    const mo = [['', `الافتراضي (${c.own_model || c.default_model || 'بتاع الـ agent'})`], ...(known ? [] : [[m.model, m.model]]), ...list.map((x) => [x.id, x.label])];
+    const mo = [['', `الافتراضي (${c.own_model ? modelName(c.own_model) : c.default_model || 'بتاع الـ agent'})`], ...(known ? [] : [[m.model, modelName(m.model)]]), ...list.map((x) => [x.id, x.label])];
     const efforts = c.efforts || ['low', 'medium', 'high', 'xhigh', 'max'];
     const ds = a === 'deepseek' ? (S.ds || {}) : null;   // 10-Nov: DeepSeek's state comes from /api/deepseek
     const state = ds ? (!ds.installed ? ['bad', 'مش متسطّب'] : !ds.key ? ['bad', 'من غير مفتاح'] : !ds.enabled ? ['mute', 'مقفول'] : ['ok', 'جاهز'])

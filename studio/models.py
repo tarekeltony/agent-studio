@@ -1,16 +1,19 @@
 """Which models and reasoning efforts each agent offers, read from the agent's own sources (never guessed).
 
 Sources (02-Nov-2026):
-- Claude: `claude --help` documents --model aliases ('fable', 'opus', 'sonnet' or a full model name) and
-  --effort low|medium|high|xhigh|max.
+- Claude: `claude --help` documents --model aliases ('fable', 'opus', 'sonnet', 'haiku' or a full model name) and
+  --effort low|medium|high|xhigh|max. Each alias is labelled with the newest version of its family found in the installed
+  Claude Code's own model table (11-Nov; verified against real calls that day: opus/sonnet/haiku 5.5, fable 5.2).
 - Codex: ~/.codex/models_cache.json (the CLI's own model list, entries with visibility "list") and each model's
   supported reasoning levels. "ultra" ("automatic task delegation", i.e. sub-agents) is never offered.
 - agy: `agy models` (id and label per line); `agy --help` documents --effort low|medium|high|xhigh|max.
 The agent's own current default is shown so "Default" is never a mystery.
 """
 import json
+import mmap
 import os
 import re
+import shutil
 import subprocess
 import threading
 import time
@@ -33,6 +36,42 @@ def validate(model, effort):
         raise ValueError("invalid effort: use " + "|".join(EFFORTS))
 
 
+CLAUDE_FAMILIES = ("opus", "fable", "sonnet", "haiku")
+_FAM_RX = re.compile(rb"claude-(opus|fable|sonnet|haiku)-(\d{1,2})-(\d{1,2})(?![\d-])")
+_cv = {"key": None, "fam": {}}
+
+
+def claude_versions():
+    """11-Nov (Tarek: "اسماء موديلات كلود لا تظهر بشكل واضح"): the newest version of each family in the installed
+    Claude Code's own model table, so a nickname shows its real version. Cached per program file; {} if unreadable."""
+    exe = shutil.which("claude") or str(config.HOME / ".local" / "bin" / "claude.exe")
+    try:
+        st = os.stat(exe)
+    except OSError:
+        return {}
+    key = (exe, st.st_mtime, st.st_size)
+    with _lock:
+        if _cv["key"] == key:
+            return _cv["fam"]
+    best = {}
+    try:
+        with open(exe, "rb") as f, mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ) as mm:
+            for m in _FAM_RX.finditer(mm):
+                fam, v = m.group(1).decode(), (int(m.group(2)), int(m.group(3)))
+                if v > best.get(fam, (0, 0)):
+                    best[fam] = v
+    except Exception:
+        best = {}
+    with _lock:
+        _cv.update(key=key, fam=best)
+    return best
+
+
+def claude_label(fam, vers):
+    v = vers.get(fam)
+    return f"{fam.capitalize()} {v[0]}.{v[1]}" if v else f"{fam.capitalize()} (latest)"
+
+
 def _claude():
     cur = eff = None
     try:
@@ -41,8 +80,11 @@ def _claude():
     except Exception:
         pass
     eff = eff if eff in EFFORTS else None
-    return {"own_model": cur, "own_effort": eff, "models": [{"id": "fable", "label": "Fable (latest)"}, {"id": "opus", "label": "Opus (latest)"},
-                       {"id": "sonnet", "label": "Sonnet (latest)"}],
+    vers = claude_versions()
+    labels = {f: claude_label(f, vers) for f in CLAUDE_FAMILIES}
+    labels.update({f"claude-{f}-{v[0]}-{v[1]}": claude_label(f, vers) for f, v in vers.items()})
+    return {"own_model": cur, "own_effort": eff, "labels": labels,
+            "models": [{"id": f, "label": labels[f]} for f in CLAUDE_FAMILIES],
             "efforts": EFFORTS, "default_model": cur or "Claude Code's own default", "default_effort": eff or "Claude Code's own default",
             "source": "claude --help"}
 
