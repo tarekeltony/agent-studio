@@ -794,3 +794,15 @@ html { zoom: var(--z); }
 .contrib.failed > .ch, .contrib.stopped > .ch { background: none; }
 .aref { color: color-mix(in srgb, var(--c) 82%, var(--ink)); font-weight: 650; border-bottom: 1.5px solid color-mix(in srgb, var(--c) 45%, transparent); }
 :root[data-theme="dark"] .aref { color: var(--c); }
+
+/* 11-Nov: agents' 3D character pictures (Tarek: "اشكال حقيقية رائعة avatar"). Round, with a thin ring in the agent's
+   colour; the ring pulses and the character bobs while that agent works. */
+.av.claude { --c: var(--claude); } .av.codex { --c: var(--codex); } .av.agy { --c: var(--agy); }
+.av.deepseek { --c: var(--deepseek); } .av.hermes { --c: var(--hermes); } .av.kimi { --c: var(--kimi); }
+.av.img { background: var(--surface-2); border-radius: 50%; overflow: hidden; box-shadow: 0 0 0 1.5px var(--c); padding: 0; }
+.av.img img { width: 100%; height: 100%; object-fit: cover; display: block; border-radius: 50%; user-select: none; }
+.ap.working .av.img, .contrib.live .av.img { animation: av-ring 1.6s ease-in-out infinite; }
+.ap.working .av.img img, .contrib.live .av.img img { animation: av-bob 1.6s ease-in-out infinite; }
+@keyframes av-ring { 0%, 100% { box-shadow: 0 0 0 1.5px var(--c); } 50% { box-shadow: 0 0 0 1.5px var(--c), 0 0 0 5px color-mix(in srgb, var(--c) 30%, transparent); } }
+@keyframes av-bob { 0%, 100% { transform: translateY(0) scale(1); } 50% { transform: translateY(-1.5px) scale(1.05); } }
+@media (prefers-reduced-motion: reduce) { .av.img, .av.img img { animation: none !important; } }

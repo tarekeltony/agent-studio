@@ -104,7 +104,12 @@ function mentionsIn(t) { const out = []; for (const m of String(t || '').matchAl
 function markMentions(html) { return html.replace(MENTION_RX, (s) => `<span class="mention">${s}</span>`); }
 function plain(t) { return `<div class="rich" dir="${dirOf(t)}" style="white-space:pre-wrap">${markMentions(esc(t))}</div>`; }
 function targetNames(t) { return String(t || '').split(',').map((a) => LABEL[a] || a).join('، '); }
-function av(a) { return `<span class="av ${esc(a)}" aria-hidden="true">${INI[a] || '?'}</span>`; }
+// 11-Nov (Tarek: "اشكال حقيقية رائعة avatar"): each agent's 3D character picture instead of its letter (web/av-<agent>.png)
+const AV_PIC = new Set(['claude', 'codex', 'agy', 'hermes', 'kimi', 'deepseek']);
+function av(a) {
+  return AV_PIC.has(a) ? `<span class="av img ${esc(a)}" aria-hidden="true"><img src="/static/av-${esc(a)}.png" alt="" draggable="false" decoding="async"></span>`
+    : `<span class="av ${esc(a)}" aria-hidden="true">${INI[a] || '?'}</span>`;
+}
 function ext(n) { const m = /\.([a-z0-9]+)$/i.exec(n || ''); return m ? m[1].toUpperCase() : 'ملف'; }
 
 // ---------------------------------------------------------------- data
