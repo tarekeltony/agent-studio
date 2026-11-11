@@ -47,7 +47,7 @@ function connect() {
 async function onMsg(ch, payload) {
   let m; try { m = await unseal(ch, payload); } catch { return; }
   if (ch === 'n') {   // 11-Nov: the app is open and saw this alert, so the background check will not notify for it
-    try { if (window.ASNative && m.n) window.ASNative.seen(String(m.n)); } catch (_) {}
+    try { if (window.ASNative && m.n && document.visibilityState === 'visible') window.ASNative.seen(String(m.n)); } catch (_) {}   // only when he is really looking at the app
     return;
   }
   if (ch === 's') {
