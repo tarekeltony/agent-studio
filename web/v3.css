@@ -828,3 +828,12 @@ html { zoom: var(--z); }
 .sd.ag { align-self: flex-end; background: var(--surface-2); }
 .sd.fail { align-self: stretch; max-width: none; background: var(--warn-l); color: var(--ink-2); font-size: var(--fs-sm); }
 .sd .rich > :first-child, .sd > div > :first-child { margin-top: 0; } .sd > div > :last-child { margin-bottom: 0; }
+
+/* 11-Nov: "while you were away" card */
+.away { border: 1px solid color-mix(in srgb, var(--accent) 22%, transparent); border-inline-start: 3px solid var(--accent); background: var(--surface); border-radius: var(--r-lg); padding: 10px 14px; margin: 0 0 var(--sp-4); box-shadow: var(--shadow-1); }
+.aw-h { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; } .aw-h b { font-size: var(--fs-md); } .aw-h .sub { flex: 1; }
+.away ul { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 6px; }
+.away li { display: flex; gap: 8px; align-items: flex-start; font-size: var(--fs-sm); line-height: 1.6; color: var(--ink-2); }
+.away li .av { width: 20px; height: 20px; margin-top: 1px; }
+.away li.aw-need { color: var(--ink); background: var(--warn-l); border-radius: 8px; padding: 4px 8px; }
+.away li.aw-fail { color: var(--bad); }

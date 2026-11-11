@@ -1251,6 +1251,27 @@ from . import autoname  # noqa: E402  (11-Nov: conversations name and file thems
 from . import sidechat  # noqa: E402  (11-Nov: a private side note to one agent)
 
 
+@app.post("/api/sessions/{sid}/seen")
+async def mark_seen(sid: str, request: Request):
+    """11-Nov: how far Tarek has read this conversation (for the "while you were away" card). Kept in the
+    conversation's settings without touching 'updated'."""
+    if not store.session(sid):
+        raise HTTPException(404)
+    d = await request.json()
+    try:
+        seq = max(0, int(d.get("seq") or 0))
+    except (TypeError, ValueError):
+        raise HTTPException(400, "seq must be a number")
+    with store.lock:
+        r = store.meta.execute("SELECT settings FROM sessions WHERE id=?", (sid,)).fetchone()
+        st = json.loads(r[0] or "{}") if r else {}
+        seen = {"seq": max(seq, int((st.get("seen") or {}).get("seq") or 0)), "at": time.time()}
+        st["seen"] = seen
+        store.meta.execute("UPDATE sessions SET settings=? WHERE id=?", (json.dumps(st), sid))
+        store.meta.commit()
+    return seen
+
+
 @app.post("/api/sessions/{sid}/side")
 async def side_send(sid: str, request: Request):
     """Tarek's private note to one agent: outside the conversation, never shown to the other agents."""

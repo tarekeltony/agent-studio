@@ -152,7 +152,10 @@ async function openSession(sid, push = true) {
   S.lastSeq = S.events.length ? S.events[S.events.length - 1].seq : 0;
   if (VM.on) { VM.fromSeq = S.lastSeq; VM.queue = []; VM.hold.clear(); }
   S.nearBottom = !S.sess.outcome;
+  S.seenBase = (S.sess.settings || {}).seen || null; S.away = null;
+  { const aw = awayCompute(S.seenBase, S.events, S.sess); if (aw) S.away = { sid, data: aw }; }
   renderAll();
+  markSeen(true);
   if (S.sess.outcome && S.sess.outcome.final_task && !isGroup(S.sess)) { S.scrolledFinal.delete(sid); scrollToFinal(); } else scrollBottom();
   connect();
   if (S.wsOpen && (S.wsTab === 'details' || S.wsTab === 'agents')) loadNative();
@@ -177,6 +180,7 @@ function connect() {
     if (e.seq <= S.lastSeq) return;
     S.lastSeq = e.seq; S.events.push(e);
     if ((e.type === 'side.message' || e.type === 'side.failed') && e.meta) sideRedraw(e.meta.agent);
+    if (e.type !== 'output.chunk') markSeen(false);
     speakIfDue(e);
     if (e.body == null && e.meta && e.meta.has_body) refetchBody(S.sid, e.seq);
     if (e.type !== 'output.chunk') scheduleRefresh();
@@ -1372,6 +1376,7 @@ function renderConv() {
   const C = chapterModel(), n = C.chs.length;
   const together = /^made together/.test(((S.sess.outcome || {}).final_label) || ((C.final && C.final.body && C.final.body.outcome) || {}).final_label || '');
   let head = FIXTURE || S.sess.fixture ? '<div class="fixture-banner">وضع الاختبار: الردود دي من agents تجريبيين، مش agents حقيقيين.</div>' : '';
+  head += awayHtml();
   if (C.final && (!isGroup(S.sess) || together)) head += outcomeCard(C.final); else if (!(S.sess.live && S.sess.live.busy)) head += standingCard();
   if (C.plan) head += planCard(C.plan);
   // each chapter is its own part: while an agent streams, only its chapter is rebuilt (open details, selections and
@@ -2757,6 +2762,7 @@ document.addEventListener('click', async (ev) => {
     case 'ref-final': { const f = model().final; saveRefDialog(stripContract((f && f.body && f.body.text) || ''), cleanTitle((S.sess && S.sess.title) || '').slice(0, 120)); return; }
     case 'srsave': saveRefFromDialog(); return;
     case 'sidesend': sideSend(); return;
+    case 'awayok': S.away = null; renderConv(); return;
     case 'copy-final': { const f = model().final; copyText(stripContract((f && f.body && f.body.text) || ''), 'الإجابة النهائية اتنسخت'); return; }
     case 'save-settings': return saveSettings();
     case 'pin-yes': return confirmPin();
@@ -3164,6 +3170,53 @@ async function saveRef(sup) {
     toast(sup ? 'النسخة الجديدة بقت السارية' : 'المرجع اتضاف'); await drawRefs();
   } catch (e) { toast(e.message, true); }
 }
+
+// ---------------------------------------------------------------- 11-Nov "while you were away" (Tarek: "ضيف 2")
+// What moved in this conversation since he last looked at it, counted from its own record (no agent call).
+const AWAY_MIN_S = 600;
+function awayCompute(seen, evs, s) {
+  if (!seen || !seen.seq || !seen.at || Date.now() / 1000 - seen.at < AWAY_MIN_S) return null;
+  const fresh = evs.filter((e) => e.seq > seen.seq);
+  const replies = fresh.filter((e) => e.type === 'agent.message' && e.body && e.body.text);
+  const files = [...new Set(fresh.filter((e) => e.type === 'artifact.created' && e.meta && e.meta.name).map((e) => e.meta.name))];
+  const fails = fresh.filter((e) => ['task.failed', 'task.timeout', 'runtime.error'].includes(e.type));
+  const needs = fresh.filter((e) => e.type === 'task.blocked' && e.meta && e.meta.needs === 'you');
+  if (!replies.length && !files.length && !fails.length && !needs.length) return null;
+  const by = {};
+  replies.forEach((e) => { const a = e.sender; (by[a] = by[a] || { n: 0, last: '' }).n += 1; by[a].last = stripContract(e.body.text); });
+  const first = (replies[0] || fresh.find((e) => e.type !== 'output.chunk') || fresh[0]);
+  return { since: seen.at, firstSeq: first ? first.seq : 0, by, files, fails: fails.length, needs: needs.length,
+    final: fresh.some((e) => e.type === 'final.result'), waiting: ['awaiting_confirmation', 'blocked', 'paused'].includes((s || {}).status) || pendingProposals().length > 0 };
+}
+function gist(t) { const l = String(t || '').split('\n').map((x) => x.replace(/^[#>*\-\s]+/, '').replace(/\*\*/g, '').trim()).find((x) => x.length > 3) || ''; return l.length > 150 ? l.slice(0, 150) + '…' : l; }
+function awayHtml() {
+  const a = S.away; if (!a || a.sid !== S.sid) return '';
+  const d = a.data, who = Object.keys(d.by);
+  const mins = Math.max(1, Math.round((Date.now() / 1000 - d.since) / 60));
+  const ago = mins < 60 ? nAr(mins, 'دقيقة واحدة', 'دقيقتين', 'دقايق', 'دقيقة') : (() => { const h = Math.floor(mins / 60), m = mins % 60; return nAr(h, 'ساعة واحدة', 'ساعتين', 'ساعات', 'ساعة') + (m ? ' و' + nAr(m, 'دقيقة واحدة', 'دقيقتين', 'دقايق', 'دقيقة') : ''); })();
+  const rows = [];
+  if (d.needs || d.waiting) rows.push(`<li class="aw-need"><b>مستني قرارك:</b> ${d.needs ? esc(nAr(d.needs, 'agent وقف وطلب رأيك', 'اتنين agents وقفوا وطلبوا رأيك', 'agents وقفوا وطلبوا رأيك', 'agent وقف وطلب رأيك')) : 'فيه حاجة في المحادثة دي محتاجة موافقتك'}</li>`);
+  if (d.final) rows.push('<li><b>الإجابة النهائية اتكتبت أو اتحدّثت.</b></li>');
+  who.forEach((x) => rows.push(`<li>${av(x)}<span><b>${esc(LABEL[x] || x)}</b> ${esc(nAr(d.by[x].n, 'رد مرة', 'رد مرتين', 'ردود', 'رد'))}: <span dir="auto">${esc(gist(d.by[x].last))}</span></span></li>`));
+  if (d.files.length) rows.push(`<li><b>ملفات جديدة أو اتعدّلت (${d.files.length}):</b> <span dir="ltr">${esc(d.files.slice(0, 6).join(', '))}</span>${d.files.length > 6 ? ' …' : ''}</li>`);
+  if (d.fails) rows.push(`<li class="aw-fail"><b>مشاكل:</b> ${esc(nAr(d.fails, 'مكالمة واحدة فشلت أو خلص وقتها', 'مكالمتين فشلوا أو خلص وقتهم', 'مكالمات فشلت أو خلص وقتها', 'مكالمة فشلت أو خلص وقتها'))}</li>`);
+  return `<aside class="away" aria-label="اللي حصل وإنت مش موجود"><div class="aw-h"><b>اللي حصل من آخر مرة شفتها</b><span class="sub">بقالك بعيد عنها ${esc(ago)}</span>
+    <button class="lnk" type="button" data-jump="${d.firstSeq}">روح لأول جديد</button><button class="lnk" type="button" data-act="awayok">تمام</button></div><ul>${rows.join('')}</ul></aside>`;
+}
+let seenT = 0;
+function markSeen(now) {
+  if (!S.sid || S.view !== 'session' || !S.lastSeq) return;
+  clearTimeout(seenT);
+  const go = () => { if (!document.hasFocus() || !S.sid) return; const sid = S.sid, seq = S.lastSeq; post(`/api/sessions/${sid}/seen`, { seq }).then((r) => { if (S.sid === sid) S.seenBase = r; }).catch(() => {}); };
+  if (now) go(); else seenT = setTimeout(go, 8000);
+}
+function awayCheck() {
+  if (!S.sid || !S.sess) return;
+  const d = awayCompute(S.seenBase, S.events, S.sess);
+  if (d) { S.away = { sid: S.sid, data: d }; renderConv(); }
+  markSeen(true);
+}
+window.addEventListener('focus', () => { if (S.view === 'session') awayCheck(); });
 
 // ---------------------------------------------------------------- 11-Nov side chat (Tarek: "ارد على كل موديل بشكل برايفيت")
 // A private note to one agent: outside the conversation, the other agents never see it; the agent keeps it in mind.
