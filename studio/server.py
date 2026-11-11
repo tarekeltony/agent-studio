@@ -398,11 +398,41 @@ async def voice_speak(request: Request):
 
 
 @app.post("/api/voice/listen")
-async def voice_listen(file: UploadFile = File(...)):
+async def voice_listen(file: UploadFile = File(...), session_id: str = Form(""), interim: int = Form(0)):
     data = await file.read()
     if len(data) > 20 * 1024 * 1024:
         raise HTTPException(413, "recording too long")
-    return await asyncio.to_thread(_voice_call, voice.listen, data, re.sub(r"[^\w.]", "_", file.filename or "speech.webm"))
+    st = load_settings()
+    sess = store.session(session_id) if session_id else None
+    tripped = bool(sess) and any((t.get("outcome") or {}).get("sensitive_signals") for t in store.tasks(session_id))
+    use_gem = st.get("voice_engine", "gemini") == "gemini" and not (sess and (sess.get("sensitive") or tripped))
+    fname = re.sub(r"[^\w.]", "_", file.filename or "speech.webm")
+    model = st.get("voice_tashkeel_model") or "gemini-3.1-flash-lite"
+    return await asyncio.to_thread(_voice_call, voice.listen_smart, data, fname, use_gem, model, bool(interim))
+
+
+@app.post("/api/voice/ack")
+async def voice_ack(request: Request):
+    """Fast spoken Egyptian acknowledgement while the agents run in the background (never for sensitive sessions)."""
+    d = await request.json()
+    sid = str(d.get("session_id") or "")
+    sess = store.session(sid) if sid else None
+    tripped = bool(sess) and any((t.get("outcome") or {}).get("sensitive_signals") for t in store.tasks(sid))
+    st = load_settings()
+    if (sess and (sess.get("sensitive") or tripped)) or st.get("voice_engine", "gemini") != "gemini":
+        return Response(status_code=204)
+    names = st.get("voice_gemini_names") or config.DEFAULT_SETTINGS["voice_gemini_names"]
+    try:
+        wav, _ = await asyncio.to_thread(
+            voice.quick_ack,
+            str(d.get("text") or ""),
+            st.get("voice_tashkeel_model") or "gemini-3.1-flash-lite",
+            st.get("voice_gemini_model") or "gemini-3.8-flash-lite-tts",
+            names.get("agy") or "Kore",
+        )
+    except Exception:
+        return Response(status_code=204)
+    return Response(wav, media_type="audio/wav")
 
 
 @app.get("/api/models")

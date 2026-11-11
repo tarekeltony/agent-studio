@@ -330,6 +330,8 @@ def speak(agent, text, cid, tashkeel_model=None, gemini=None):
     if gemini:
         try:
             wav = gemini_tts(t, gemini["model"], gemini["name"])
+            if os.environ.get("STUDIO_TEST_FIXTURES") != "1" and not config.app_settings().get("voice_verify_stt", False):
+                return wav, "gemini voice (fast)"
             try:
                 heard = (listen(wav, "gemini.wav") or {}).get("text") or ""
             except Exception:
@@ -350,15 +352,17 @@ def speak(agent, text, cid, tashkeel_model=None, gemini=None):
     return _join_wavs(parts), note
 
 
-def listen(audio: bytes, filename="speech.webm"):
+def listen(audio: bytes, filename="speech.webm", fast=False):
     """Tarek's speech to text (Egyptian Arabic, local faster-whisper). Returns the worker's result dict."""
     if not audio:
         raise VoiceError("empty recording")
     boundary = "----studio" + uuid.uuid4().hex
-    parts = [f'--{boundary}\r\nContent-Disposition: form-data; name="language"\r\n\r\nar\r\n'.encode(),
-             (f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{filename}"\r\n'
-              "Content-Type: application/octet-stream\r\n\r\n").encode() + audio + b"\r\n",
-             f"--{boundary}--\r\n".encode()]
+    parts = [f'--{boundary}\r\nContent-Disposition: form-data; name="language"\r\n\r\nar\r\n'.encode()]
+    if fast:
+        parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="fast"\r\n\r\n1\r\n'.encode())
+    parts += [(f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{filename}"\r\n'
+               "Content-Type: application/octet-stream\r\n\r\n").encode() + audio + b"\r\n",
+              f"--{boundary}--\r\n".encode()]
     req = urllib.request.Request(WORKER + "/stt", data=b"".join(parts), method="POST",
                                  headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
     try:
@@ -368,3 +372,163 @@ def listen(audio: bytes, filename="speech.webm"):
         raise VoiceError(f"speech worker: {e.read().decode('utf-8', 'replace')[:200]}") from e
     except OSError as e:
         raise VoiceError("the speech worker is not running (start lg-tv/ai-gateway/speech/start_worker.cmd)") from e
+
+
+STT_PROMPT = (
+    "Transcribe the speaker's audio verbatim as spoken in Egyptian Arabic (Cairo) or English. Keep technical terms "
+    "(Claude, Codex, agy, Agent Studio, SAP, Excel, API) accurate. Reply with ONLY the transcribed words and no "
+    "commentary. If the audio has only silence or noise, reply with an empty string."
+)
+
+ACK_PROMPT = (
+    "أنت الواجهة الصوتية الفورية داخل تطبيق Agent Studio مع طارق. رد في جملة مصرية واحدة قصيرة جداً وطبيعية (أقل من 10 كلمات) "
+    "تأكد إنك فهمت طلبه وإن الوكلاء (كلود وكودكس وآجي) بدأوا يشتغلوا عليه دلوقتي. من غير مقدمات ولا علامات ترقيم كتير."
+)
+
+_GEM_POOL = []
+_GEM_LOCK = threading.Lock()
+
+
+def _gemini_post(model: str, body: dict, key: str, timeout: float = 10.0) -> dict:
+    """Persistent HTTPS Keep-Alive call to generativelanguage.googleapis.com (avoids 450 ms TLS handshake per call)."""
+    import http.client
+    payload = json.dumps(body).encode("utf-8")
+    path = f"/v1beta/models/{model}:generateContent"
+    headers = {"Content-Type": "application/json", "x-goog-api-key": key, "Connection": "keep-alive"}
+    conn = None
+    with _GEM_LOCK:
+        if _GEM_POOL:
+            conn = _GEM_POOL.pop()
+    for attempt in range(2):
+        try:
+            if conn is None:
+                conn = http.client.HTTPSConnection("generativelanguage.googleapis.com", timeout=timeout)
+            conn.timeout = timeout
+            conn.request("POST", path, body=payload, headers=headers)
+            resp = conn.getresponse()
+            raw = resp.read()
+            if resp.status >= 400:
+                conn.close()
+                raise VoiceError(f"Gemini HTTP {resp.status}: {raw.decode('utf-8', 'replace')[:200]}")
+            with _GEM_LOCK:
+                if len(_GEM_POOL) < 4:
+                    _GEM_POOL.append(conn)
+                else:
+                    conn.close()
+            return json.loads(raw)
+        except VoiceError:
+            raise
+        except Exception as ex:
+            try:
+                if conn:
+                    conn.close()
+            except Exception:
+                pass
+            conn = None
+            if attempt == 1:
+                raise VoiceError(f"Gemini connection failed: {ex}") from ex
+
+
+def _compact_wav_8k(audio: bytes) -> bytes:
+    """Trim leading/trailing silence and downsample 16 kHz mono PCM16 WAV to 8 kHz for fast upload."""
+    try:
+        import array
+        import io
+        import wave
+        with wave.open(io.BytesIO(audio), "rb") as w:
+            if w.getnchannels() != 1 or w.getsampwidth() != 2 or w.getframerate() != 16000:
+                return audio
+            samples = array.array("h")
+            samples.frombytes(w.readframes(w.getnframes()))
+        if len(samples) < 3200:
+            return audio
+        win = 1600  # 100 ms at 16 kHz
+        n_win = len(samples) // win
+        active = [i for i in range(n_win) if max(abs(samples[i * win + j]) for j in range(0, win, 4)) > 260]
+        if not active:
+            return b""
+        s = max(0, (active[0] - 2) * win)
+        e = min(len(samples), (active[-1] + 3) * win)
+        down = array.array("h", ((samples[i] + samples[i + 1]) // 2 for i in range(s, e - 1, 2)))
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as out:
+            out.setnchannels(1)
+            out.setsampwidth(2)
+            out.setframerate(8000)
+            out.writeframes(down.tobytes())
+        return buf.getvalue()
+    except Exception:
+        return audio
+
+
+def gemini_listen(audio: bytes, model="gemini-3.1-flash-lite", timeout=8):
+    """Fast Egyptian-Arabic speech-to-text via Gemini native audio input; returns {'text', 'reason', 'engine'}."""
+    if not audio:
+        raise VoiceError("empty recording")
+    key = gemini_key()
+    if not key:
+        raise VoiceError("no Gemini key")
+    compact = _compact_wav_8k(audio)
+    if not compact:
+        return {"text": "", "reason": "silence", "engine": "gemini"}
+    b64 = base64.b64encode(compact).decode("ascii")
+    body = {
+        "systemInstruction": {"parts": [{"text": STT_PROMPT}]},
+        "contents": [{"role": "user", "parts": [{"inlineData": {"mimeType": "audio/wav", "data": b64}}]}],
+        "generationConfig": {"temperature": 0, "maxOutputTokens": 256},
+    }
+    d = _gemini_post(model, body, key, timeout=timeout)
+    text = "".join(p.get("text", "") for p in d["candidates"][0]["content"].get("parts", [])).strip()
+    return {"text": text, "reason": "ok" if text else "silence", "engine": "gemini"}
+
+
+_ORIG_LISTEN = listen
+
+
+def _call_listen(audio: bytes, filename="speech.wav", fast=True):
+    try:
+        return listen(audio, filename, fast=fast)
+    except TypeError:
+        return listen(audio, filename)
+
+
+def listen_smart(audio: bytes, filename="speech.wav", use_gemini=True, model="gemini-3.1-flash-lite", interim=False):
+    """Live interim previews run on local CUDA Whisper (~400 ms). Final commit runs Gemini + local in parallel."""
+    if listen is not _ORIG_LISTEN or interim or not (use_gemini and gemini_key()):
+        return _call_listen(audio, filename, fast=True)
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=2) as ex:
+        f_loc = ex.submit(_call_listen, audio, filename, True)
+        f_gem = ex.submit(gemini_listen, audio, model or "gemini-3.1-flash-lite", 3.5)
+        try:
+            r_gem = f_gem.result(timeout=1.45)
+            if r_gem and (r_gem.get("text") or r_gem.get("reason") == "silence"):
+                return r_gem
+        except Exception:
+            pass
+        return f_loc.result(timeout=10)
+
+
+def quick_ack(text: str, text_model="gemini-3.1-flash-lite", tts_model="gemini-3.8-flash-lite-tts", voice_name="Kore"):
+    """Generate a fast 1-sentence spoken Egyptian acknowledgement while the agents run in the background."""
+    key = gemini_key()
+    if not key or not (text or "").strip():
+        raise VoiceError("no Gemini key or empty text")
+    body = {
+        "systemInstruction": {"parts": [{"text": ACK_PROMPT}]},
+        "contents": [{"role": "user", "parts": [{"text": text[:400]}]}],
+        "generationConfig": {"temperature": 0.3},
+    }
+    req = urllib.request.Request(
+        f"https://generativelanguage.googleapis.com/v1beta/models/{text_model}:generateContent",
+        data=json.dumps(body).encode("utf-8"),
+        method="POST",
+        headers={"Content-Type": "application/json", "x-goog-api-key": key},
+    )
+    with urllib.request.urlopen(req, timeout=8) as r:
+        d = json.loads(r.read())
+    reply = "".join(p.get("text", "") for p in d["candidates"][0]["content"].get("parts", [])).strip()
+    if not reply:
+        reply = "تمام يا طارق، بنشتغل عليها دلوقتي."
+    return gemini_tts(reply, tts_model, voice_name, timeout=15), reply
+

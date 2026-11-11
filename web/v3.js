@@ -663,7 +663,6 @@ function renderHome() {
       <section id="newBox" aria-label="مهمة جديدة"></section>
       <section class="home-sec" id="homeSince" aria-label="اللي حصل من آخر مرة"></section>
       <section class="home-sec" id="homeNeeds" aria-label="مستنياك"></section>
-      <section class="home-sec" id="homeRecent" aria-label="كمّل من مكانك"></section>
       <div class="agents-ready" id="homeAgents"></div></div>`;
   }
   $('homeHello').textContent = greet();
@@ -699,7 +698,7 @@ function sinceHtml() {
     <div class="rows">${ch.slice(0, 5).map((x) => `<button class="row" type="button" data-sid="${esc(x.id)}"><span class="dot ${statusCls(x)}"></span><span class="t" dir="auto">${esc(cleanTitle(x.title))}</span><span class="s hide-sm">${esc(statusWord(x)[0])}</span><span class="s">${esc(when(x.updated || x.created))}</span></button>`).join('')}</div>`;
 }
 function renderHomeBody() {
-  if (S.view !== 'home' || !$('homeRecent')) return;
+  if (S.view !== 'home' || !$('homeNeeds')) return;
   if ($('homeSince')) $('homeSince').innerHTML = sinceHtml();
   const ib = S.inbox || { waiting: [], proposals: [], failed: [], count: 0 };
   // the sidebar already lists what needs Tarek; home repeats it only when the sidebar is not on screen
@@ -711,8 +710,6 @@ function renderHomeBody() {
   $('homeNeeds').innerHTML = (decs.length ? `<h3>قرارات مستنياك <span class="badge warn">${decs.length}</span></h3><div class="rows">${decs.slice(0, 5).map(rowHtml).join('')}</div>` : '')
     + (rows.length ? `<h3>مستنياك <span class="badge warn">${rows.length}</span></h3><div class="rows">${rows.slice(0, 5).map(rowHtml).join('')}</div>` : '')
     + (ops.length ? `<details class="more"${ops.some((o) => o.cls === 'bad') ? ' open' : ''}><summary>مشاكل في الشغل (${ops.length})</summary><div class="rows">${ops.slice(0, 6).map(rowHtml).join('')}</div></details>` : '');
-  const recent = sortSessions(S.sessions).slice(0, 6);
-  $('homeRecent').innerHTML = recent.length ? `<h3>كمّل من مكانك</h3><div class="rows">${recent.map((s) => `<button class="row" type="button" data-sid="${esc(s.id)}"><span class="dot ${statusCls(s)}"></span><span class="t" dir="auto">${esc(cleanTitle(s.title))}</span><span class="s hide-sm">${s.project ? `<span class="projtag" dir="auto">${esc(s.project)}</span> ` : ''}${esc(statusWord(s)[0])}</span><span class="s">${esc(when(s.updated || s.created))}</span></button>`).join('')}</div>` : '';
   const a = (S.health && S.health.agents) || {}, lim = S.limits || {};
   $('homeAgents').innerHTML = AGENTS.map((x) => `<span><span class="dot ${!S.health ? 'mute' : a[x] && a[x].cli_found ? (lim[x] ? 'warn' : 'ok') : 'bad'}"></span>${LABEL[x]} <span dir="ltr">${esc(mtagText(agentModel(x).model, agentModel(x).effort))}</span>${lim[x] ? ' · خلص حده' : ''}</span>`).join('');
 }

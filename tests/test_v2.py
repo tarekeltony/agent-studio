@@ -108,10 +108,7 @@ def test_one_native_conversation_per_agent_and_a_separate_verifier():
         r1 = next(t for t in s["tasks"] if t["step_key"] == f"d1-{agent}")
         r2 = next(t for t in s["tasks"] if t["step_key"] == f"d2-{agent}")
         assert not sp[r1["id"]]["resume"]
-        if agent == "codex":   # 08-Nov: Codex only continued in read mode; with full access every call is a fresh session
-            assert not sp[r2["id"]]["resume"]
-        else:
-            assert sp[r2["id"]]["resume"] == r1["runtime_session"], f"{agent} round 2 did not continue its own conversation"
+        assert sp[r2["id"]]["resume"] == r1["runtime_session"], f"{agent} round 2 did not continue its own conversation"
         assert sp[r1["id"]]["title"].startswith("Agent Studio · ")
         assert sp[r1["id"]]["workspace"].replace("\\", "/").endswith(f"native/{sid}/{agent}")
     ver = next(t for t in s["tasks"] if t["step_key"].startswith("verify-"))
@@ -1160,3 +1157,30 @@ def test_mandate_runs_a_work_round_even_when_the_chat_replies_say_done():
     assert end["meta"]["reason"] == "all_finished" and end["meta"]["rounds"] == 1
     from studio.orchestrator import MANDATE
     assert MANDATE.search("نفسي اعرف ليه بتقفوا برغم عدم اكمال المهمة")
+
+
+def test_ux_improvements_partial_artifacts_parallel_folders_and_agy_voice(tmp_path):
+    # 1. agy speaks when @agy is mentioned or voice_agy_speaks is enabled
+    sid = create(request="@agy صباح الخير يا شباب", spoken=True)
+    wait_any(sid)
+    s = wait_idle(sid)
+    agy_tasks = [t for t in s["tasks"] if t["agent"] == "agy"]
+    assert agy_tasks and all("written" not in (t["role"] or "") for t in agy_tasks)
+
+    # 2. parallel calls of the same agent get isolated workspace folders
+    runner = server.mgr.runner(sid)
+    p1 = runner.native_plan("claude", "full", "workstream 1", "main")
+    p2 = runner.native_plan("claude", "full", "workstream 2", "main")
+    assert p1["folder"] != p2["folder"]
+    assert "parallel" in str(p2["folder"])
+
+    # 3. partial artifacts created in workspace before timeout/cancel are recovered
+    ws = tmp_path / "ws_partial"
+    ws.mkdir()
+    t0 = time.time()
+    draft = ws / "partial_draft.md"
+    draft.write_text("# Draft before timeout", encoding="utf-8")
+    runner.register_artifacts(agy_tasks[0]["id"], "agy", {"workspace": str(ws), "artifacts": []},
+                              started=t0, status="timeout")
+    arts = c.get(f"/api/sessions/{sid}", headers=H).json()["artifacts"]
+    assert any(a["name"] == "partial_draft.md" and a["kind"] == "partial file" for a in arts)

@@ -772,7 +772,7 @@ class SessionRunner:
                      "blocked": "refused before or during execution (permission, boundary or missing tool)",
                      "timeout": "time limit reached; the process tree was terminated",
                      "cancelled": "terminated by you", "failed": "the call failed"}.get(status, "")})
-        self.register_artifacts(task_id, agent, env)
+        self.register_artifacts(task_id, agent, env, started=t0, status=status)
         if status == "blocked" and env.get("transport") == "refused" and env.get("sensitive_signals"):
             boundary = str(env.get("task_status") or "") == "blocked_boundary"
             self.halted = {"agent": agent, "task": task_id, "kind": "boundary" if boundary else "check"}
@@ -853,12 +853,13 @@ class SessionRunner:
                            recipient=recipient)
         return follow if follow.ok else res
 
-    def register_artifacts(self, task_id, owner, env):
+    def register_artifacts(self, task_id, owner, env, started=0, status="completed"):
+        seen = set()
+        ws_root = Path(env.get("workspace") or "") if env.get("workspace") else None
         for a in env.get("artifacts") or []:
             p = Path(a.get("path") or "")
-            ws_root = Path(env.get("workspace") or "")
             try:  # only files inside this task's own ask_peer workspace; never a path the agent merely names
-                inside = (bool(env.get("workspace")) and not p.is_symlink()
+                inside = (bool(ws_root) and not p.is_symlink()
                           and p.resolve().is_relative_to(ws_root.resolve()))
             except (OSError, ValueError):
                 inside = False
@@ -870,7 +871,29 @@ class SessionRunner:
                 self.ev("artifact.missing", task_id=task_id, meta={"path": str(p), "owner": owner,
                         "note": "the agent reported this file but it does not exist"})
                 continue
+            try:
+                seen.add(p.resolve())
+            except OSError:
+                pass
             self.save_deliverable(task_id, owner, p.name, p.read_bytes(), kind="agent file", src=str(p))
+        if status in ("timeout", "cancelled", "partial", "failed") and ws_root and ws_root.is_dir() and started > 0:
+            skip_dirs = {"inputs", ".git", "__pycache__", ".pytest_cache", "node_modules"}
+            candidates = list(ws_root.glob("*")) + [
+                sub for d in ws_root.iterdir()
+                if d.is_dir() and not d.name.startswith(".") and d.name not in skip_dirs
+                for sub in d.glob("*")
+            ]
+            for p in candidates:
+                try:
+                    if (p.is_symlink() or not p.is_file() or p.name.startswith(".")
+                            or p.name in ("transcript.md",) or p.resolve() in seen):
+                        continue
+                    st = p.stat()
+                    if st.st_size > 0 and st.st_mtime >= started - 1.0:
+                        seen.add(p.resolve())
+                        self.save_deliverable(task_id, owner, p.name, p.read_bytes(), kind="partial file", src=str(p))
+                except OSError:
+                    continue
 
     def save_deliverable(self, task_id, owner, name, data: bytes, kind="file", src=""):
         name = re.sub(r"[^\w.\- ]", "_", name)[:120] or "file"
@@ -1079,7 +1102,7 @@ class SessionRunner:
                                      "fp": native.fingerprint(agent, cn["id"]), "tokens": 0, "kind": "thread"}
             th = self.threads.get(key)
             can = bool(th and not th["busy"] and th.get("native_id") and th["mode"] == perm and st.get("resume_sessions", True)
-                       and not (agent == "codex" and perm != "read"))
+                       and not (agent == "codex" and perm == "work"))
             if can:
                 fp = native.fingerprint(agent, th["native_id"])
                 if th.get("fp") and fp and fp != th["fp"]:
@@ -1099,6 +1122,7 @@ class SessionRunner:
                 return out
             if th and th["busy"]:
                 key = f"{agent}:parallel-{uuid.uuid4().hex[:4]}"
+                out["folder"] = config.DATA / "native" / self.sid / key.replace(":", "-")
             new = {"native_id": None, "busy": True, "mode": perm, "fp": None, "tokens": 0,
                    "kind": "thread" if key == agent else "separate"}
             if agent == "claude":
@@ -1135,8 +1159,8 @@ class SessionRunner:
         if ":verifier" in ns["key"]:
             kind = "separate conversation (independent verifier)"
         perm = (self.store.task(task_id) or {}).get("perm_mode")
-        cont = (native.CONTINUATION[agent] if not (agent == "codex" and perm != "read")
-                else "not continued: Codex outside read mode starts a new session per call")
+        cont = (native.CONTINUATION[agent] if not (agent == "codex" and perm == "work")
+                else "not continued: Codex in work mode starts a new session per call")
         self.store.native_upsert(self.sid, agent, nid, kind, ns["title"], ns["folder"], task_id, "kept by the agent CLI", cont)
         self.store.update_task(task_id, runtime_session=nid)
         self.ev("native.recorded", task_id=task_id, meta={"agent": agent, "native_id": nid, "continued": bool(ns["resume"]),
@@ -1877,8 +1901,12 @@ class SessionRunner:
 
     def open_round(self, text, order):
         """A broad question to several agents, in writing, with the setting on: answer it in parallel first."""
-        return (len(order) > 1 and not self.is_spoken() and bool(self.settings().get("chat_parallel_open", True))
-                and bool(OPEN_QUESTION.search(text or "")))
+        if len(order) <= 1 or self.is_spoken():
+            return False
+        st = self.settings()
+        if st.get("chat_parallel_all", False) and not DIALOGUE.search(text or "") and "[fixture:ask-" not in (text or ""):
+            return True
+        return bool(st.get("chat_parallel_open", True)) and bool(OPEN_QUESTION.search(text or ""))
 
     def parallel_group_round(self, order, rnd, prefix):
         """Round 1 for an open question: every member answers at once (wall time = the slowest, not the sum). Codex
@@ -1918,8 +1946,11 @@ class SessionRunner:
     def group_reply(self, text, members, prefix, rnd=1, first=None):
         """One message to the group: members answer ONE AFTER ANOTHER, each hearing the previous answers. If Tarek asked
         for a discussion, it continues turn by turn and ends with a wrap-up for him.
-        By voice, agy writes alongside instead of taking a spoken turn (its replies are too slow for a spoken exchange)."""
-        if self.is_spoken() and self.WRITER in members and len(members) > 1:
+        By voice, agy writes alongside unless voice_agy_speaks is enabled or Tarek addressed agy directly."""
+        mentioned = router.mentions(text or "")
+        if (self.is_spoken() and self.WRITER in members and len(members) > 1
+                and not self.settings().get("voice_agy_speaks", False)
+                and self.WRITER not in mentioned):
             self.write_along(self.WRITER, prefix, rnd)
             members = [m for m in members if m != self.WRITER]
         order = list(dict.fromkeys(([first] if first in members else []) + members))

@@ -99,7 +99,10 @@ DEFAULT_SETTINGS = {
     "voice_tashkeel_model": "gemini-3.1-flash-lite",   # 1.8 s, words kept (probe 02-Nov); 3.8-flash took 15 s
     # 07-Nov group chat: a broad question ("ايه رأيكم") is answered by everyone at once, then a short reaction round
     "chat_parallel_open": True,
+    "chat_parallel_all": False,
     "chat_reaction_turns": 2,
+    "voice_verify_stt": False,
+    "voice_agy_speaks": False,
     "auto_join": True,
     # Tarek, 02-Nov-2026: "remove the sensitive-data protection". Off: Agent Studio gives ask_peer his standing
     # authorization (SENSITIVE_STANDING_AUTH), so attached files and data are not blocked by the sensitive-data check.

@@ -38,8 +38,11 @@ MARKERS = {
         "auto organize": "organize/backfill",
         "list view setting": "ui_list_by",
         "companion setting": "ui_companions",
+        "spoken acknowledgement": "/api/voice/ack",
     },
-    "studio/orchestrator.py": {"visible steps": "events_full=", "companion update line": "studio_takeaway"},
+    "studio/orchestrator.py": {"visible steps": "events_full=", "companion update line": "studio_takeaway",
+                               "partial files kept": 'kind="partial file"'},
+    "studio/voice.py": {"fast listening": "def listen_smart", "quick acknowledgement": "def quick_ack"},
     "studio/adapters.py": {"visible steps": "--events-full"},
 }
 FILES = ["studio/autoname.py", "studio/sidechat.py", "studio/references.py", "web/companion-motion.js"]

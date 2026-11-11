@@ -460,7 +460,7 @@ class Handle:
                 continue
             if ev.get("type") == "output.chunk":
                 self._buf.append(ev)
-                if time.time() - self._buf_t > 0.6:
+                if time.time() - self._buf_t > 0.15:
                     self._flush()
             else:
                 self._flush()
@@ -474,9 +474,9 @@ class Handle:
                 except Exception:
                     pass
             self._read_new()
-            if self._buf and time.time() - self._buf_t > 0.6:
+            if self._buf and time.time() - self._buf_t > 0.15:
                 self._flush()
-            time.sleep(0.25)
+            time.sleep(0.1)
         self._read_new()
         self._flush()
 
