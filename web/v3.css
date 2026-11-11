@@ -773,3 +773,15 @@ html { zoom: var(--z); }
 .ask-card .ask-m { margin: 8px 0 0; }
 .chap.closed .ask-card { padding-block: 8px; }
 .chap.closed .ask-card .ask-h { font-size: var(--fs-base); }
+
+/* 11-Nov: drag handles on the inner edge of the side list and the details panel (Tarek: "تكبير وتصغير حجم ال panels") */
+.insp { position: relative; }
+@media (min-width: 901px) { .side { position: relative; } }
+.grip { position: absolute; inset-block: 0; width: 6px; z-index: 6; cursor: col-resize; touch-action: none; outline: 0; }
+.grip.side { inset-inline-end: 0; }
+.grip.insp { inset-inline-start: 0; }
+.grip::after { content: ""; position: absolute; inset-block: 0; inset-inline-start: 2px; width: 2px; border-radius: 2px; background: transparent; transition: background .15s; }
+.grip:hover::after, .grip:focus-visible::after, .app.resizing .grip::after { background: var(--accent); }
+.app.resizing { transition: none; user-select: none; cursor: col-resize; }
+.app.resizing iframe { pointer-events: none; }
+@media (max-width: 900px) { .grip { display: none; } }

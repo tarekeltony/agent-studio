@@ -120,6 +120,7 @@ async function loadHealth() {
   try { S.health = await api('/api/health'); } catch (_) {}
   try { S.appSt = await api('/api/settings'); } catch (_) {}
   if (S.appSt && S.appSt.ui_text_size) applyTextSize(S.appSt.ui_text_size);
+  if (S.appSt && S.appSt.ui_panels) applyPanels(S.appSt.ui_panels);
   try { S.ds = await api('/api/deepseek'); } catch (_) {}
   try { S.limits = await api('/api/agents/limits'); } catch (_) {}
   renderHomeLists();
@@ -561,6 +562,58 @@ function setWs(open, tab, remember = true) {
   if (open && (S.wsTab === 'details' || S.wsTab === 'agents')) loadNative();
   renderWs(true);
 }
+// 11-Nov (Tarek: "اضف ميزة تكبير وتصغير حجم ال panels على الجوانب عن طريق الماوس"): drag the inner edge of the side
+// list or the details panel; double-click puts the default back. Saved in Settings (the address changes every launch).
+const PANEL = { side: { v: '--side', def: 284, min: 200, max: 480, host: 'side' }, insp: { v: '--insp', def: 400, min: 300, max: 760, host: 'ws' } };
+const MAIN_MIN = 520;
+function panelW(k) { return parseFloat(document.documentElement.style.getPropertyValue(PANEL[k].v)) || PANEL[k].def; }
+function setPanelW(k, w, cap) {
+  const p = PANEL[k];
+  w = Math.round(Math.max(p.min, Math.min(p.max, cap == null ? p.max : Math.max(p.min, cap), Number(w) || p.def)));
+  document.documentElement.style.setProperty(p.v, w + 'px');
+  return w;
+}
+function applyPanels(o) { if (o && typeof o === 'object') for (const k of Object.keys(PANEL)) if (o[k]) setPanelW(k, o[k]); }
+try { applyPanels(JSON.parse(pref('panels') || 'null')); } catch (_) {}
+let panelSaveT = 0;
+function savePanels() {
+  const o = { side: panelW('side'), insp: panelW('insp') };
+  pref('panels', JSON.stringify(o)); if (S.appSt) S.appSt.ui_panels = o;
+  clearTimeout(panelSaveT);
+  panelSaveT = setTimeout(() => api('/api/settings', { method: 'PUT', body: JSON.stringify({ ui_panels: o }) }).catch((e) => toast(e.message, true)), 400);
+}
+function panelGrip(k) {
+  const host = $(PANEL[k].host); if (!host) return;
+  const g = document.createElement('div');
+  g.className = 'grip ' + k; g.tabIndex = 0;
+  g.setAttribute('role', 'separator'); g.setAttribute('aria-orientation', 'vertical');
+  g.setAttribute('aria-label', k === 'side' ? 'عرض القايمة' : 'عرض التفاصيل');
+  g.title = 'اسحب عشان تكبّر أو تصغّر، ودبل كليك يرجّعه زي ما كان';
+  host.appendChild(g);
+  const other = k === 'side' ? 'insp' : 'side';
+  // room left for this panel so the middle keeps MAIN_MIN, in the same units as the CSS widths
+  const capOf = (scale) => { const a = $('app').getBoundingClientRect().width * scale, o = $(PANEL[other].host).getBoundingClientRect().width * scale; return a - o - MAIN_MIN; };
+  g.addEventListener('pointerdown', (ev) => {
+    if (ev.button !== 0) return;
+    const r = host.getBoundingClientRect(); if (!r.width) return;
+    ev.preventDefault(); g.setPointerCapture(ev.pointerId);
+    const rtl = document.documentElement.dir === 'rtl';
+    const outer = (k === 'side') === rtl ? r.right : r.left, scale = panelW(k) / r.width, cap = capOf(scale);
+    $('app').classList.add('resizing');
+    const move = (e) => setPanelW(k, Math.abs(e.clientX - outer) * scale, cap);
+    const up = () => { g.removeEventListener('pointermove', move); g.removeEventListener('pointerup', up); g.removeEventListener('pointercancel', up); $('app').classList.remove('resizing'); savePanels(); };
+    g.addEventListener('pointermove', move); g.addEventListener('pointerup', up); g.addEventListener('pointercancel', up);
+  });
+  g.addEventListener('dblclick', () => { setPanelW(k, PANEL[k].def); savePanels(); });
+  g.addEventListener('keydown', (e) => {
+    const d = { ArrowLeft: -1, ArrowRight: 1 }[e.key]; if (!d) return;
+    e.preventDefault();
+    const rtl = document.documentElement.dir === 'rtl', grow = (k === 'side') !== rtl ? d : -d;
+    const r = host.getBoundingClientRect(), scale = r.width ? panelW(k) / r.width : 1;
+    setPanelW(k, panelW(k) + grow * 20, capOf(scale)); savePanels();
+  });
+}
+panelGrip('side'); panelGrip('insp');
 function toggleFocus() { setSide(false); setWs(false, null, false); }
 function setSide(show) {
   if (SMALL.matches) { $('app').classList.toggle('side-open', show); return; }

@@ -93,6 +93,14 @@ def clean_settings(d, session=False):
             st["ui_text_size"] = round(max(0.85, min(1.45, float(d["ui_text_size"]))), 2)
         except (TypeError, ValueError):
             pass
+    if isinstance(d.get("ui_panels"), dict):   # 11-Nov (Tarek: "تكبير وتصغير حجم ال panels ... عن طريق الماوس"): widths in px
+        cur = dict(st.get("ui_panels") or {})
+        for k, lo, hi in (("side", 200, 480), ("insp", 300, 760)):
+            try:
+                cur[k] = int(max(lo, min(hi, float(d["ui_panels"][k]))))
+            except (KeyError, TypeError, ValueError):
+                pass
+        st["ui_panels"] = cur
     st["max_parallel"] = max(1, min(st["max_parallel"], 3))
     st["timeout_s"] = max(60, min(st["timeout_s"], 3600))
     st["max_calls_hard"] = max(1, min(st.get("max_calls_hard", 40), 80))
