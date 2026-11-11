@@ -848,7 +848,11 @@ function renderSessList() {
   box.innerHTML = h;
   if (keepFocus) { const i = $('homeSearch'); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }
   const a = (S.health && S.health.agents) || {}, lim = S.limits || {};
-  $('sideAgents').innerHTML = AGENTS.map((x) => `<span title="${esc(LABEL[x])}: ${!S.health ? 'بيتأكد' : a[x] && a[x].cli_found ? (lim[x] ? 'خلص حده' : 'جاهز') : 'مش متسطّب'}"><span class="dot ${!S.health ? 'mute' : a[x] && a[x].cli_found ? (lim[x] ? 'warn' : 'ok') : 'bad'}"></span>${LABEL[x]}</span>`).join('');
+  const footAgents = [...AGENTS, ...(S.ds && S.ds.ready && !AGENTS.includes('deepseek') ? ['deepseek'] : [])];
+  $('sideAgents').innerHTML = footAgents.map((x) => {
+    const st = !S.health ? ['mute', 'بيتأكد'] : x === 'deepseek' || (a[x] && a[x].cli_found) ? (lim[x] ? ['warn', 'خلص حده'] : ['ok', 'جاهز']) : ['bad', 'مش متسطّب'];
+    return `<span class="sa" title="${esc(LABEL[x])}: ${st[1]}">${av(x)}<i class="dot ${st[0]}"></i></span>`;
+  }).join('');
 }
 function deleteSessions(ids) {
   const names = ids.map((id) => (S.sessions.find((s) => s.id === id) || {}).title || 'محادثة');
