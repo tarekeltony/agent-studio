@@ -161,6 +161,8 @@ def clean_settings(d, session=False):
                 except ValueError as ex:
                     raise HTTPException(400, f"{config.AGENT_LABEL[a]}: {ex}")
                 st.setdefault("chat_fast_models", copy.deepcopy(config.DEFAULT_SETTINGS["chat_fast_models"]))[a] = {"model": m, "effort": e}
+    if d.get("ui_list_by") in ("time", "project"):   # 11-Nov: the side list by time (default) or by project
+        st["ui_list_by"] = d["ui_list_by"]
     if d.get("ui_lang") in ("ar", "en"):
         st["ui_lang"] = d["ui_lang"]
     if d.get("voice_engine") in ("gemini", "local"):

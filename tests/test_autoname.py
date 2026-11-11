@@ -125,3 +125,9 @@ def test_the_switch_and_the_backfill_route():
     autoname.state["backfill"] = False
     js = (Path(__file__).resolve().parents[1] / "web" / "v3.js").read_text(encoding="utf-8")
     assert "sw('auto_organize', d.auto_organize !== false" in js
+
+
+def test_the_folder_is_chosen_by_subject_not_because_it_is_the_only_one():
+    # 11-Nov first real run: with one folder, a phone question and two chats about the agents were filed into it
+    p = autoname.prompt("request", [], "result", ["Operations Design"])
+    assert "decided by its SUBJECT only" in p and "is NOT a reason" in p and "a wrong folder is worse than a new one" in p

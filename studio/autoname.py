@@ -65,15 +65,22 @@ def due(s, evs, busy_ids, now=None, backfill=False):
 
 def prompt(request, later, final, projects, allow_new=True):
     folders = ", ".join(json.dumps(p, ensure_ascii=False) for p in projects) or "(none yet)"
-    new_rule = ("Only when none fits, give a NEW folder name: 1 to 3 words in English, Title Case, an area of work broad "
+    new_rule = ("When none matches, give a NEW folder name: 1 to 3 words in English, Title Case, an area of work broad "
                 "enough to hold future similar conversations (not this one task)." if allow_new
-                else "You must use one of the existing folders, or \"\" when none fits.")
+                else "You must use one of the existing folders, or \"\" when none matches.")
+    # 11-Nov, first real run: with one folder ("Operations Design") the model filed a phone question and two chats
+    # about the agents into it. "Whenever it reasonably fits" was too loose: the match must be the subject.
     return ("You label one conversation for its owner's list. Do not use tools. Reply with ONE JSON object and nothing "
             'else: {"title": "...", "project": "..."}\n'
             "title: 4 to 8 words in the same language as the request, saying what the work is about (the subject and what "
             "is being produced). No file paths, no agent names, no quotes, no @mentions, no em-dash, no final period.\n"
-            f"project: the folder this conversation belongs to. Existing folders: {folders}. Use an existing one, spelled "
-            f"exactly, whenever it reasonably fits. {new_rule}\n\n"
+            f"project: the folder this conversation belongs to, decided by its SUBJECT only. Existing folders: {folders}. "
+            "Choose an existing folder, spelled exactly, ONLY when this conversation is about the same subject area as "
+            "that folder's name. Being in the same app, with the same agents or for the same owner is NOT a reason, and "
+            "a wrong folder is worse than a new one. "
+            f"{new_rule} Examples of subject areas: organisation structures -> \"Org Design\"; a phone, watch, TV or home "
+            "server -> \"Home Tech\"; questions to or about the AI agents themselves, or building this app -> "
+            "\"Agent Studio\"; greetings and quick tests -> \"Quick Chats\".\n\n"
             f"REQUEST:\n{_clip(request, 1500)}\n\n"
             + (f"LATER FROM THE OWNER:\n{_clip(' / '.join(later), 600)}\n\n" if later else "")
             + f"RESULT (excerpt):\n{_clip(final, 900)}\n")

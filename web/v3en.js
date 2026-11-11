@@ -787,9 +787,15 @@ function sessMenu(s) {
     <button type="button" role="menuitem" data-sess-act="continue" data-for="${esc(s.id)}">Continue in a new conversation</button><hr>
     <button type="button" role="menuitem" class="danger" data-sess-act="delete" data-for="${esc(s.id)}">Delete</button></div>`;
 }
-function siItem(s, inProj) {
+function listBy() { return (S.appSt && S.appSt.ui_list_by) || pref('listBy') || 'time'; }
+function setListBy(v) {
+  pref('listBy', v); if (S.appSt) S.appSt.ui_list_by = v;
+  api('/api/settings', { method: 'PUT', body: JSON.stringify({ ui_list_by: v }) }).catch(() => {});
+  renderSessList();
+}
+function siItem(s, inProj, tagProj) {
   const sel = S.selecting ? `<input type="checkbox" class="sess-check" data-check-sid="${esc(s.id)}"${S.selected.has(s.id) ? ' checked' : ''} aria-label="Select ${esc(cleanTitle(s.title))}">` : '';
-  return `<div class="si${s.id === S.sid ? ' on' : ''}${inProj ? ' in-proj' : ''}">${sel}<button class="open" type="button" data-sid="${esc(s.id)}" title="${esc(statusWord(s)[0])}"><span class="dot ${statusCls(s)}"></span><span class="t" dir="auto">${s.pinned ? '★ ' : ''}${esc(cleanTitle(s.title))}</span><span class="w">${esc(when(s.updated || s.created))}</span></button>
+  return `<div class="si${s.id === S.sid ? ' on' : ''}${inProj ? ' in-proj' : ''}">${sel}<button class="open" type="button" data-sid="${esc(s.id)}" title="${esc(statusWord(s)[0])}"><span class="dot ${statusCls(s)}"></span><span class="t" dir="auto">${s.pinned ? '★ ' : ''}${esc(cleanTitle(s.title))}</span><span class="w">${tagProj && s.project ? `<i class="pj" dir="auto" title="${esc(s.project)}">${esc(s.project)}</i>` : ''}${esc(when(s.updated || s.created))}</span></button>
     ${S.selecting ? '' : `<button class="more" type="button" data-sess-menu="${esc(s.id)}" aria-label="Options ${esc(s.title || 'conversation')}" aria-expanded="${S.menuFor === s.id}">&#8943;</button>`}${S.menuFor === s.id ? sessMenu(s) : ''}</div>`;
 }
 function renderSessList() {
@@ -801,7 +807,8 @@ function renderSessList() {
   const running = all.filter((s) => ['created', 'running'].includes(s.status));
   const pinned = all.filter((s) => s.pinned && !running.includes(s));
   const names = [...new Set([...projects().map((p) => p.name), ...all.map((s) => s.project).filter(Boolean)])];
-  const rest = all.filter((s) => !s.pinned && !running.includes(s) && !s.project);
+  const byTime = listBy() === 'time';
+  const rest = all.filter((s) => !s.pinned && !running.includes(s) && (byTime || !s.project));
   let h = `<label class="sr" for="homeSearch">Filter conversations</label><input id="homeSearch" class="side-search" style="margin:0 4px 6px;width:calc(100% - 8px)" type="search" placeholder="Filter by name" value="${esc(S.q)}" autocomplete="off">`;
   if (S.selecting) h += `<div class="selbar"><span>${S.selected.size} selected</span><button class="tbtn" type="button" id="btnSelAll">Everyone</button><button class="tbtn stop" type="button" id="btnSelDelete"${S.selected.size ? '' : ' disabled'}>Delete</button><button class="tbtn" type="button" id="btnSelect">Cancel</button></div>`;
   const rows = needRows(ib);
@@ -809,19 +816,36 @@ function renderSessList() {
   if (rows.length) h += `<div class="sgh">Waiting on you <span class="n">${rows.length}</span>${rows.some((r) => r.task) ? '<button type="button" data-inbox-dismiss="all" title="Remove every failed attempt from this list; the conversations themselves do not change">Clear old attempts</button>' : ''}</div>${rows.slice(0, 6).map((r) => `<div class="ibxw"><button class="ibx ${r.cls === 'bad' ? 'bad' : ''}" type="button" data-inbox-open="${esc(r.open)}"><span class="ic">${r.ic}</span><span class="x"><b dir="auto">${esc(r.t)}</b><span dir="auto">${esc(r.s)}</span></span></button>${r.task ? `<button class="ibx-x" type="button" data-inbox-dismiss="${esc(r.task)}" title="Remove it from this list; the conversation itself does not change" aria-label="Remove from list">×</button>` : ''}</div>`).join('')}`;
   if (running.length) h += `<div class="sgh">Running now</div>${running.map((s) => siItem(s)).join('')}`;
   if (pinned.length) h += `<div class="sgh">Pinned</div>${pinned.map((s) => siItem(s)).join('')}`;
-  h += `<div class="sgh">Projects<button type="button" data-act="newproj" title="New project">+ Project</button></div>`;
-  if (!names.length) h += '<p class="sub" style="padding:0 8px;margin:2px 0 6px">Group conversations and their standing criteria under a project.</p>';
-  for (const n of names) {
+  h += `<div class="listby" role="group" aria-label="How conversations are listed"><button type="button" class="${byTime ? 'on' : ''}" data-listby="time" aria-pressed="${byTime}">By time</button><button type="button" class="${byTime ? '' : 'on'}" data-listby="project" aria-pressed="${!byTime}">By project</button></div>`;
+  if (!byTime) h += `<div class="sgh">Projects<button type="button" data-act="newproj" title="New project">+ Project</button></div>`;
+  if (!byTime && !names.length) h += '<p class="sub" style="padding:0 8px;margin:2px 0 6px">Group conversations and their standing criteria under a project.</p>';
+  for (const n of byTime ? [] : names) {
     const list = all.filter((s) => s.project === n && !s.pinned && !running.includes(s));
     const open = !S.projClosed.has(n);
     h += `<button class="proj-h" type="button" data-projtoggle="${esc(n)}" aria-expanded="${open}"><svg class="chev" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg><span dir="auto">${esc(n)}</span><span class="c">${list.length}</span></button>`;
     if (open) h += list.slice(0, S.sideAll ? 1e9 : 8).map((s) => siItem(s, true)).join('') + (list.length > 8 && !S.sideAll ? `<button class="side-more" type="button" data-act="sidemore">All project conversations (${list.length})</button>` : '');
   }
-  const today = new Date().toDateString();
-  const t = rest.filter((s) => new Date((s.updated || s.created) * 1000).toDateString() === today), older = rest.filter((s) => !t.includes(s));
-  const cap = S.sideAll ? 1e9 : 25;
-  h += `<div class="sgh">Today${S.selecting ? '' : '<button type="button" id="btnSelect" title="Select several conversations to delete them">Select</button>'}</div>${t.length ? t.map((s) => siItem(s)).join('') : '<p class="sub" style="padding:0 8px;margin:2px 0">None.</p>'}`;
-  if (older.length) h += `<div class="sgh">Earlier</div>${older.slice(0, cap).map((s) => siItem(s)).join('')}${older.length > cap ? `<button class="side-more" type="button" data-act="sidemore">Show all (${older.length})</button>` : ''}`;
+  // 11-Nov (Tarek: "لغيت ميزة العرض من خلال وقت العمل ... اليوم امس - تاريخ"): by time, every conversation shows
+  // under its day, in a project or not; older ones group by month
+  const sel = S.selecting ? '' : '<button type="button" id="btnSelect" title="Select several conversations to delete them">Select</button>';
+  const cap = S.sideAll ? 1e9 : 30;
+  const day0 = new Date(); day0.setHours(0, 0, 0, 0);
+  const groups = [];
+  rest.forEach((x) => {
+    const d = new Date((x.updated || x.created) * 1000), age = Math.floor((day0 - new Date(d.getFullYear(), d.getMonth(), d.getDate())) / 86400000);
+    const label = age <= 0 ? 'Today' : age === 1 ? 'Yesterday' : age < 7 ? 'Last 7 days'
+      : d.toLocaleDateString(document.documentElement.lang === 'en' ? 'en-GB' : 'en-GB', { month: 'long', year: 'numeric' });
+    if (!groups.length || groups[groups.length - 1][0] !== label) groups.push([label, []]);
+    groups[groups.length - 1][1].push(x);
+  });
+  if (!groups.length || groups[0][0] !== 'Today') groups.unshift(['Today', []]);
+  let shown = 0;
+  groups.forEach(([label, list], i) => {
+    if (shown >= cap) return;
+    const part = list.slice(0, cap - shown); shown += part.length;
+    h += `<div class="sgh">${esc(label)}${i === 0 ? sel : ''}</div>${part.length ? part.map((x) => siItem(x, false, byTime)).join('') : '<p class="sub" style="padding:0 8px;margin:2px 0 6px">None.</p>'}`;
+  });
+  if (rest.length > shown) h += `<button class="side-more" type="button" data-act="sidemore">Show all (${rest.length})</button>`;
   box.innerHTML = h;
   if (keepFocus) { const i = $('homeSearch'); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }
   const a = (S.health && S.health.agents) || {}, lim = S.limits || {};
@@ -2868,6 +2892,7 @@ document.addEventListener('click', (ev) => {
   if (d.filter) { stop(); S.filter = d.filter; S.nearBottom = false; renderConv(); renderPulse(); $('conv').scrollTop = 0; return; }
   if (d.goto) { stop(); goChap(d.goto); return; }
   if (d.tstep != null) { stop(); stepText(Number(d.tstep)); return; }
+  if (d.listby) { stop(); setListBy(d.listby); return; }
   if (d.librefs != null) { stop(); openRefs(d.librefs); return; }
   if (d.side) { stop(); openSide(d.side); return; }
   if (d.switchmode) { stop(); keepDraft(); switchMode(d.switchmode); return; }
