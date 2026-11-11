@@ -32,7 +32,7 @@
   --shadow-1: 0 1px 2px rgba(0, 49, 60, .06);
   --shadow-2: 0 1px 2px rgba(0, 49, 60, .05), 0 6px 18px rgba(0, 49, 60, .06);
   --shadow-3: 0 18px 48px rgba(0, 49, 60, .18);
-  --claude: #B97A6C; --codex: #00313C; --agy: #3F7D8C; --deepseek: #4D6BFE; --hermes: #8A6D3B; --kimi: #2E6B5E; --you: #6F7F82;
+  --claude: #B97A6C; --codex: #2B2F33; --agy: #0F7C8C; --deepseek: #4D6BFE; --hermes: #8A6D3B; --kimi: #5A7A1E; --you: #6F7F82;
 }
 :root[data-theme="dark"] {
   color-scheme: dark;
@@ -49,7 +49,7 @@
   --side-bg: #0E1C1F; --side-hover: rgba(236, 230, 221, .05); --side-on: #18292D;
   --scrim: rgba(0, 0, 0, .55);
   --shadow-1: 0 1px 2px rgba(0, 0, 0, .3); --shadow-2: 0 1px 2px rgba(0, 0, 0, .3), 0 6px 18px rgba(0, 0, 0, .25); --shadow-3: 0 18px 48px rgba(0, 0, 0, .55);
-  --claude: #D9A797; --codex: #8FD3CC; --agy: #7FB8C6; --deepseek: #9AADFF; --hermes: #D8BF8A; --kimi: #8CCFBE;
+  --claude: #D9A797; --codex: #C9CED3; --agy: #6CC6D6; --deepseek: #9AADFF; --hermes: #D8BF8A; --kimi: #B5CC7A;
 }
 /* English screen (/en, generated from the Arabic source): Latin face first, slightly tighter reading line */
 :root[lang="en"] { --font: "Noto Sans", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; --lh-read: 1.7; }
@@ -785,3 +785,12 @@ html { zoom: var(--z); }
 .app.resizing { transition: none; user-select: none; cursor: col-resize; }
 .app.resizing iframe { pointer-events: none; }
 @media (max-width: 900px) { .grip { display: none; } }
+
+/* 11-Nov: telling agent replies apart (Tarek: "تمميز رد كل ايجينت عن الثاني"): a faint wash of the agent's colour on the
+   name row, and other agents named inside a reply marked in their own colour */
+.contrib.claude, .aref.claude { --c: var(--claude); } .contrib.codex, .aref.codex { --c: var(--codex); } .contrib.agy, .aref.agy { --c: var(--agy); }
+.contrib.deepseek, .aref.deepseek { --c: var(--deepseek); } .contrib.hermes, .aref.hermes { --c: var(--hermes); } .contrib.kimi, .aref.kimi { --c: var(--kimi); }
+.contrib > .ch { background: color-mix(in srgb, var(--c, var(--line)) 9%, transparent); border-radius: 8px; padding: 3px 8px; margin-inline-start: -6px; }
+.contrib.failed > .ch, .contrib.stopped > .ch { background: none; }
+.aref { color: color-mix(in srgb, var(--c) 82%, var(--ink)); font-weight: 650; border-bottom: 1.5px solid color-mix(in srgb, var(--c) 45%, transparent); }
+:root[data-theme="dark"] .aref { color: var(--c); }

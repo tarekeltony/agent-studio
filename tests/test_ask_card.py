@@ -9,7 +9,7 @@ def test_each_message_from_tarek_is_a_card_with_who_on_top():
     for f in ("v3.js", "v3en.js"):
         js = (WEB / f).read_text(encoding="utf-8")
         a = js.index("function askHead")
-        body = js[a:js.index("function contrib", a)]
+        body = js[a:js.index("\n}\n", a) + 3]
         assert body.count('<div class="ask-card">') == 1 and '<div class="ask-who">' in body
         assert body.rstrip().endswith("` : ''}</div>`;\n}")          # the card closes after the meta line
     css = (WEB / "v3.css").read_text(encoding="utf-8")

@@ -12,6 +12,8 @@ spec = importlib.util.spec_from_file_location("build_en", ROOT / "tools" / "buil
 build_en = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(build_en)
 KEEP_ARABIC = {"كلود", "كلاود", "كودكس", "كوديكس", "ديب سيك", "ديبسيك", "هيرمس", "هرمس", "كيمي", "العربي"}   # @mention aliases (DeepSeek, Hermes 10-Nov) and the language's own name
+# 11-Nov: the same aliases as the name lists that mark one agent named inside another's reply
+KEEP_ARABIC |= {"Claude|كلود|كلاود", "Codex|كودكس|كوديكس", "DeepSeek|ديب ?سيك", "Hermes|هيرمس|هرمس", "Kimi|كيمي"}
 
 
 def test_english_page_is_served_ltr_with_its_own_script():

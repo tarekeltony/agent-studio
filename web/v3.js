@@ -1228,6 +1228,23 @@ function askHead(c, total) {
     <div class="ask-h${long && isOpen ? ' long' : ''}" dir="${dirOf(text)}"${u.seq ? ` id="e${u.seq}"` : ''}>${markMentions(esc(text)).replace(/\*\*([^*\n]+?)\*\*/g, '<b>$1</b>')}</div>
     ${isOpen ? `<div class="ask-m">${deliv}${ref ? `<button class="lnk" type="button" data-jump="${ref.seq}">تعديل على رد ${esc(LABEL[ref.sender] || ref.sender)}</button>` : ''}${u.carries ? `<span>ومعاها ${u.carries} ملحوظة</span>` : ''}${(u.atts || []).length ? `<span>مرفقات: ${u.atts.map((a) => esc(a.name)).join('، ')}</span>` : ''}${long ? `<button class="lnk" type="button" data-askfull="${esc(c.key)}">اعرض الطلب كله</button>` : ''}<button class="lnk" type="button" data-branch="${esc(u.seq || '')}">استكشف بديل من هنا</button></div>` : ''}</div>`;
 }
+// 11-Nov (Tarek: "تمميز رد كل ايجينت عن الثاني"): another agent named inside a reply is marked in that agent's colour
+const AGENT_NAMES = { claude: 'Claude|كلود|كلاود', codex: 'Codex|كودكس|كوديكس', agy: 'agy|Antigravity', hermes: 'Hermes|هيرمس|هرمس',
+  kimi: 'Kimi|كيمي', deepseek: 'DeepSeek|ديب ?سيك' };
+const AGENT_NAME_RX = new RegExp(`(?<![\\p{L}\\p{N}_@])(${Object.values(AGENT_NAMES).join('|')})(?![\\p{L}\\p{N}_])`, 'giu');
+function agentOfName(n) { const s = n.toLowerCase().replace(/\s+/g, ' '); return Object.keys(AGENT_NAMES).find((k) => AGENT_NAMES[k].toLowerCase().split('|').some((x) => new RegExp(`^${x}$`, 'u').test(s))); }
+function agentRefs(html, self) {
+  let skip = 0;
+  return String(html).split(/(<[^>]+>)/).map((part) => {
+    if (part.startsWith('<')) {
+      const m = /^<(\/?)(code|pre|a|kbd)\b/i.exec(part);
+      if (m) skip = Math.max(0, skip + (m[1] ? -1 : 1));
+      return part;
+    }
+    if (skip || !part) return part;
+    return part.replace(AGENT_NAME_RX, (s) => { const k = agentOfName(s); return k && k !== self ? `<span class="aref ${k}">${s}</span>` : s; });
+  }).join('');
+}
 function contrib(it) {
   const t = taskOf(it.task) || {};
   const status = t.status || 'queued';
@@ -1256,7 +1273,7 @@ function contrib(it) {
       + (text && !prop ? `<button class="lnk" data-pin="${esc(msg.id)}" data-pin-task="${esc(it.task)}" type="button" title="حطه كاقتراح تعتمده أو ترفضه">ثبّت كقرار مقترح</button>` : '')
       + (text ? `<button class="lnk" data-ask2="${esc(it.agent)}|${msg.seq}" type="button" title="اطلب من agent تاني يراجع الرد ده لوحده">رأي تاني</button>` : '')
       + (['completed', ...RETRYABLE].includes(status) ? `<button class="lnk retry" data-retry-reply="${esc(it.task)}" type="button">أعد الرد</button>` : '') + (RETRYABLE.includes(status) && status !== 'partial' ? retryTools(it) : '');
-    return `<article class="${cls}${bad ? ' failed' : ''}"${id}>${head}<div class="cb${long && !open ? ' clamp' : ''}">${text ? richCached(msg.id || it.task, text) : '<span class="sub">(من غير نص)</span>'}</div>${tools ? `<div class="ct">${tools}</div>` : ''}</article>`;
+    return `<article class="${cls}${bad ? ' failed' : ''}"${id}>${head}<div class="cb${long && !open ? ' clamp' : ''}">${text ? agentRefs(richCached(msg.id || it.task, text), it.agent) : '<span class="sub">(من غير نص)</span>'}</div>${tools ? `<div class="ct">${tools}</div>` : ''}</article>`;
   }
   if (status === 'running' || status === 'queued') {
     S.liveRendered.add(it.task);
