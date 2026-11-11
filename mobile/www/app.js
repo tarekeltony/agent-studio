@@ -38,7 +38,7 @@ function connect() {
   for (const url of L.brokers || []) {
     const c = mqtt.connect(url, { clientId: 'as-phone-' + Math.random().toString(16).slice(2, 10), reconnectPeriod: 3000,
       connectTimeout: 12000, keepalive: 40, clean: true, protocolVersion: 4 });
-    c.on('connect', () => { c.subscribe([L.topic + '/s', L.topic + '/e', L.topic + '/r'], { qos: 1 }); paintTop(); });
+    c.on('connect', () => { c.subscribe([L.topic + '/s', L.topic + '/e', L.topic + '/r', L.topic + '/n'], { qos: 1 }); paintTop(); });
     c.on('close', paintTop);
     c.on('message', (topic, payload) => onMsg(topic.slice(L.topic.length + 1), payload));
     S.clients.push(c);
@@ -46,6 +46,10 @@ function connect() {
 }
 async function onMsg(ch, payload) {
   let m; try { m = await unseal(ch, payload); } catch { return; }
+  if (ch === 'n') {   // 11-Nov: the app is open and saw this alert, so the background check will not notify for it
+    try { if (window.ASNative && m.n) window.ASNative.seen(String(m.n)); } catch (_) {}
+    return;
+  }
   if (ch === 's') {
     if (S.state && m.t && S.state.t && m.t < S.state.t) return;
     S.state = m; S.stateAt = Date.now(); paintTop();

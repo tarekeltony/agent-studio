@@ -19,7 +19,7 @@ WWW = REPO / "mobile" / "www"
 sys.path.insert(0, str(REPO / "tools"))
 import studio_link  # noqa: E402
 
-VERSION_NAME, VERSION_CODE = "1.0.0", 1
+VERSION_NAME, VERSION_CODE = "1.1.0", 2     # 1.1.0 (11-Nov): alerts
 PACKAGE, APP_LABEL = "com.tarek.agentstudio", "Agent Studio"
 MIN_SDK, TARGET_SDK = 26, 34
 LA = Path(os.environ["LOCALAPPDATA"])
@@ -53,6 +53,11 @@ MANIFEST = f"""<?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="{PACKAGE}">
     <!-- the app talks to the two encrypted relays over secure WebSockets -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- 11-Nov alerts: show a notification, look for one with a network, and keep the 15-minute check after a restart -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <application android:label="@string/app_name" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher"
         android:theme="@style/AppTheme" android:supportsRtl="true" android:allowBackup="false" android:fullBackupContent="false"
         android:dataExtractionRules="@xml/no_backup" android:usesCleartextTraffic="false">
@@ -64,6 +69,7 @@ MANIFEST = f"""<?xml version="1.0" encoding="utf-8"?>
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <service android:name=".Notifier" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="true" />
     </application>
 </manifest>
 """
@@ -120,6 +126,30 @@ public class MainActivity extends Activity {
         s.setSupportZoom(false);
         s.setTextZoom(textZoom());
         web.setWebViewClient(new LocalClient());
+        // 11-Nov alerts: the notification channel, the background check, and the permission Android 13+ asks for
+        Notifier.channel(this);
+        Notifier.schedule(this);
+        new Thread(() -> {      // also look once whenever the app opens (the background check can be held back by power saving)
+            try { Notifier.check(getApplicationContext()); } catch (Throwable ex) { android.util.Log.w("ASNotify", "open check failed: " + ex); }
+        }, "as-notify-open").start();
+        // power saving stops background checks unless Tarek allows this app to run in the background: ask him once
+        try {
+            android.os.PowerManager pm = (android.os.PowerManager) getSystemService(POWER_SERVICE);
+            android.content.SharedPreferences np = getSharedPreferences("notify", MODE_PRIVATE);
+            if (pm != null && !pm.isIgnoringBatteryOptimizations(getPackageName()) && !np.getBoolean("asked_battery", false)) {
+                np.edit().putBoolean("asked_battery", true).apply();
+                startActivity(new android.content.Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                        Uri.parse("package:" + getPackageName())));
+            }
+        } catch (Exception ignored) { }
+        if (android.os.Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != android.content.pm.PackageManager.PERMISSION_GRANTED)
+            requestPermissions(new String[] {"android.permission.POST_NOTIFICATIONS"}, 1);
+        web.addJavascriptInterface(new Object() {
+            @android.webkit.JavascriptInterface public void seen(String n) {
+                try { Notifier.markSeen(getApplicationContext(), Long.parseLong(n)); } catch (Exception ignored) { }
+            }
+        }, "ASNative");
         web.setWebChromeClient(new WebChromeClient());
         if (state != null) web.restoreState(state); else web.loadUrl("https://" + HOST + "/index.html");
     }
@@ -231,6 +261,8 @@ def main():
     write(www / "link.js", "window.LINK=" + json.dumps({**secret, "brokers": BROKERS_WSS}) + ";\n")
     write(WORK / "AndroidManifest.xml", MANIFEST)
     write(WORK / "src" / "com" / "tarek" / "agentstudio" / "MainActivity.java", ACTIVITY)
+    for f in (REPO / "mobile" / "apk" / "java").glob("*.java"):     # 11-Nov: Notifier + LinkPeek (alerts)
+        shutil.copy2(f, WORK / "src" / "com" / "tarek" / "agentstudio" / f.name)
     out = WORK / "out"
     out.mkdir()
     make_res(out / "res")

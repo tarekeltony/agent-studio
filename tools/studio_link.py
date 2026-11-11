@@ -23,6 +23,7 @@ import studio_ctl as ctl  # noqa: E402
 SECRET = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "AgentStudio" / "secrets" / "phone_link.dpapi"
 BROKERS = [("broker.emqx.io", 8883), ("broker.hivemq.com", 8883)]   # the phone uses the same two over WebSocket
 STATE_EVERY, BEAT_EVERY, POLL = 3.0, 30.0, 2.0
+NEEDS_TAREK = ("awaiting_confirmation", "blocked")     # 11-Nov: statuses that alert the phone
 WATCH_TTL = 600                     # a conversation stays watched 10 min after the phone last asked
 MAX_TEXT = 4000                     # per message sent to the phone
 SHOW_KEEP = ("user.message", "agent.message", "run.halted", "agent.unavailable", "tool.started", "task.failed",
@@ -116,6 +117,7 @@ class Link:
         self.watch = {}                      # sid -> last time the phone asked
         self.last_seq = {}                   # sid -> last event seq sent
         self.last_state, self.last_state_t, self.last_beat = None, 0.0, 0.0
+        self.prev_status, self.alerts = None, []     # 11-Nov: phone alerts (channel n, retained)
         self.st = None
 
     # ---- MQTT
@@ -247,6 +249,30 @@ class Link:
                           "updated": s.get("updated"), "sensitive": bool(s.get("sensitive")), "mode": s.get("mode")}
                          for s in ss[:40]]}
 
+    def alerts_from(self, s, now=None):
+        """11-Nov (Tarek: phone alerts): compare each conversation's status with the last pass and publish what he
+        should know about: it now waits for him, it finished, or it stopped with a problem. The first pass only
+        records where things are. A sensitive conversation's title is never sent."""
+        cur = {x["id"]: x for x in s.get("list", [])}
+        was_all, self.prev_status = self.prev_status, {k: v.get("status") for k, v in cur.items()}
+        if was_all is None:
+            return []
+        at, new = int((now or time.time()) * 1000), []
+        for sid, x in cur.items():
+            was, st = was_all.get(sid), x.get("status")
+            if was == st:
+                continue
+            kind = ("needs" if st in NEEDS_TAREK else
+                    None if was not in ctl.BUSY or st in ctl.BUSY or st in ("cancelled", "paused") else
+                    "problem" if st in ("failed", "interrupted") else "done")
+            if kind:
+                new.append({"sid": sid, "kind": kind, "n": at + len(new),
+                            "title": "محادثة حساسة" if x.get("sensitive") else clip(x.get("title"), 90)})
+        if new:
+            self.alerts = (new[::-1] + self.alerts)[:6]
+            self.pub("n", {"k": "notify", "n": self.alerts[0]["n"], "items": self.alerts, "t": at}, retain=True)
+        return new
+
     def push_watched(self):
         now = time.time()
         for sid in [s for s, t in self.watch.items() if now - t > WATCH_TTL]:
@@ -273,6 +299,7 @@ class Link:
                 now = time.time()
                 if now - self.last_state_t >= STATE_EVERY:
                     s = self.state()
+                    self.alerts_from(s)
                     if s != self.last_state or now - self.last_beat >= BEAT_EVERY:
                         self.pub("s", {**s, "t": now * 1000}, retain=True)
                         self.last_state, self.last_beat = s, now
