@@ -1171,8 +1171,9 @@ function askHead(c, total) {
   const text = String(u.text || '');
   const long = text.length > 700 && !S.askFull.has(c.key);
   return `<div class="chap-n">الفصل ${c.n}<span class="when">${esc(clock(u.ts))}${u.brief ? ' · الطلب الأصلي' : ''}</span>${tog}</div>
+    <div class="ask-card"><div class="ask-who">إنت ← ${esc(to)}</div>
     <div class="ask-h${long && isOpen ? ' long' : ''}" dir="${dirOf(text)}"${u.seq ? ` id="e${u.seq}"` : ''}>${markMentions(esc(text)).replace(/\*\*([^*\n]+?)\*\*/g, '<b>$1</b>')}</div>
-    ${isOpen ? `<div class="ask-m"><span>إنت ← ${esc(to)}</span>${deliv}${ref ? `<button class="lnk" type="button" data-jump="${ref.seq}">تعديل على رد ${esc(LABEL[ref.sender] || ref.sender)}</button>` : ''}${u.carries ? `<span>ومعاها ${u.carries} ملحوظة</span>` : ''}${(u.atts || []).length ? `<span>مرفقات: ${u.atts.map((a) => esc(a.name)).join('، ')}</span>` : ''}${long ? `<button class="lnk" type="button" data-askfull="${esc(c.key)}">اعرض الطلب كله</button>` : ''}<button class="lnk" type="button" data-branch="${esc(u.seq || '')}">استكشف بديل من هنا</button></div>` : ''}`;
+    ${isOpen ? `<div class="ask-m">${deliv}${ref ? `<button class="lnk" type="button" data-jump="${ref.seq}">تعديل على رد ${esc(LABEL[ref.sender] || ref.sender)}</button>` : ''}${u.carries ? `<span>ومعاها ${u.carries} ملحوظة</span>` : ''}${(u.atts || []).length ? `<span>مرفقات: ${u.atts.map((a) => esc(a.name)).join('، ')}</span>` : ''}${long ? `<button class="lnk" type="button" data-askfull="${esc(c.key)}">اعرض الطلب كله</button>` : ''}<button class="lnk" type="button" data-branch="${esc(u.seq || '')}">استكشف بديل من هنا</button></div>` : ''}</div>`;
 }
 function contrib(it) {
   const t = taskOf(it.task) || {};

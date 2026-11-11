@@ -765,3 +765,11 @@ html { zoom: var(--z); }
 .tsz .tbtn { min-width: 40px; justify-content: center; font-weight: 700; }
 .tsz .tsz-val { min-width: 48px; text-align: center; font-variant-numeric: tabular-nums; }
 .tsz button:disabled { opacity: .4; cursor: default; }
+
+/* 11-Nov: Tarek's own messages sit in a shaded card, at reading size, so they never look like a heading or an agent reply */
+.ask-card { background: var(--teal-tint); border: 1px solid color-mix(in srgb, var(--accent) 14%, transparent); border-radius: var(--r-lg); padding: 10px 16px 10px; margin: 0 0 14px; }
+.ask-who { font-size: 12.5px; font-weight: 700; color: var(--accent); margin-bottom: 4px; }
+.ask-card .ask-h, :root[lang="en"] .ask-card .ask-h { font-size: var(--fs-read); font-weight: 500; line-height: 1.75; margin: 0; }
+.ask-card .ask-m { margin: 8px 0 0; }
+.chap.closed .ask-card { padding-block: 8px; }
+.chap.closed .ask-card .ask-h { font-size: var(--fs-base); }

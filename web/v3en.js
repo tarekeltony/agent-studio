@@ -1172,8 +1172,9 @@ function askHead(c, total) {
   const text = String(u.text || '');
   const long = text.length > 700 && !S.askFull.has(c.key);
   return `<div class="chap-n">Chapter ${c.n}<span class="when">${esc(clock(u.ts))}${u.brief ? ' · Original request' : ''}</span>${tog}</div>
+    <div class="ask-card"><div class="ask-who">You → ${esc(to)}</div>
     <div class="ask-h${long && isOpen ? ' long' : ''}" dir="${dirOf(text)}"${u.seq ? ` id="e${u.seq}"` : ''}>${markMentions(esc(text)).replace(/\*\*([^*\n]+?)\*\*/g, '<b>$1</b>')}</div>
-    ${isOpen ? `<div class="ask-m"><span>You → ${esc(to)}</span>${deliv}${ref ? `<button class="lnk" type="button" data-jump="${ref.seq}">Revision of reply from ${esc(LABEL[ref.sender] || ref.sender)}</button>` : ''}${u.carries ? `<span>plus ${u.carries} notes</span>` : ''}${(u.atts || []).length ? `<span>Attachments: ${u.atts.map((a) => esc(a.name)).join(', ')}</span>` : ''}${long ? `<button class="lnk" type="button" data-askfull="${esc(c.key)}">Show full request</button>` : ''}<button class="lnk" type="button" data-branch="${esc(u.seq || '')}">Explore an alternative from here</button></div>` : ''}`;
+    ${isOpen ? `<div class="ask-m">${deliv}${ref ? `<button class="lnk" type="button" data-jump="${ref.seq}">Revision of reply from ${esc(LABEL[ref.sender] || ref.sender)}</button>` : ''}${u.carries ? `<span>plus ${u.carries} notes</span>` : ''}${(u.atts || []).length ? `<span>Attachments: ${u.atts.map((a) => esc(a.name)).join(', ')}</span>` : ''}${long ? `<button class="lnk" type="button" data-askfull="${esc(c.key)}">Show full request</button>` : ''}<button class="lnk" type="button" data-branch="${esc(u.seq || '')}">Explore an alternative from here</button></div>` : ''}</div>`;
 }
 function contrib(it) {
   const t = taskOf(it.task) || {};
