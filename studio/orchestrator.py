@@ -660,7 +660,8 @@ class SessionRunner:
                         external_ok=(s["settings"].get("external_authorization") or (pscope or {}).get("external") or ""),
                         resume_session=ns["resume"], budget_usd=st.get("claude_budget_usd") if agent == "claude" else None,
                         new_session_id=ns["new_id"], workspace=str(ns["folder"]), title=ns["title"],
-                        no_native_history=ns["no_native"], model=am["model"], effort=am["effort"])
+                        no_native_history=ns["no_native"], model=am["model"], effort=am["effort"],
+                        events_full=not s.get("sensitive"))   # 11-Nov: he sees the steps unless HE marked it sensitive
         if recipient is None:
             recipient = "you" if agent == s["coordinator"] else s["coordinator"]
         t0 = time.time()

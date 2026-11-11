@@ -383,6 +383,7 @@ class CallSpec:
     model: str = ""                 # "" = the agent's own default
     effort: str = ""                # low|medium|high|xhigh|max, "" = the agent's own default
     no_native_history: bool = False # sensitive sessions: keep nothing in the agent's own history
+    events_full: bool = False       # 11-Nov: live step descriptions are not blanked for a sensitive-data brief
 
     def validate(self):
         if self.agent not in config.ALL_AGENTS:
@@ -546,6 +547,8 @@ class LiveAdapter:
             cmd.append("--allow-shell")
         if spec.sensitive_ok:
             cmd += ["--sensitive-ok", spec.sensitive_ok]
+            if spec.events_full:
+                cmd += ["--events-full"]
         if spec.external_ok:
             cmd += ["--external-ok", spec.external_ok]
         if spec.boundary_ok:

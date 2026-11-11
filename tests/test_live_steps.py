@@ -55,3 +55,14 @@ def test_english_page_explains_in_english():
 def test_the_brief_asks_for_plain_step_descriptions():
     src = (Path(__file__).resolve().parents[1] / "studio" / "orchestrator.py").read_text(encoding="utf-8")
     assert "Tarek watches your steps live" in src and "why it is needed" in src
+
+
+def test_step_descriptions_are_not_blanked_unless_he_marked_the_conversation_sensitive():
+    """11-Nov (Tarek: "ما زلت لا اعرف ما يفعله الايجينت"): a brief touching employee data made the bridge blank every
+    step description. Checked that day with two real calls: without --events-full the Read step arrived empty, with it
+    the file path arrived."""
+    from pathlib import Path as _P
+    root = _P(__file__).resolve().parents[1]
+    assert 'events_full=not s.get("sensitive")' in (root / "studio" / "orchestrator.py").read_text(encoding="utf-8")
+    ad = (root / "studio" / "adapters.py").read_text(encoding="utf-8")
+    assert "events_full: bool = False" in ad and 'cmd += ["--events-full"]' in ad
