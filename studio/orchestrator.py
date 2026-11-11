@@ -530,6 +530,8 @@ class SessionRunner:
             tstate = taskstate.build(self.store, self.sid)
         scope = taskstate.scope_for(role, chat=chat, blind=self.blind_round, thread=thread)
         state_block = taskstate.render(tstate, scope, budget=2500 if scope == "chat" else 6000)
+        from . import sidechat as _side   # 11-Nov: Tarek's private notes to THIS agent travel with its own calls only
+        state_block += _side.block(self.store, self.sid, agent)
         me = config.AGENT_LABEL.get(agent, agent)
         # 10-Nov (Tarek: "ازاي كودكس رد وعرف نفسه على انه ديب سيك"): the who-is-who list never said which one THIS agent
         # is; after Tarek greeted DeepSeek, Codex answered as DeepSeek. Every brief now starts with its own name.

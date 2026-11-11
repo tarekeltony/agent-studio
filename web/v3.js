@@ -176,6 +176,7 @@ function connect() {
     const e = JSON.parse(m.data);
     if (e.seq <= S.lastSeq) return;
     S.lastSeq = e.seq; S.events.push(e);
+    if ((e.type === 'side.message' || e.type === 'side.failed') && e.meta) sideRedraw(e.meta.agent);
     speakIfDue(e);
     if (e.body == null && e.meta && e.meta.has_body) refetchBody(S.sid, e.seq);
     if (e.type !== 'output.chunk') scheduleRefresh();
@@ -1274,6 +1275,7 @@ function contrib(it) {
     if (text) REPLY_TEXT.set(it.task, text);
     const tools = (long ? `<button class="lnk showmore" data-expand="${esc(it.task)}" type="button">${open ? 'اعرض أقل' : 'اعرض الرد كله'}</button>` : '')
       + (text ? `<button class="lnk" data-copyreply="${esc(it.task)}" type="button">نسخ</button>` : '')
+      + (text ? `<button class="lnk" data-side="${esc(it.agent)}" type="button" title="كلام بينك وبينه بس: مش بيظهر لباقي الـ agents ومش بيغيّر المحادثة">رد خاص</button>` : '')
       + (text ? `<button class="lnk" data-replyto="${msg.seq}" type="button" title="رسالتك الجاية هتبقى تعديل على الرد ده">اطلب تعديل</button>` : '')
       + (text && !prop ? `<button class="lnk" data-pin="${esc(msg.id)}" data-pin-task="${esc(it.task)}" type="button" title="حطه كاقتراح تعتمده أو ترفضه">ثبّت كقرار مقترح</button>` : '')
       + (text ? `<button class="lnk" data-ask2="${esc(it.agent)}|${msg.seq}" type="button" title="اطلب من agent تاني يراجع الرد ده لوحده">رأي تاني</button>` : '')
@@ -1598,7 +1600,7 @@ function agentsTab(s) {
         ${failed ? `<dt>آخر عطل</dt><dd dir="auto">${esc(TASK_WORD[failed.status] || failed.status)}${failed.outcome && failed.outcome.error ? ': ' + esc(String(failed.outcome.error).slice(0, 160)) : ''}</dd>` : ''}
         ${lim ? `<dt>الحد</dt><dd>خلص لحد ${esc(new Date(lim.until * 1000).toLocaleString('ar-EG', { weekday: 'short', hour: '2-digit', minute: '2-digit' }))}</dd>` : ''}
         <dt>تاريخه</dt><dd>${S.native ? (th.length ? `${esc(nAr(th.length, 'محادثة واحدة', 'محادثتين', 'محادثات', 'محادثة'))} في تاريخ ${LABEL[a]} نفسه` : 'مفيش محادثة مسجّلة') : 'بيحمّل…'}</dd></dl>
-      <div class="a"><button class="btn small" type="button" data-target="${a}">ابعت لـ ${LABEL[a]} بس</button>
+      <div class="a"><button class="btn small" type="button" data-target="${a}">ابعت لـ ${LABEL[a]} بس</button><button class="btn small" type="button" data-side="${a}" title="كلام بينك وبينه بس: مش بيظهر لباقي الـ agents ومش بيغيّر المحادثة">دردشة جانبية</button>
         ${th.length && th[0].saved_natively ? `<button class="btn small" type="button" data-open-native="${a}|${esc(th[0].native_id)}|open">افتحها في ${LABEL[a]}</button>` : ''}
         <button class="btn small" type="button" data-wstab="details">كل التفاصيل</button></div></section>`;
   }).join('') + '<p class="sub">الحالة من سجل المكالمات؛ "آخر تقرير" هو كلام الـ agent نفسه، مش متراجع. الأرقام زي ما كل agent قال.</p>';
@@ -2754,6 +2756,7 @@ document.addEventListener('click', async (ev) => {
     case 'confirm': return control('confirm');
     case 'ref-final': { const f = model().final; saveRefDialog(stripContract((f && f.body && f.body.text) || ''), cleanTitle((S.sess && S.sess.title) || '').slice(0, 120)); return; }
     case 'srsave': saveRefFromDialog(); return;
+    case 'sidesend': sideSend(); return;
     case 'copy-final': { const f = model().final; copyText(stripContract((f && f.body && f.body.text) || ''), 'الإجابة النهائية اتنسخت'); return; }
     case 'save-settings': return saveSettings();
     case 'pin-yes': return confirmPin();
@@ -2859,6 +2862,7 @@ document.addEventListener('click', (ev) => {
   if (d.goto) { stop(); goChap(d.goto); return; }
   if (d.tstep != null) { stop(); stepText(Number(d.tstep)); return; }
   if (d.librefs != null) { stop(); openRefs(d.librefs); return; }
+  if (d.side) { stop(); openSide(d.side); return; }
   if (d.switchmode) { stop(); keepDraft(); switchMode(d.switchmode); return; }
   if (d.mode) { stop(); if ($('optsPanel')) readOpts(); const o = S.newOpts || (S.newOpts = defaultOpts()); o.mode = d.mode; keepDraft(); renderNewBox(); previewRoute(); const b = $('box'); if (b) b.focus(); return; }
   if (d.projtoggle != null) { stop(); S.projClosed.has(d.projtoggle) ? S.projClosed.delete(d.projtoggle) : S.projClosed.add(d.projtoggle); pref('projClosed', JSON.stringify([...S.projClosed])); renderSessList(); return; }
@@ -3159,6 +3163,51 @@ async function saveRef(sup) {
     await post(`/api/projects/${encodeURIComponent(S.refsProj)}/references`, { kind: $('refKind').value, title, version: $('refVer').value, content: $('refBody').value, path: $('refPath').value, supersedes: sup || null });
     toast(sup ? 'النسخة الجديدة بقت السارية' : 'المرجع اتضاف'); await drawRefs();
   } catch (e) { toast(e.message, true); }
+}
+
+// ---------------------------------------------------------------- 11-Nov side chat (Tarek: "ارد على كل موديل بشكل برايفيت")
+// A private note to one agent: outside the conversation, the other agents never see it; the agent keeps it in mind.
+function sideThread(a) { return S.events.filter((e) => (e.type === 'side.message' || e.type === 'side.failed') && e.meta && e.meta.agent === a); }
+function sideRows(a) {
+  const th = sideThread(a), last = th[th.length - 1];
+  const rows = th.map((e) => {
+    if (e.type === 'side.failed') return `<div class="sd fail">ماقدرش يرد دلوقتي. ملاحظتك محفوظة وهتوصله مع مكالمته الجاية.</div>`;
+    const mine = e.sender === 'you', txt = (e.body && e.body.text) || '';
+    return `<div class="sd ${mine ? 'me' : 'ag'}"><b>${mine ? 'إنت' : esc(LABEL[a] || a)}</b><div dir="auto">${mine ? esc(txt) : rich(txt)}</div>${mine && e.meta.queued ? '<span class="sub">هو شغال دلوقتي، فهتوصله مع مكالمته الجاية من غير رد هنا.</span>' : ''}</div>`;
+  }).join('');
+  const waiting = last && last.type === 'side.message' && last.sender === 'you' && !last.meta.queued;
+  return (rows || '<p class="sub">لسه مفيش كلام جانبي معاه في المحادثة دي.</p>') + (waiting ? `<div class="sd ag wait"><b>${esc(LABEL[a] || a)}</b><div class="sub">بيكتب رده…</div></div>` : '');
+}
+function openSide(a) {
+  if (!S.sid || !LABEL[a]) return;
+  S.sideAgent = a;
+  modal(`دردشة جانبية مع ${LABEL[a]}`, `<p class="sub">الكلام هنا بينك وبين ${esc(LABEL[a])} بس. باقي الـ agents مش بيشوفوه، ومش بيتضاف للمحادثة ولا بيغيّر مسارها. ${esc(LABEL[a])} بياخده في اعتباره في شغله الجاي.</p>
+    <div class="sdlist" id="sdThread">${sideRows(a)}</div>
+    <label class="fld">ملاحظتك الخاصة<textarea id="sideText" rows="3" dir="auto" placeholder="وضّحله حاجة، صحّحله فهم، أو اشكره…"></textarea></label>`,
+  '<button class="btn primary" type="button" data-act="sidesend">ابعت له بس</button><button class="btn" type="button" data-act="closemodal">اقفل</button>');
+  const l = $('sdThread'); if (l) l.scrollTop = l.scrollHeight;
+  const t = $('sideText'); if (t) t.focus();
+}
+function sideRedraw(a) {
+  const l = $('sdThread');
+  if (!l || S.sideAgent !== a || !$('modalBg').classList.contains('open')) return;
+  l.innerHTML = sideRows(a); l.scrollTop = l.scrollHeight;
+}
+async function sideSend() {
+  const t = $('sideText'), a = S.sideAgent, text = ((t && t.value) || '').trim();
+  if (!a || !text) { toast('اكتب ملاحظتك الأول', true); return; }
+  try { t.value = ''; await post(`/api/sessions/${S.sid}/side`, { agent: a, text }); sidePoll(a, S.sid, 0); } catch (e) { t.value = text; toast(e.message, true); }
+}
+// a finished conversation has no live stream, so the side window fetches its own new events until the reply is in
+async function sidePoll(a, sid, n) {
+  if (S.sid !== sid) return;
+  try {
+    const r = await api(`/api/sessions/${sid}/events?after=${S.lastSeq}`);
+    for (const e of (Array.isArray(r) ? r : r.events || [])) { if (e.seq > S.lastSeq) { S.lastSeq = e.seq; S.events.push(e); } }
+  } catch (_) {}
+  sideRedraw(a);
+  const th = sideThread(a), last = th[th.length - 1];
+  if (n < 150 && last && last.type === 'side.message' && last.sender === 'you' && !last.meta.queued) setTimeout(() => sidePoll(a, sid, n + 1), 2000);
 }
 
 // ---------------------------------------------------------------- 11-Nov library (Tarek: knowledge base -> "نفذ")

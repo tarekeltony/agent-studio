@@ -1248,6 +1248,22 @@ def delete_session(sid: str, keep_deliverables: int = 1):
 
 
 from . import autoname  # noqa: E402  (11-Nov: conversations name and file themselves)
+from . import sidechat  # noqa: E402  (11-Nov: a private side note to one agent)
+
+
+@app.post("/api/sessions/{sid}/side")
+async def side_send(sid: str, request: Request):
+    """Tarek's private note to one agent: outside the conversation, never shown to the other agents."""
+    s = store.session(sid)
+    if not s:
+        raise HTTPException(404)
+    d = await request.json()
+    agent, text = d.get("agent"), " ".join(str(d.get("text") or "").split("\r")).strip()[:4000]
+    if agent not in config.AGENT_LABEL or agent in ("you", "router") or not text:
+        raise HTTPException(400, "an agent and a note are required")
+    if (s.get("settings") or {}).get("arena"):
+        raise HTTPException(409, "an arena comparison has no side chat")
+    return sidechat.send(mgr.runner(sid), adapter, agent, text, lambda t: PEER_BLOCK_RX.sub("", t).strip())
 
 
 def _add_project(name):

@@ -819,3 +819,12 @@ html { zoom: var(--z); }
 .libsap { display: flex; flex-direction: column; gap: 2px; border: 1px solid var(--line); border-inline-start: 3px solid var(--accent); border-radius: 8px; padding: 10px 12px; margin-top: 8px; background: var(--teal-tint); }
 .libc { margin-top: 4px; white-space: pre-wrap; }
 .librules { white-space: pre-wrap; font: 12.5px/1.6 var(--mono); background: var(--surface-2); border: 1px solid var(--line-2); border-radius: 8px; padding: 10px 12px; margin: 8px 0 0; text-align: left; }
+
+/* 11-Nov: private side chat with one agent */
+.sdlist { display: flex; flex-direction: column; gap: 8px; max-height: 320px; overflow: auto; margin: 12px 0 4px; padding: 2px; }
+.sd { max-width: 88%; border-radius: 12px; padding: 8px 12px; font-size: var(--fs-md); line-height: 1.65; border: 1px solid var(--line-2); }
+.sd b { display: block; font-size: 12px; color: var(--ink-3); margin-bottom: 2px; }
+.sd.me { align-self: flex-start; background: var(--teal-tint); }
+.sd.ag { align-self: flex-end; background: var(--surface-2); }
+.sd.fail { align-self: stretch; max-width: none; background: var(--warn-l); color: var(--ink-2); font-size: var(--fs-sm); }
+.sd .rich > :first-child, .sd > div > :first-child { margin-top: 0; } .sd > div > :last-child { margin-bottom: 0; }

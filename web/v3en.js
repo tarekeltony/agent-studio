@@ -177,6 +177,7 @@ function connect() {
     const e = JSON.parse(m.data);
     if (e.seq <= S.lastSeq) return;
     S.lastSeq = e.seq; S.events.push(e);
+    if ((e.type === 'side.message' || e.type === 'side.failed') && e.meta) sideRedraw(e.meta.agent);
     speakIfDue(e);
     if (e.body == null && e.meta && e.meta.has_body) refetchBody(S.sid, e.seq);
     if (e.type !== 'output.chunk') scheduleRefresh();
@@ -1275,6 +1276,7 @@ function contrib(it) {
     if (text) REPLY_TEXT.set(it.task, text);
     const tools = (long ? `<button class="lnk showmore" data-expand="${esc(it.task)}" type="button">${open ? 'Show less' : 'Show full reply'}</button>` : '')
       + (text ? `<button class="lnk" data-copyreply="${esc(it.task)}" type="button">Copy</button>` : '')
+      + (text ? `<button class="lnk" data-side="${esc(it.agent)}" type="button" title="Between you and it only: not shown to the other agents and does not change the conversation">Private reply</button>` : '')
       + (text ? `<button class="lnk" data-replyto="${msg.seq}" type="button" title="Your next message will be a revision of this reply">Ask for a revision</button>` : '')
       + (text && !prop ? `<button class="lnk" data-pin="${esc(msg.id)}" data-pin-task="${esc(it.task)}" type="button" title="Put it forward as a proposal you can approve or reject">Pin as proposed decision</button>` : '')
       + (text ? `<button class="lnk" data-ask2="${esc(it.agent)}|${msg.seq}" type="button" title="Ask another agent to review this reply on its own">Second opinion</button>` : '')
@@ -1599,7 +1601,7 @@ function agentsTab(s) {
         ${failed ? `<dt>Latest failure</dt><dd dir="auto">${esc(TASK_WORD[failed.status] || failed.status)}${failed.outcome && failed.outcome.error ? ': ' + esc(String(failed.outcome.error).slice(0, 160)) : ''}</dd>` : ''}
         ${lim ? `<dt>Limit</dt><dd>Limit reached until ${esc(new Date(lim.until * 1000).toLocaleString('en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit' }))}</dd>` : ''}
         <dt>Its history</dt><dd>${S.native ? (th.length ? `${esc(nAr(th.length, '1 conversation', '2 conversations', 'Conversations', 'Conversation'))} in the history of ${LABEL[a]} itself` : 'No conversation recorded') : 'Loading…'}</dd></dl>
-      <div class="a"><button class="btn small" type="button" data-target="${a}">Send to ${LABEL[a]} only</button>
+      <div class="a"><button class="btn small" type="button" data-target="${a}">Send to ${LABEL[a]} only</button><button class="btn small" type="button" data-side="${a}" title="Between you and it only: not shown to the other agents and does not change the conversation">Side chat</button>
         ${th.length && th[0].saved_natively ? `<button class="btn small" type="button" data-open-native="${a}|${esc(th[0].native_id)}|open">Open it in ${LABEL[a]}</button>` : ''}
         <button class="btn small" type="button" data-wstab="details">All details</button></div></section>`;
   }).join('') + '<p class="sub">Status comes from the call log; "Latest report" is the agent’s own words, not reviewed. Numbers are as each agent reported them.</p>';
@@ -2755,6 +2757,7 @@ document.addEventListener('click', async (ev) => {
     case 'confirm': return control('confirm');
     case 'ref-final': { const f = model().final; saveRefDialog(stripContract((f && f.body && f.body.text) || ''), cleanTitle((S.sess && S.sess.title) || '').slice(0, 120)); return; }
     case 'srsave': saveRefFromDialog(); return;
+    case 'sidesend': sideSend(); return;
     case 'copy-final': { const f = model().final; copyText(stripContract((f && f.body && f.body.text) || ''), 'Final answer copied'); return; }
     case 'save-settings': return saveSettings();
     case 'pin-yes': return confirmPin();
@@ -2860,6 +2863,7 @@ document.addEventListener('click', (ev) => {
   if (d.goto) { stop(); goChap(d.goto); return; }
   if (d.tstep != null) { stop(); stepText(Number(d.tstep)); return; }
   if (d.librefs != null) { stop(); openRefs(d.librefs); return; }
+  if (d.side) { stop(); openSide(d.side); return; }
   if (d.switchmode) { stop(); keepDraft(); switchMode(d.switchmode); return; }
   if (d.mode) { stop(); if ($('optsPanel')) readOpts(); const o = S.newOpts || (S.newOpts = defaultOpts()); o.mode = d.mode; keepDraft(); renderNewBox(); previewRoute(); const b = $('box'); if (b) b.focus(); return; }
   if (d.projtoggle != null) { stop(); S.projClosed.has(d.projtoggle) ? S.projClosed.delete(d.projtoggle) : S.projClosed.add(d.projtoggle); pref('projClosed', JSON.stringify([...S.projClosed])); renderSessList(); return; }
@@ -3160,6 +3164,51 @@ async function saveRef(sup) {
     await post(`/api/projects/${encodeURIComponent(S.refsProj)}/references`, { kind: $('refKind').value, title, version: $('refVer').value, content: $('refBody').value, path: $('refPath').value, supersedes: sup || null });
     toast(sup ? 'The new version is now the active one' : 'Reference added'); await drawRefs();
   } catch (e) { toast(e.message, true); }
+}
+
+// ---------------------------------------------------------------- 11-Nov side chat (Tarek: "ارد على كل موديل بشكل برايفيت")
+// A private note to one agent: outside the conversation, the other agents never see it; the agent keeps it in mind.
+function sideThread(a) { return S.events.filter((e) => (e.type === 'side.message' || e.type === 'side.failed') && e.meta && e.meta.agent === a); }
+function sideRows(a) {
+  const th = sideThread(a), last = th[th.length - 1];
+  const rows = th.map((e) => {
+    if (e.type === 'side.failed') return `<div class="sd fail">It could not reply now. Your note is saved and reaches it with its next call.</div>`;
+    const mine = e.sender === 'you', txt = (e.body && e.body.text) || '';
+    return `<div class="sd ${mine ? 'me' : 'ag'}"><b>${mine ? 'You' : esc(LABEL[a] || a)}</b><div dir="auto">${mine ? esc(txt) : rich(txt)}</div>${mine && e.meta.queued ? '<span class="sub">It is working now, so this reaches it with its next call, without a reply here.</span>' : ''}</div>`;
+  }).join('');
+  const waiting = last && last.type === 'side.message' && last.sender === 'you' && !last.meta.queued;
+  return (rows || '<p class="sub">No side chat with it in this conversation yet.</p>') + (waiting ? `<div class="sd ag wait"><b>${esc(LABEL[a] || a)}</b><div class="sub">writing its reply…</div></div>` : '');
+}
+function openSide(a) {
+  if (!S.sid || !LABEL[a]) return;
+  S.sideAgent = a;
+  modal(`Side chat with ${LABEL[a]}`, `<p class="sub">This stays between you and ${esc(LABEL[a])} only. The other agents do not see it, and it is not added to the conversation or its direction. ${esc(LABEL[a])} keeps it in mind in its later work.</p>
+    <div class="sdlist" id="sdThread">${sideRows(a)}</div>
+    <label class="fld">Your private note<textarea id="sideText" rows="3" dir="auto" placeholder="Explain something, correct an understanding, or thank it…"></textarea></label>`,
+  '<button class="btn primary" type="button" data-act="sidesend">Send to it only</button><button class="btn" type="button" data-act="closemodal">Close</button>');
+  const l = $('sdThread'); if (l) l.scrollTop = l.scrollHeight;
+  const t = $('sideText'); if (t) t.focus();
+}
+function sideRedraw(a) {
+  const l = $('sdThread');
+  if (!l || S.sideAgent !== a || !$('modalBg').classList.contains('open')) return;
+  l.innerHTML = sideRows(a); l.scrollTop = l.scrollHeight;
+}
+async function sideSend() {
+  const t = $('sideText'), a = S.sideAgent, text = ((t && t.value) || '').trim();
+  if (!a || !text) { toast('Write your note first', true); return; }
+  try { t.value = ''; await post(`/api/sessions/${S.sid}/side`, { agent: a, text }); sidePoll(a, S.sid, 0); } catch (e) { t.value = text; toast(e.message, true); }
+}
+// a finished conversation has no live stream, so the side window fetches its own new events until the reply is in
+async function sidePoll(a, sid, n) {
+  if (S.sid !== sid) return;
+  try {
+    const r = await api(`/api/sessions/${sid}/events?after=${S.lastSeq}`);
+    for (const e of (Array.isArray(r) ? r : r.events || [])) { if (e.seq > S.lastSeq) { S.lastSeq = e.seq; S.events.push(e); } }
+  } catch (_) {}
+  sideRedraw(a);
+  const th = sideThread(a), last = th[th.length - 1];
+  if (n < 150 && last && last.type === 'side.message' && last.sender === 'you' && !last.meta.queued) setTimeout(() => sidePoll(a, sid, n + 1), 2000);
 }
 
 // ---------------------------------------------------------------- 11-Nov library (Tarek: knowledge base -> "نفذ")
