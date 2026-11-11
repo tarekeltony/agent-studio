@@ -80,7 +80,7 @@ function cmd(op, args = {}, wait = 30000) {
 function ago(ms) {
   const s = Math.round((Date.now() - ms) / 1000);
   if (s < 60) return 'دلوقتي'; if (s < 3600) return `من ${Math.round(s / 60)} دقيقة`;
-  return 'آخر مرة ' + new Date(ms).toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' });
+  return 'آخر مرة ' + new Date(ms).toLocaleTimeString('ar-EG', { hour: 'numeric', minute: '2-digit', hour12: true, timeZone: 'Africa/Cairo' });
 }
 function laptopOn() { return !!(S.state && S.state.online && Date.now() - (S.state.t || 0) < 120000); }
 function paintTop() {
@@ -96,7 +96,7 @@ setInterval(paintTop, 10000);
 function pill(st) { const [t, c] = STATUS[st] || [st || '', '']; return `<span class="pill ${c}">${esc(t)}</span>`; }
 function when(ts) {
   const d = new Date(Number(ts) * 1000); if (isNaN(d)) return '';
-  return new Date().toDateString() === d.toDateString() ? d.toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' })
+  return new Date().toDateString() === d.toDateString() ? d.toLocaleTimeString('ar-EG', { hour: 'numeric', minute: '2-digit', hour12: true, timeZone: 'Africa/Cairo' })
     : d.toLocaleDateString('ar-EG', { day: 'numeric', month: 'short' });
 }
 function agentTag(a) { return `<span class="agent" style="--c:var(--${esc(a)})">${esc(AG[a] || a)}</span>`; }

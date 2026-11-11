@@ -386,7 +386,7 @@ def _slug(s, n=40):
 
 
 def _when(ts):
-    return datetime.fromtimestamp(ts).strftime("%d-%b-%Y %H:%M") if ts else ""
+    return datetime.fromtimestamp(ts).strftime("%d-%b-%Y %I:%M %p") if ts else ""   # 11-Nov: 12-hour (Tarek)
 
 
 def _safe_name(name, used):
@@ -451,7 +451,7 @@ def build_handover(store, project, dest_dir):
         refs = []
 
     # documents
-    stamp = time.strftime("%d-%b-%Y %H:%M")
+    stamp = time.strftime("%d-%b-%Y %I:%M %p")
     dmd = [f"# Decisions: {project}", "", f"Approved proposals, oldest first. Built {stamp}.", ""]
     for i, d in enumerate(decisions, 1):
         dmd += [f"## {i}. {d['title']}", "", f"- Approved by: {d['approved_by']}", f"- Approved on: {d['approved_at']}",

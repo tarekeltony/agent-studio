@@ -180,7 +180,7 @@ def test_due_schedule_starts_exactly_one_conversation_with_the_cap():
     ses = wait(sid)
     assert ses["settings"]["max_calls_hard"] == 3 and ses["settings"]["confirm_calls"] == 3
     assert ses["sensitive"] in (0, False) and ses["retention"] == "persist" and ses["project"] == "Digest"
-    assert ses["title"] == "Morning digest (scheduled 2026-11-09 09:00)"
+    assert ses["title"] == "Morning digest (scheduled 2026-11-09 09:00 AM)"   # 11-Nov: 12-hour (Tarek)
     assert ses["settings"]["scheduled"]["schedule_id"] == s["id"]
     row = sc.db.get(s["id"])
     assert row["last_session"] == sid and row["last_status"] == "started" and row["next_run"] == at(2026, 11, 10, 9, 0)
@@ -317,7 +317,7 @@ def test_team_schedule_starts_a_team_run():
     assert [e["outcome"] for e in out] == ["started"], out
     ses = wait(out[0]["session_id"], timeout=40)
     assert ses["settings"]["team_run"]["team_id"] == tid and ses["settings"]["max_calls_hard"] == 4
-    assert ses["routing"]["team"]["id"] == tid and ses["title"] == "Weekly team (scheduled 2026-11-09 07:30)"
+    assert ses["routing"]["team"]["id"] == tid and ses["title"] == "Weekly team (scheduled 2026-11-09 07:30 AM)"
     assert sc.db.get(s["id"])["next_run"] == at(2026, 11, 16, 7, 30)
 
 

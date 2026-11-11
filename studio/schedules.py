@@ -120,7 +120,7 @@ def next_run(when, after, anchor=None):
 
 
 def local_text(ts):
-    return dt.datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M") if ts else None
+    return dt.datetime.fromtimestamp(ts).strftime("%Y-%m-%d %I:%M %p") if ts else None   # 11-Nov: 12-hour (Tarek)
 
 
 def describe(when):

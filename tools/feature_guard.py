@@ -23,6 +23,9 @@ MARKERS = {
         "companion": "function companionEvent",
         "companion restore": "function restoreCompanion",
         "portraits": "myth-portrait-",
+        "two-line rows": "function titleDir",
+        "home team and week": "function teamHtml",
+        "cairo 12-hour": "const TZ = 'Africa/Cairo';",
     },
     "web/v3.css": {
         "side list footer": ".agentsline .sa {",

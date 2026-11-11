@@ -67,7 +67,7 @@ function langOf(ctx) { return (ctx && ctx.lang) || (document.documentElement.lan
 function toMs(ts) { if (ts == null || ts === '') return null; if (typeof ts === 'number') return ts < 1e12 ? ts * 1000 : ts; const n = Date.parse(ts); return Number.isNaN(n) ? null : n; }
 function fmtWhen(ts, ctx = T.ctx) {
   const ms = toMs(ts); if (ms == null) return '';
-  return new Date(ms).toLocaleString(langOf(ctx) === 'en' ? 'en-GB' : 'en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  return new Date(ms).toLocaleString(langOf(ctx) === 'en' ? 'en-GB' : 'en-GB', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit', hour12: true, timeZone: 'Africa/Cairo' });   // 11-Nov: Cairo, 12-hour
 }
 function dur(s) { if (s == null || Number.isNaN(Number(s))) return ''; s = Math.max(0, Math.round(Number(s))); return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`; }
 function clip(t, n) { t = String(t || ''); return t.length > n ? t.slice(0, n - 1) + '…' : t; }

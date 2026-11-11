@@ -913,3 +913,77 @@ html { zoom: var(--z); }
 .side-f > .ibtn { width: 32px; height: 32px; border-radius: 50%; }
 .side-f > .ibtn:hover { background: var(--side-on); box-shadow: var(--shadow-1); }
 .side-f > #goText { margin-inline-start: auto; }
+
+/* 11-Nov UI polish (Tarek: "الواجهة محتاجة تحسين وتطوير") */
+/* 1. side menu: the three places are a quiet menu under the search field, not three more boxes */
+.side-search.side-out { margin: 0 8px 1px; border-color: transparent; background: none; box-shadow: none; padding: 6px 10px; color: var(--ink-2); font-weight: 500; }
+.side-search.side-out:hover { background: var(--side-hover); color: var(--ink); }
+.side-search.side-out:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.side-search.side-out svg { opacity: .75; }
+#goOutside { margin-top: 2px; }
+#goLib { margin-bottom: 10px; }
+.side-list { border-top: 1px solid var(--line-2); padding-top: 8px; }
+.side-search.side-filter { margin: 2px 4px 4px; width: calc(100% - 8px); padding: 5px 10px; font-size: var(--fs-sm); background: color-mix(in srgb, var(--surface) 60%, transparent); box-shadow: none; }
+/* 2. conversation rows: the title on its own line, the project and the time under it */
+.si > .open { grid-template-columns: auto 1fr; align-items: start; padding: 7px 10px 7px 8px; }
+.si > .open > .dot { margin-top: 6px; }
+.si .tx { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.si .t { unicode-bidi: plaintext; text-align: start; line-height: 1.4; }
+.si .w { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: 11px; line-height: 1.35; }
+.si .w .pj { max-width: none; flex: 0 1 auto; min-width: 0; margin: 0; padding: 0; background: none; border-radius: 0; color: var(--accent); font-weight: 600; font-size: 11px; }
+.si .w .pj + .tm::before { content: "·"; margin-inline-end: 6px; color: var(--ink-4); }
+.si .w .tm { flex-shrink: 0; }
+.si.on .t { font-weight: 600; }
+/* 3. home: less air above the question; the agents as pictures with a status dot */
+.home-wrap { padding-top: clamp(24px, 6vh, 64px); }
+.agents-ready { gap: 6px 14px; margin-top: var(--sp-5); font-size: var(--fs-sm); color: var(--ink-3); }
+.agents-ready .ha { position: relative; display: inline-flex; align-items: center; gap: 7px; padding: 3px 10px 3px 4px; border-radius: var(--r-pill); background: color-mix(in srgb, var(--surface) 70%, transparent); border: 1px solid var(--line-2); }
+.agents-ready .ha .av { width: 22px; height: 22px; font-size: 10px; }
+.agents-ready .ha .dot { position: absolute; inset-inline-start: 19px; bottom: 2px; width: 8px; height: 8px; border: 2px solid var(--bg); box-sizing: content-box; box-shadow: none; animation: none; }
+.agents-ready .ha em { font-style: normal; color: var(--warn); }
+
+/* 11-Nov home v2 (Tarek: "مساحات فارغة في الأسفل والاعلي كبيرة - التصميم بدائي"): a working home. The request on top;
+   under it the team, this week and the current reference fill the window with real information. */
+.home-wrap { max-width: 1080px; padding: var(--sp-6) var(--sp-6) var(--sp-7); }
+.hero p { margin: 0 0 var(--sp-1); }
+.hero h2 { margin: 0 0 var(--sp-5); }
+.modes { margin-top: var(--sp-5); }
+.tpls { margin-top: var(--sp-3); }
+.home-sec { margin-top: var(--sp-5); }
+.home-grid { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(270px, 1fr); gap: var(--sp-4); margin-top: var(--sp-6); align-items: stretch; }
+.hside { display: grid; gap: var(--sp-4); align-content: start; }
+.hcard { background: var(--surface); border: 1px solid var(--line-2); border-radius: var(--r-lg); padding: var(--sp-4) var(--sp-5); box-shadow: var(--shadow-1); min-width: 0; }
+.hcard h3 { font-size: 12px; font-weight: 700; color: var(--ink-3); letter-spacing: .03em; text-transform: uppercase; margin: 0 0 var(--sp-3); }
+.team-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: var(--sp-1) var(--sp-3); }
+.tm-a { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--sp-3); row-gap: 3px; align-items: center; padding: var(--sp-2); border-radius: var(--r-md); transition: background var(--dur, .15s); }
+.tm-a:hover { background: var(--surface-2); }
+.tm-pic { grid-row: 1 / span 2; }
+.tm-pic .av { width: 46px; height: 46px; font-size: 16px; box-shadow: 0 0 0 2px var(--surface), 0 0 0 3px var(--line-2); }
+.tm-t { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.tm-t b { font-size: var(--fs-md); font-weight: 700; white-space: nowrap; }
+.tm-m { font-size: 11.5px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.tm-s { display: flex; align-items: center; gap: 8px; font-size: 11.5px; color: var(--ink-3); }
+.chip { display: inline-flex; align-items: center; gap: 5px; padding: 1px 8px 1px 7px; border-radius: var(--r-pill); font-weight: 600; font-size: 11px; background: var(--surface-2); color: var(--ink-3); }
+.chip.ok { background: var(--ok-l); color: var(--ok); }
+.chip.warn { background: var(--warn-l); color: var(--warn); }
+.chip.bad { background: var(--bad-l); color: var(--bad); }
+.chip .dot { width: 6px; height: 6px; animation: none; box-shadow: none; }
+.tm-c { font-variant-numeric: tabular-nums; }
+.wk-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--sp-2); margin-bottom: var(--sp-4); }
+.wk-stats div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.wk-stats b { font-size: 22px; line-height: 1.15; font-weight: 700; color: var(--ink); font-variant-numeric: tabular-nums; }
+.wk-stats span { font-size: 11.5px; color: var(--ink-3); }
+.wk-bars { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; align-items: end; height: 76px; }
+.wk-bars span { display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 5px; height: 100%; }
+.wk-bars i { display: block; width: 100%; max-width: 20px; border-radius: 5px 5px 2px 2px; background: color-mix(in srgb, var(--accent) 34%, transparent); }
+.wk-bars span.today i { background: var(--accent); }
+.wk-bars em { font-style: normal; font-size: 10.5px; color: var(--ink-4); white-space: nowrap; }
+.wk-bars span.today em { color: var(--ink-2); font-weight: 600; }
+.base-row { display: flex; gap: var(--sp-3); align-items: center; padding: 5px 0; }
+.base-ic { flex-shrink: 0; width: 38px; height: 38px; border-radius: 11px; display: grid; place-items: center; background: var(--teal-tint); color: var(--accent); font-weight: 700; font-size: 12px; }
+.base-row > div { display: flex; flex-direction: column; min-width: 0; }
+.base-row b { font-size: var(--fs-md); }
+.base-row .sub { font-size: 11.5px; margin: 0; }
+#homeBase .btn { margin-top: var(--sp-3); }
+@media (max-width: 1020px) { .home-grid { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 640px) { .team-list { grid-template-columns: minmax(0, 1fr); } .home-wrap { padding: var(--sp-5) var(--sp-4) var(--sp-6); } }

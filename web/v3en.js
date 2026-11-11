@@ -31,10 +31,21 @@ const $ = (id) => document.getElementById(id);
 
 // ---------------------------------------------------------------- helpers
 function esc(s) { return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
-function clock(ts) { return ts ? new Date(ts * 1000).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) : ''; }
+// 11-Nov (Tarek: "انا استخدم توقيت القاهرة - صيغة 12 H"): Cairo time, 12-hour, Latin digits like the rest of the app
+const TZ = 'Africa/Cairo';
+const CLOCK_FMT = new Intl.DateTimeFormat('en-US', { timeZone: TZ, hour: 'numeric', minute: '2-digit', hour12: true });
+function hm12(h, m) { return `${h % 12 || 12}:${String(m).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`; }
+function clockOf(d) {
+  const p = Object.fromEntries(CLOCK_FMT.formatToParts(d).map((x) => [x.type, x.value]));
+  return `${p.hour}:${p.minute} ${p.dayPeriod === 'PM' ? 'PM' : 'AM'}`;
+}
+function clock(ts) { return ts ? clockOf(new Date(ts * 1000)) : ''; }
+function hhmm12(t) { const m = /^(\d{1,2}):(\d{2})/.exec(String(t || '')); return m ? hm12(+m[1], +m[2]) : String(t || ''); }
+function dayClock(ts) { const d = new Date(ts * 1000); return `${d.toLocaleDateString(document.documentElement.lang === 'en' ? 'en-GB' : 'en-GB', { weekday: 'short', timeZone: TZ })} ${clockOf(d)}`; }
+function stamp12(ts) { const d = new Date(ts * 1000); return `${d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: TZ })} ${clockOf(d)}`; }
 function when(ts) {
   const d = new Date(ts * 1000), now = new Date();
-  return d.toDateString() === now.toDateString() ? clock(ts) : d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+  return d.toDateString() === now.toDateString() ? clock(ts) : d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: TZ });
 }
 function dur(s) { if (s == null) return ''; s = Math.max(0, Math.round(s)); return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`; }
 const SLOW_AFTER = 20;
@@ -664,10 +675,56 @@ function renderHome() {
       <section id="newBox" aria-label="New task"></section>
       <section class="home-sec" id="homeSince" aria-label="Since you last opened"></section>
       <section class="home-sec" id="homeNeeds" aria-label="Waiting on you"></section>
-      <div class="agents-ready" id="homeAgents"></div></div>`;
+      <div class="home-grid">
+        <section class="hcard team-card" aria-label="Team"><h3>Team</h3><div class="team-list" id="homeAgents"></div></section>
+        <div class="hside"><section class="hcard" id="homeWeek" aria-label="This week"></section><section class="hcard" id="homeBase" aria-label="Current reference"></section></div>
+      </div></div>`;
+    $('homeBase').addEventListener('click', (e) => { if (e.target.closest('[data-open-lib]')) openLibrary(); });
   }
   $('homeHello').textContent = greet();
   renderNewBox(); renderHomeBody();
+}
+// 11-Nov home v2: the team, this week and the current reference, from measured records only
+function teamHtml(a, lim) {
+  const team = [...AGENTS, ...(S.ds && S.ds.ready && !AGENTS.includes('deepseek') ? ['deepseek'] : [])];
+  const wk = (S.week && S.week.totals) || {};
+  return team.map((x) => {
+    const st = !S.health ? ['mute', 'Checking'] : x === 'deepseek' || (a[x] && a[x].cli_found) ? (lim[x] ? ['warn', 'limit reached'] : ['ok', 'Ready']) : ['bad', 'Not installed'];
+    let m = ''; try { m = mtagText(agentModel(x).model, agentModel(x).effort); } catch (_) {}
+    const calls = wk[x] ? wk[x].calls.value : 0;
+    return `<div class="tm-a"><span class="tm-pic">${av(x)}</span><div class="tm-t"><b>${esc(LABEL[x] || x)}</b><span class="tm-m" dir="ltr" title="${esc(m)}">${esc(m)}</span></div>`
+      + `<div class="tm-s"><span class="chip ${st[0]}"><i class="dot ${st[0]}"></i>${st[1]}</span>${S.week ? `<span class="tm-c">${nAr(calls, '1 call', '2 calls', 'calls', 'calls')}</span>` : ''}</div></div>`;
+  }).join('');
+}
+function weekHtml() {
+  const u = S.week;
+  if (!u) return '<h3>This week</h3><p class="sub">Counting...</p>';
+  const tot = Object.values(u.totals || {});
+  const calls = tot.reduce((n, c) => n + (c.calls.value || 0), 0);
+  const busy = tot.reduce((n, c) => n + (c.busy_seconds.value || 0), 0);
+  const convs = (S.sessions || []).filter((x) => !x.fixture && (x.updated || x.created) >= u.since).length;
+  const days = (u.by_day || []).map((d) => ({ d: d.date, n: Object.values(d.agents || {}).reduce((k, c) => k + (c.calls.value || 0), 0) }));
+  const max = Math.max(1, ...days.map((x) => x.n));
+  const en = document.documentElement.lang === 'en';
+  const bars = days.map((x, i) => `<span class="${i === days.length - 1 ? 'today' : ''}" title="${esc(x.d)}: ${x.n}"><i style="height:${3 + Math.round((x.n / max) * 52)}px"></i><em>${esc(new Date(x.d + 'T12:00:00').toLocaleDateString(en ? 'en-GB' : 'en-GB', { weekday: 'short' }))}</em></span>`).join('');
+  return `<h3>This week</h3><div class="wk-stats"><div><b>${convs}</b><span>Conversations</span></div><div><b>${calls}</b><span>agent calls</span></div><div><b>${(Math.round(busy / 360) / 10).toFixed(1)}</b><span>hours of work</span></div></div><div class="wk-bars" aria-label="Calls in the last 7 days">${bars}</div>`;
+}
+function baseHtml() {
+  const b = S.libBase;
+  if (!b) return '<h3>Current reference</h3><p class="sub">Loading...</p>';
+  const n = (b.references || []).length;
+  return '<h3>Current reference</h3>'
+    + (b.sap ? `<div class="base-row"><span class="base-ic">SAP</span><div><b dir="ltr">${esc(b.sap.date)}</b><span class="sub">Latest SAP extract the agents rely on</span></div></div>` : '<div class="base-row"><span class="base-ic">SAP</span><div><b>No extract</b><span class="sub">No SAP file found in the folder</span></div></div>')
+    + `<div class="base-row"><span class="base-ic">${n}</span><div><b>Saved references</b><span class="sub">In the library, and the agents use them</span></div></div>`
+    + '<button class="btn small" type="button" data-open-lib>Open library</button>';
+}
+async function loadHomeData() {
+  if (S.homeDataAt && Date.now() - S.homeDataAt < 300000) return;
+  S.homeDataAt = Date.now();
+  const [w, l] = await Promise.all([api('/api/usage/week?days=7').catch(() => null), api('/api/library').catch(() => null)]);
+  if (w) S.week = w;
+  if (l) S.libBase = l;
+  if (S.view === 'home') renderHomeBody();
 }
 function cleanTitle(t) { return String(t || '').replace(/^\s*#+\s*/, '').replace(/\*+|__|`/g, '').replace(/\s+/g, ' ').trim() || 'Conversation'; }
 function sortSessions(list) { return list.slice().sort((a, b) => (b.updated || b.created) - (a.updated || a.created)); }
@@ -712,7 +769,10 @@ function renderHomeBody() {
     + (rows.length ? `<h3>Waiting on you <span class="badge warn">${rows.length}</span></h3><div class="rows">${rows.slice(0, 5).map(rowHtml).join('')}</div>` : '')
     + (ops.length ? `<details class="more"${ops.some((o) => o.cls === 'bad') ? ' open' : ''}><summary>Operational issues (${ops.length})</summary><div class="rows">${ops.slice(0, 6).map(rowHtml).join('')}</div></details>` : '');
   const a = (S.health && S.health.agents) || {}, lim = S.limits || {};
-  $('homeAgents').innerHTML = AGENTS.map((x) => `<span><span class="dot ${!S.health ? 'mute' : a[x] && a[x].cli_found ? (lim[x] ? 'warn' : 'ok') : 'bad'}"></span>${LABEL[x]} <span dir="ltr">${esc(mtagText(agentModel(x).model, agentModel(x).effort))}</span>${lim[x] ? ' · hit its limit' : ''}</span>`).join('');
+  $('homeAgents').innerHTML = teamHtml(a, lim);
+  $('homeWeek').innerHTML = weekHtml();
+  $('homeBase').innerHTML = baseHtml();
+  loadHomeData();
 }
 // ---------------------------------------------------------------- conversations held outside Agent Studio (08-Nov)
 // Read from each agent's own history (read-only). Continuing one starts a conversation here: Claude and agy resume
@@ -806,9 +866,11 @@ function setListBy(v) {
   api('/api/settings', { method: 'PUT', body: JSON.stringify({ ui_list_by: v }) }).catch(() => {});
   renderSessList();
 }
+// 11-Nov: a row's title and the line under it share the title's direction (first Arabic or Latin letter decides)
+function titleDir(t) { const m = String(t || '').match(/[A-Za-z؀-ۿ]/); return m && /[؀-ۿ]/.test(m[0]) ? 'rtl' : 'ltr'; }
 function siItem(s, inProj, tagProj) {
   const sel = S.selecting ? `<input type="checkbox" class="sess-check" data-check-sid="${esc(s.id)}"${S.selected.has(s.id) ? ' checked' : ''} aria-label="Select ${esc(cleanTitle(s.title))}">` : '';
-  return `<div class="si${s.id === S.sid ? ' on' : ''}${inProj ? ' in-proj' : ''}">${sel}<button class="open" type="button" data-sid="${esc(s.id)}" title="${esc(statusWord(s)[0])}"><span class="dot ${statusCls(s)}"></span><span class="t" dir="auto">${s.pinned ? '★ ' : ''}${esc(cleanTitle(s.title))}</span><span class="w">${tagProj && s.project ? `<i class="pj" dir="auto" title="${esc(s.project)}">${esc(s.project)}</i>` : ''}${esc(when(s.updated || s.created))}</span></button>
+  return `<div class="si${s.id === S.sid ? ' on' : ''}${inProj ? ' in-proj' : ''}">${sel}<button class="open" type="button" data-sid="${esc(s.id)}" title="${esc(statusWord(s)[0])}"><span class="dot ${statusCls(s)}"></span><span class="tx" dir="${titleDir(s.title)}"><span class="t">${s.pinned ? '★ ' : ''}${esc(cleanTitle(s.title))}</span><span class="w">${tagProj && s.project ? `<i class="pj" dir="auto" title="${esc(s.project)}">${esc(s.project)}</i>` : ''}<span class="tm">${esc(when(s.updated || s.created))}</span></span></span></button>
     ${S.selecting ? '' : `<button class="more" type="button" data-sess-menu="${esc(s.id)}" aria-label="Options ${esc(s.title || 'conversation')}" aria-expanded="${S.menuFor === s.id}">&#8943;</button>`}${S.menuFor === s.id ? sessMenu(s) : ''}</div>`;
 }
 function renderSessList() {
@@ -822,7 +884,7 @@ function renderSessList() {
   const names = [...new Set([...projects().map((p) => p.name), ...all.map((s) => s.project).filter(Boolean)])];
   const byTime = listBy() === 'time';
   const rest = all.filter((s) => !s.pinned && !running.includes(s) && (byTime || !s.project));
-  let h = `<label class="sr" for="homeSearch">Filter conversations</label><input id="homeSearch" class="side-search" style="margin:0 4px 6px;width:calc(100% - 8px)" type="search" placeholder="Filter by name" value="${esc(S.q)}" autocomplete="off">`;
+  let h = `<label class="sr" for="homeSearch">Filter conversations</label><input id="homeSearch" class="side-search side-filter" type="search" placeholder="Filter by name" value="${esc(S.q)}" autocomplete="off">`;
   if (S.selecting) h += `<div class="selbar"><span>${S.selected.size} selected</span><button class="tbtn" type="button" id="btnSelAll">Everyone</button><button class="tbtn stop" type="button" id="btnSelDelete"${S.selected.size ? '' : ' disabled'}>Delete</button><button class="tbtn" type="button" id="btnSelect">Cancel</button></div>`;
   const rows = needRows(ib);
   // 10-Nov (Tarek: "عايزها تتشال"): old failed attempts can be removed from the list (the conversation keeps them)
@@ -1858,7 +1920,7 @@ function agentsTab(s) {
         <dt>Calls</dt><dd><bdi>${esc(nAr(ts.length, '1 call', '2 calls', 'calls', 'calls'))}</bdi> · <bdi>${esc(dur(time) || '0 s')}</bdi>${u.tokens ? ` · <bdi dir="ltr">${u.tokens.toLocaleString('en')} tokens</bdi>` : ''}</dd>
         ${l ? `<dt>Latest report</dt><dd dir="auto">${esc(STATUS_AR[l.status] || l.status || '')}${l.summary ? ': ' + esc(String(l.summary).slice(0, 160)) : ''}</dd>` : ''}
         ${failed ? `<dt>Latest failure</dt><dd dir="auto">${esc(TASK_WORD[failed.status] || failed.status)}${failed.outcome && failed.outcome.error ? ': ' + esc(String(failed.outcome.error).slice(0, 160)) : ''}</dd>` : ''}
-        ${lim ? `<dt>Limit</dt><dd>Limit reached until ${esc(new Date(lim.until * 1000).toLocaleString('en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit' }))}</dd>` : ''}
+        ${lim ? `<dt>Limit</dt><dd>Limit reached until ${esc(dayClock(lim.until))}</dd>` : ''}
         <dt>Its history</dt><dd>${S.native ? (th.length ? `${esc(nAr(th.length, '1 conversation', '2 conversations', 'Conversations', 'Conversation'))} in the history of ${LABEL[a]} itself` : 'No conversation recorded') : 'Loading…'}</dd></dl>
       <div class="a"><button class="btn small" type="button" data-target="${a}">Send to ${LABEL[a]} only</button><button class="btn small" type="button" data-side="${a}" title="Between you and it only: not shown to the other agents and does not change the conversation">Side chat</button>
         ${th.length && th[0].saved_natively ? `<button class="btn small" type="button" data-open-native="${a}|${esc(th[0].native_id)}|open">Open it in ${LABEL[a]}</button>` : ''}
@@ -2351,7 +2413,7 @@ function renderSettings() {
     const efforts = c.efforts || ['low', 'medium', 'high', 'xhigh', 'max'];
     const ds = a === 'deepseek' ? (S.ds || {}) : null;   // 10-Nov: DeepSeek's state comes from /api/deepseek
     const state = ds ? (!ds.installed ? ['bad', 'Not installed'] : !ds.key ? ['bad', 'No key'] : !ds.enabled ? ['mute', 'Off'] : ['ok', 'Ready'])
-      : !S.health ? ['mute', 'Checking…'] : !h.cli_found ? ['bad', 'Not installed'] : lim[a] ? ['warn', 'Limit reached until ' + new Date(lim[a].until * 1000).toLocaleString('en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit' })] : ['ok', 'Ready'];
+      : !S.health ? ['mute', 'Checking…'] : !h.cli_found ? ['bad', 'Not installed'] : lim[a] ? ['warn', 'Limit reached until ' + dayClock(lim[a].until)] : ['ok', 'Ready'];
     const ver = String(h.version || '').match(/\d+(\.\d+)+/);
     return `<article class="acard"><header>${av(a)}<div><b>${LABEL[a]}</b><span class="mono" dir="ltr" title="${esc(h.version || '')}">${ver ? 'v' + ver[0] : ''}</span></div>
         <span class="pill ${state[0]}">${esc(state[1])}</span></header>
@@ -2870,7 +2932,7 @@ function renderUsage() {
   const u = S.usage, lim = S.limits || {};
   const cell = (x) => x ? `${x.calls} calls · ${dur(x.seconds)}${x.tokens ? ` · ${Math.round(x.tokens / 1000).toLocaleString('en')}K tokens` : ''}` : '–';
   box.innerHTML = `<div class="sec-h"><h3>Usage</h3><span class="sub">From the call log on this device; tokens as each agent reported them.</span></div>
-    <div class="usage"><table class="plain"><tr><th>Agent</th><th>Today</th><th>Last 7 days</th><th>Limit</th></tr>${AGENTS.map((a) => `<tr><td><b>${LABEL[a]}</b></td><td>${cell(u.today[a])}</td><td>${cell(u.week[a])}</td><td>${lim[a] ? `<span class="badge warn">Limit reached until ${esc(new Date(lim[a].until * 1000).toLocaleString('en-GB', { weekday: 'short', hour: '2-digit', minute: '2-digit' }))}</span>` : '<span class="badge ok">Available</span>'}</td></tr>`).join('')}</table></div>`;
+    <div class="usage"><table class="plain"><tr><th>Agent</th><th>Today</th><th>Last 7 days</th><th>Limit</th></tr>${AGENTS.map((a) => `<tr><td><b>${LABEL[a]}</b></td><td>${cell(u.today[a])}</td><td>${cell(u.week[a])}</td><td>${lim[a] ? `<span class="badge warn">Limit reached until ${esc(dayClock(lim[a].until))}</span>` : '<span class="badge ok">Available</span>'}</td></tr>`).join('')}</table></div>`;
 }
 
 // ---------------------------------------------------------------- events
@@ -3778,7 +3840,7 @@ function durAr(sec) {
 }
 async function put(path, body) { return api(path, { method: 'PUT', body: JSON.stringify(body) }); }
 const WDAY = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Limit'];
-function whenAr(w) { return !w ? '' : w.kind === 'daily' ? `Every day at ${w.time}` : w.kind === 'weekly' ? `Every ${WDAY[w.weekday]} at ${w.time}` : `Every ${w.hours} hours`; }
+function whenAr(w) { return !w ? '' : w.kind === 'daily' ? `Every day at ${hhmm12(w.time)}` : w.kind === 'weekly' ? `Every ${WDAY[w.weekday]} at ${hhmm12(w.time)}` : `Every ${w.hours} hours`; }
 function outcomeAr(o) {
   o = String(o || '');
   if (o === 'started') return 'Started';
@@ -3836,7 +3898,7 @@ document.addEventListener('click', async (ev) => {
 async function scheduleHistory(id) {
   try {
     const h = await api(`/api/schedules/${encodeURIComponent(id)}/history`);
-    modal(`History: ${h.name}`, h.history.length ? `<ul class="klist">${h.history.map((e) => `<li><span class="x" dir="ltr">${esc(e.at ? new Date(e.at * 1000).toLocaleString('en-GB') : '')}</span><span class="sub" dir="auto">${esc(outcomeAr(e.outcome))}${e.note ? ' · ' + esc(e.note) : ''}</span>${e.session_id ? `<button class="lnk" type="button" data-sid="${esc(e.session_id)}">Open</button>` : ''}</li>`).join('')}</ul>` : '<p class="sub">Nothing has happened yet.</p>');
+    modal(`History: ${h.name}`, h.history.length ? `<ul class="klist">${h.history.map((e) => `<li><span class="x" dir="ltr">${esc(e.at ? stamp12(e.at) : '')}</span><span class="sub" dir="auto">${esc(outcomeAr(e.outcome))}${e.note ? ' · ' + esc(e.note) : ''}</span>${e.session_id ? `<button class="lnk" type="button" data-sid="${esc(e.session_id)}">Open</button>` : ''}</li>`).join('')}</ul>` : '<p class="sub">Nothing has happened yet.</p>');
   } catch (e) { toast(e.message, true); }
 }
 async function loadWeekUsage() {
