@@ -1876,3 +1876,4 @@ if not getattr(adapter, "is_fixture", False):
     _sched_router.scheduler.start()
     autoname.start(store, adapter, load_settings, _add_project, lambda: [b["id"] for b in busy_sessions()])
     catalog.start(store)      # 09-Nov: finished conversations -> ~/.ai-context/AGENT_STUDIO_SESSIONS (shared memory)
+    __import__("studio.daily_backup", fromlist=["start"]).start(store)   # 12-Nov: one clean backup a day for the Drive backup

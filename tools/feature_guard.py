@@ -50,7 +50,7 @@ MARKERS = {
     "studio/voice.py": {"fast listening": "def listen_smart", "quick acknowledgement": "def quick_ack"},
     "studio/adapters.py": {"visible steps": "--events-full"},
 }
-FILES = ["studio/autoname.py", "studio/sidechat.py", "studio/references.py", "web/companion-motion.js"]
+FILES = ["studio/daily_backup.py", "tools/restore_backup.py", "RESTORE.md", "requirements.txt", "studio/autoname.py", "studio/sidechat.py", "studio/references.py", "web/companion-motion.js"]
 
 
 def missing(root):

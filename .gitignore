@@ -12,3 +12,19 @@ tests/fixtures/_tokcheck/
 # phone app (10-Nov-2026): the generated link secret and copied fonts never enter the repo
 mobile/www/link.js
 mobile/www/fonts/
+
+# 12-Nov-2026 (GitHub backup): keys, app builds and data never enter the repo
+secrets/
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pem
+*.apk
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+settings.json
+.env
+.env.*
+.playwright-cli/
