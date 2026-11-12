@@ -81,9 +81,7 @@ async function api(path, opts = {}) {
   return (r.headers.get('content-type') || '').includes('json') ? r.json() : r.text();
 }
 const post = (p, b) => api(p, { method: 'POST', body: JSON.stringify(b || {}) });
-// 12-Nov: the "تحديث مفيد:" line agents write for the side character is not part of the reply (it repeated the answer)
-const COMPANION_LINE = /^[ \t]*\**تحديث مفيد\**[ \t]*:.*$/gmu;
-function stripContract(t) { return String(t || '').replace(/```peer-result[\s\S]*?```/g, '').replace(COMPANION_LINE, '').replace(/\n{3,}/g, '\n\n').trim(); }
+function stripContract(t) { return String(t || '').replace(/```peer-result[\s\S]*?```/g, '').trim(); }
 function pref(k, v) { try { if (v === undefined) return localStorage.getItem('as2.' + k); if (v === null) localStorage.removeItem('as2.' + k); else localStorage.setItem('as2.' + k, v); } catch (_) {} return null; }
 
 const AR = /[؀-ۿݐ-ݿࢠ-ࣿﭐ-﷿ﹰ-﻿]/g;
@@ -252,7 +250,7 @@ function connect() {
 }
 const VM_STREAM = new Map();
 function cleanSpoken(t) {
-  return String(t || '').replace(COMPANION_LINE, ' ').replace(/`[\s\S]*?`/g, ' ').replace(/[^]+/g, ' ').replace(/[#*_~>\[\]()]/g, ' ').trim();
+  return String(t || '').replace(/`[\s\S]*?`/g, ' ').replace(/[^]+/g, ' ').replace(/[#*_~>\[\]()]/g, ' ').trim();
 }
 function speakIfDue(e) {
   if (!VM.on || e.sender === 'agy') return;
@@ -280,7 +278,7 @@ function speakIfDue(e) {
       if (remainder) VM.enqueue(e.sender, remainder, e.task_id);
     } else {
       if (st) VM_STREAM.delete(e.task_id);
-      VM.enqueue(e.sender, stripContract(e.body.text), e.task_id);
+      VM.enqueue(e.sender, e.body.text, e.task_id);
     }
   }
 }
