@@ -1857,6 +1857,7 @@ function renderComposer() {
       <div class="cbar"><span class="to" role="group" aria-label="لمين">${to}</span>
         <button class="ibtn" data-act="attach" type="button" aria-label="إرفاق" title="إرفاق"><svg viewBox="0 0 24 24"><path d="M21 12.5l-8.6 8.6a5 5 0 0 1-7-7L14 5.5a3.4 3.4 0 0 1 4.8 4.8l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8"/></svg></button>
         <button class="ibtn talk${VM.on ? ' on' : ''}" data-act="voice" type="button" aria-pressed="${VM.on}" aria-label="${VM.on ? 'وقّف الكلام' : 'اتكلم'}" title="${VM.on ? 'وقّف الكلام' : 'كلّم الـ agents بصوتك'}"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></button>
+        <button class="ibtn imp" id="btnImprove" data-act="improve" type="button" title="يرتّب رسالتك في شكل واضح للـ agents قبل ما تبعتها؛ بتشوفها وتعدّلها الأول، وكلامك الأصلي بيتبعت معاها"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.6 4.4L18 9l-4.4 1.6L12 15l-1.6-4.4L6 9l4.4-1.6zM18.5 14l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z"/></svg><span>حسّن</span></button>
         <button class="ibtn" data-act="cmore" type="button" aria-expanded="${S.cmore}" aria-label="تحكم أكتر" title="استنوا، وجّه، السرعة، شغل متقسم، خيارات"><svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/></svg></button>
         ${S.hold ? '<button class="tbtn" data-act="hold" type="button" style="color:var(--warn)">ردّوا دلوقتي</button>' : ''}
         ${canChangeMode(s) ? (() => { const pend = !!(s.settings || {}).mode_next, lab = modeLabelOf(s.routing.pattern, s.routing.coordinator, pend ? (s.settings.mode_next || {}).mode : ''); return `<button class="tbtn modechip${pend ? ' pending' : ''}" data-act="modepick" type="button" aria-expanded="${!!S.modePick}" title="${esc(pend ? `طريقة الشغل «${lab}» هتتطبّق من رسالتك الجاية. اضغط عشان تغيّرها` : 'غيّر طريقة شغلهم من رسالتك الجاية')}">${pend ? '<span class="pdot"></span>' : ''}${esc(lab)}</button>`; })() : ''}
@@ -2402,7 +2403,8 @@ async function openArtifact(id) { try { await post(`/api/artifacts/${id}/open`);
 async function improveRequest() {
   const b = $('box'), text = ((b && b.value) || '').trim(), btn = $('btnImprove');
   if (text.length < 10) { toast('اكتب الطلب الأول، وبعدين حسّنه', true); return; }
-  if (btn) { btn.disabled = true; btn.classList.add('busy'); btn.querySelector('span').textContent = 'بيحسّن...'; }
+  const lab = btn && btn.querySelector('span'), idle = lab ? lab.textContent : '';   // home: «حسّن الطلب»; in a conversation: «حسّن»
+  if (btn) { btn.disabled = true; btn.classList.add('busy'); if (lab) lab.textContent = 'بيحسّن...'; }
   try {
     const r = await post('/api/improve', { text });
     S.improveOrig = text;
@@ -2410,7 +2412,7 @@ async function improveRequest() {
       '<button class="tbtn" data-act="close-modal" type="button">إلغاء</button><button class="tbtn pri" data-act="improve-use" type="button">استخدمه</button>');
     document.querySelector('.modal').classList.add('wide');
   } catch (e) { toast(/short/.test(e.message) ? 'اكتب الطلب الأول، وبعدين حسّنه' : 'التحسين ما رجعش، جرّب تاني', true); }
-  finally { if (btn) { btn.disabled = false; btn.classList.remove('busy'); btn.querySelector('span').textContent = 'حسّن الطلب'; } }
+  finally { if (btn) { btn.disabled = false; btn.classList.remove('busy'); if (lab) lab.textContent = idle; } }
 }
 function useImproved() {
   const t = (($('impText') && $('impText').value) || '').trim(), b = $('box');

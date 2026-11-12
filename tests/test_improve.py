@@ -65,3 +65,6 @@ def test_the_page_offers_it_shows_it_first_and_sends_the_original_words():
         assert 'id="btnImprove" data-act="improve"' in js and "case 'improve-use': return useImproved();" in js
         assert "post('/api/improve', { text })" in js and "e.target.value.trim().length > 280" in js
         assert words in js and "r.by === 'claude'" in js
+        # 12-Nov (Tarek: "موجود فقط فى بداية كل محادثة جديدة"): also in the reply box of an open conversation
+        composer = js[js.index("function renderComposer()"):js.index("function cmoreHtml(")]
+        assert 'class="ibtn imp" id="btnImprove" data-act="improve"' in composer

@@ -1001,3 +1001,8 @@ html { zoom: var(--z); }
 .imp-orig { font-size: var(--fs-sm); color: var(--ink-3); }
 .imp-orig > div { white-space: pre-wrap; margin-top: 6px; padding: 8px 12px; border-radius: var(--r-md); background: var(--surface-2); }
 #modalBody textarea.imp-text { min-height: 300px; height: auto; }
+/* 12-Nov: Improve request in an open conversation (Tarek: "موجود فقط فى بداية كل محادثة جديدة") */
+.ibtn.imp { display: inline-flex; gap: 5px; width: auto; padding-inline: 9px; font-size: var(--fs-sm); font-weight: 600; }
+.ibtn.imp svg { width: 15px; height: 15px; fill: currentColor; stroke: none; }
+.ibtn.imp.suggest { border-color: var(--accent); color: var(--accent); background: var(--teal-tint); }
+.ibtn.imp.busy { opacity: .65; cursor: progress; }
