@@ -1244,10 +1244,13 @@ function renderPulse() {
   if (p.dataset.html !== ph) { p.dataset.html = ph; p.innerHTML = ph; }
 }
 // Companions 2.0 - Multi-visitor choreographic system
-const POSE_SETS = {   // 12-Nov: claude and agy sets drawn by agy from their reference art; hermes, kimi, deepseek pending
+const POSE_SETS = {   // 12-Nov: every agent has a full set (claude, agy by agy; kimi, deepseek, half of hermes by Codex)
   codex: ['work', 'inspect', 'attention', 'deliver'],
   claude: ['work', 'inspect', 'attention', 'deliver'],
   agy: ['work', 'inspect', 'attention', 'deliver'],
+  hermes: ['work', 'inspect', 'attention', 'deliver'],     // work, inspect by agy; attention, deliver by Codex
+  kimi: ['work', 'inspect', 'attention', 'deliver'],       // drawn by Codex (12-Nov)
+  deepseek: ['work', 'inspect', 'attention', 'deliver'],   // drawn by Codex (12-Nov)
 };
 const POSE_SEQUENCES = {
   alert: ['attention', 'inspect', 'attention'],
