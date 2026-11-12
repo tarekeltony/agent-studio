@@ -319,9 +319,12 @@ class Store:
                 pass
         return {"id": eid, "seq": seq}
 
-    def events(self, sid, after=0, limit=5000):
+    def events(self, sid, after=0, limit=None):
+        # 12-Nov: no default cap. A 5000-event default silently cut long conversations (7,306 events) to their oldest
+        # part, so briefs and task state missed the latest messages. Callers that page (the live stream) pass a limit.
         rows = self.meta.execute("SELECT id, seq, ts, type, kind, sender, recipient, round, task_id, msg_type, observed, meta "
-                                 "FROM events WHERE session_id=? AND seq>? ORDER BY seq LIMIT ?", (sid, after, limit)).fetchall()
+                                 "FROM events WHERE session_id=? AND seq>? ORDER BY seq LIMIT ?",
+                                 (sid, after, -1 if limit is None else int(limit))).fetchall()
         out = []
         for r in rows:
             e = dict(id=r[0], seq=r[1], ts=r[2], type=r[3], kind=r[4], sender=r[5], recipient=r[6], round=r[7],

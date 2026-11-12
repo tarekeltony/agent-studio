@@ -49,6 +49,7 @@ MARKERS = {
                                "partial files kept": 'kind="partial file"'},
     "studio/voice.py": {"fast listening": "def listen_smart", "quick acknowledgement": "def quick_ack"},
     "studio/adapters.py": {"visible steps": "--events-full"},
+    "studio/store.py": {"full event history": "def events(self, sid, after=0, limit=None):"},
 }
 FILES = ["studio/daily_backup.py", "tools/restore_backup.py", "studio/autoname.py", "studio/sidechat.py", "studio/references.py", "web/companion-motion.js"]
 
