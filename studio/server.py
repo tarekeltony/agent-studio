@@ -549,7 +549,8 @@ async def create_session(request: Request):
         raise HTTPException(400, "invalid mode or coordinator")
     nat = None
     if d.get("native"):   # 12-Nov: a new "direct" conversation whose first call runs the chosen native item
-        nat = _native_request(d, req)
+        nat = _native_request(d, req, sess={"sensitive": bool(d.get("sensitive")), "settings": d.get("settings") or {},
+                                            "retention": d.get("retention") or ("ephemeral" if d.get("sensitive") else "persist")})
         mode, coord = "direct", nat[0]["agent"]
         d = {**d, "attachments": nat[4]}
     wanted = [a for a in dict.fromkeys([coord, *router.mentions(req)]) if a in config.OPTIONAL_AGENTS]
@@ -1132,7 +1133,7 @@ async def favorite_capability(request: Request):
     return {"favorites": capabilities.set_favorite(cid, bool(d.get("on", True)))}
 
 
-def _native_request(d, text, agent_ok=None):
+def _native_request(d, text, agent_ok=None, sess=None):
     """Resolve {native: {id, args}} -> (item, prompt, allow_mcp, display text, attachments). Refuses (409) an item that
     is not ready (needs setup / not supported); an unverified one runs and stays labelled."""
     n = d.get("native")
@@ -1150,6 +1151,16 @@ def _native_request(d, text, agent_ok=None):
             raise HTTPException(409, why)
     if agent_ok is not None and not agent_ok(it["agent"]):
         raise HTTPException(409, f"{config.AGENT_LABEL[it['agent']]} is not a member of this conversation")
+    if sess and sess.get("sensitive"):
+        # 12-Nov: refuse up front what ask_peer would refuse after the message is already in the conversation
+        lab = config.AGENT_LABEL[it["agent"]]
+        if it["agent"] in config.OPTIONAL_AGENTS:
+            why = config.optional_refusal(it["agent"], True, sess.get("retention") == "ephemeral")
+            if why:
+                raise HTTPException(409, f"{lab} cannot run in this sensitive conversation ({why})")
+        if it["agent"] in ("agy", "hermes", "kimi", "deepseek") and not config.native_auth(sess.get("settings") or {}, it["agent"]):
+            raise HTTPException(409, f"{lab} always keeps its own history, and this sensitive conversation has no history "
+                                     "authorization for it. Allow it in the conversation options, or use Claude or Codex.")
     args = str(n.get("args") if n.get("args") is not None else "").strip()[:20000]
     atts = check_attachments(d.get("attachments"))
     if atts:   # the files go with the command as their paths, in Tarek's own words
@@ -1163,7 +1174,7 @@ def _native_request(d, text, agent_ok=None):
 def _post_native(sid, d, text):
     s = store.session(sid)
     r = mgr.runner(sid)
-    it, prompt, allow, display, atts = _native_request(d, text, agent_ok=lambda a: a in r.members_now())
+    it, prompt, allow, display, atts = _native_request(d, text, agent_ok=lambda a: a in r.members_now(), sess=s)
     if atts:
         b = store.brief(sid)
         nb = {k: v for k, v in b.items() if k != "version"}

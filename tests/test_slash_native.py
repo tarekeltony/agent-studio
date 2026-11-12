@@ -102,7 +102,7 @@ def test_discovery_per_agent_with_native_tokens(home):
     assert by_id("codex:plugin:documents:documents")["status"] == "not_supported"
     assert by_id("agy:skill:agy-art")["token"] == "/agy-art" and by_id("agy:skill:agy-guide")
     tr = by_id("agy:skill:atl:triage")
-    assert tr["status"] == "unverified" and tr["reason_code"] == "agy_plugin_unverified"
+    assert tr["status"] == "ready"      # agy plugin skills: verified live 12-Nov
     assert by_id("agy:skill:atl:listed-only")
     assert by_id("agy:mcp:brave")["reason_code"] == "agy_mcp_all"
     assert by_id("hermes:skill:notes-sync")["token"] == "/notes-sync"
@@ -208,7 +208,7 @@ def test_unverified_items_run_and_stay_labelled(home):
     ts.wait(sid)
     r = c.post(f"/api/sessions/{sid}/messages", json={"text": "/triage BUG-1", "native": {"id": "agy:skill:atl:triage",
                "args": "BUG-1"}}, headers=H)
-    assert r.status_code == 200 and r.json()["native"]["status"] == "unverified"
+    assert r.status_code == 200 and r.json()["native"]["status"] == "ready"   # agy plugin skills: verified 12-Nov
     ts.wait(sid)
     assert _spec_for(sid)[-1]["objective"] == "/triage BUG-1"
 
@@ -241,3 +241,15 @@ def test_screen_has_the_slash_trigger_and_the_native_send_path():
     assert chr(0x2014) not in js[js.index("function slashToken(el)"):]   # no em dash in the new code
     css = (ROOT / "web" / "v3.css").read_text(encoding="utf-8")
     assert ".slash-pop" in css
+
+
+def test_a_sensitive_conversation_refuses_up_front_what_would_fail_later(home, monkeypatch):
+    """12-Nov: agy, Hermes, Kimi and DeepSeek always keep their own history; in a sensitive conversation without a
+    history authorization the call would be refused after the message was recorded. Now the 409 comes first."""
+    from studio import config
+    monkeypatch.setattr(config, "native_auth", lambda settings, agent="agy": "")
+    n = len(server.adapter.specs)
+    r = c.post("/api/sessions", json={"request": "/skill:studio-ping hi", "sensitive": True, "sensitive_authorization": "ok",
+               "native": {"id": "kimi:skill:studio-ping", "args": "hi"}}, headers=H)
+    assert r.status_code == 409 and "history" in r.text
+    assert len(server.adapter.specs) == n

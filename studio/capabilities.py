@@ -64,7 +64,7 @@ NOTES = {   # what each agent supports (shown in the menu's details line)
               "full access; the chosen one is also named for the call.",
     "codex": "Skills run as $name in Codex CLI. MCP: the chosen configured server is switched on for this call only. "
              "Codex plugins and apps are locked off by Agent Studio.",
-    "agy": "Skills run as /name in agy. MCP: all configured servers are on in every Studio call; one cannot be chosen alone.",
+    "agy": "Skills (also plugin skills) run as /name in agy. MCP: all configured servers are on in every Studio call; one cannot be chosen alone.",
     "hermes": "Skills are preloaded with hermes chat -s name. MCP comes from Hermes' own config.",
     "kimi": "Skills run as /skill:name in Kimi Code (verified for AgentStudio/kimi-home/skills and ~/.agents/skills; "
             "~/.kimi-code/skills is unverified). Agent Studio runs Kimi without MCP servers.",
@@ -452,7 +452,8 @@ def discover_agy(R, hidden):
         files = _skill_files(path / "skills", 2)
         names = {f.parent.name for f in files}
         listed = [s for s in (p.get("skills") or []) if isinstance(s, str) and s not in names]
-        sst, scode = (("unverified", "agy_plugin_unverified") if on else ("needs_setup", "plugin_off") if on is False
+        # 12-Nov: verified live with a temporary agy plugin (installed, "/name" ran it, uninstalled)
+        sst, scode = (("ready", "") if on else ("needs_setup", "plugin_off") if on is False
                       else ("unverified", "plugin_list_failed"))
         _skills_from("agy", files, lambda n: f"/{n}", seen, out, hidden, plugin=pname, status=sst, code=scode)
         for s in listed:
