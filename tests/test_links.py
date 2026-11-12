@@ -59,7 +59,7 @@ def test_the_side_character_line_is_not_shown_copied_or_spoken():
     # 12-Nov (Tarek: "انت ملاحظ حاجة ؟"): each reply ended with "تحديث مفيد: ..." repeating its own conclusion
     for f in ("v3.js", "v3en.js"):
         js = (WEB / f).read_text(encoding="utf-8")
-        assert "const COMPANION_LINE = /^[ \t]*\**تحديث مفيد\**[ \t]*:.*$/gmu;" in js
-        assert ".replace(COMPANION_LINE, '').replace(/\n{3,}/g, '\n\n').trim(); }" in js     # shown and copied
-        assert "return String(t || '').replace(COMPANION_LINE, ' ')" in js                    # never read aloud
-        assert "const match = chunk.match(/^\s*تحديث مفيد\s*:\s*(.+)$/u);" in js          # the companion still reads it live
+        assert r"const COMPANION_LINE = /^[ \t]*\**تحديث مفيد\**[ \t]*:.*$/gmu;" in js
+        assert r".replace(COMPANION_LINE, '').replace(/\n{3,}/g, '\n\n').trim(); }" in js     # shown and copied
+        assert "return String(t || '').replace(COMPANION_LINE, ' ')" in js                     # never read aloud
+        assert r"const match = chunk.match(/^\s*تحديث مفيد\s*:\s*(.+)$/u);" in js          # the companion still reads it live
