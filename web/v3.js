@@ -97,9 +97,10 @@ function rich(src) {
   div.querySelectorAll('table').forEach((t) => { t.setAttribute('dir', dirOf(t.textContent)); const w = document.createElement('div'); w.className = 'tbl'; t.replaceWith(w); w.appendChild(t); });
   div.querySelectorAll('pre,code').forEach((c) => c.setAttribute('dir', 'ltr'));
   div.querySelectorAll('a').forEach((a) => {
-    const href = a.getAttribute('href') || '';
+    let href = a.getAttribute('href') || '';
+    if (href.startsWith('#agentpath=')) { try { href = decodeURIComponent(href.slice(11)); } catch (_) { href = ''; } }
     if (href && !/^(https?:|mailto:)/i.test(href)) {   // a file the agent names (./x.md, a full path): open it in the app
-      let name = href.replace(/\\/g, '/').split('/').pop().split(/[?#]/)[0];
+      let name = href.replace(/[`<>]/g, '').replace(/\\/g, '/').split('/').pop().split(/[?#]/)[0];
       try { name = decodeURIComponent(name); } catch (_) {}
       a.setAttribute('href', '#'); a.setAttribute('data-agentfile', name); a.title = 'افتح ' + name; a.classList.add('flink');
       const full = toPath(href);   // 12-Nov: file:///C:/... or C:\... in a markdown link opens that exact file
@@ -119,13 +120,28 @@ const PATH_ONE = /^(?:[A-Za-z]:[\\/]|\.{0,2}[\\/]|~[\\/])?(?:[^\\/:*?"<>|\r\n]+[
 const PATH_IN = /(?:file:\/\/\/?)?[A-Za-z]:[\\/](?:[^\\/\r\n<>:"|?*`]+[\\/])*[^\\/\r\n<>:"|?*`]+?\.[A-Za-z0-9]{1,5}(?![A-Za-z0-9])/gi;
 const FILE_URL = /^file:\/\/\/?[A-Za-z]:[\\/]/i;
 function toPath(t) {
-  let p = String(t || '').trim().replace(/^file:\/\/\/?/i, '');
+  let p = String(t || '').trim().replace(/^[`<]+|[`>]+$/g, '').replace(/^file:\/\/\/?/i, '');
   try { p = decodeURIComponent(p); } catch (_) {}
   return /^[A-Za-z]:[\\/]/.test(p) ? p.replace(/\//g, '\\') : p;
 }
-// a Windows path in plain text is marked as code before formatting, so \_ in it is not eaten as an escape
+// a Windows path in plain text is marked as code before formatting, so \_ in it is not eaten as an escape.
+// 12-Nov (Tarek, screenshot: "حل مشكلة الروابط التي لا تعمل"): never inside a markdown link target such as
+// [PowerPoint](<C:/.../Deck.pptx>) or an <C:/...> address; backticks there broke the link ("not one of this
+// conversation's files")
+// A Windows path as a link target ("C:/..." looks like an unknown "c:" scheme) is dropped by the sanitizer, so it
+// travels as "#agentpath=<encoded path>" and the anchor pass below turns it back into a file link.
+const LINK_TARGET = /^\]\(<?([^>)\n]*)>?\)$/;
+function safeTarget(part) {
+  const m = part.match(LINK_TARGET), p = m ? toPath(m[1]) : '';
+  return /^[A-Za-z]:\\/.test(p) ? '](#agentpath=' + encodeURIComponent(p) + ')' : part;
+}
 function protectPaths(src) {
-  return String(src || '').split(/(```[\s\S]*?```|`[^`\n]*`)/).map((part, i) => (i % 2 ? part : part.replace(PATH_IN, (m) => '`' + m + '`'))).join('');
+  return String(src || '').split(/(```[\s\S]*?```|`[^`\n]*`|\]\(<[^>\n]*>\)|\]\([^)\n]*\)|<(?:file:\/\/\/?)?[A-Za-z]:[\\/][^>\n]*>)/i).map((part, i) => {
+    if (!(i % 2)) return part.replace(PATH_IN, (m) => '`' + m + '`');
+    if (part.startsWith('](')) return safeTarget(part);
+    if (part.startsWith('<')) { const p = toPath(part); return '[' + p.split('\\').pop() + '](#agentpath=' + encodeURIComponent(p) + ')'; }
+    return part;
+  }).join('');
 }
 function fileLink(path) {
   path = toPath(path);

@@ -61,3 +61,31 @@ def test_file_addresses_and_forward_slash_paths_are_links_too():
         js = (WEB / f).read_text(encoding="utf-8")
         assert "const FILE_URL = /^file:" in js and "function toPath(t)" in js and "path = toPath(path);" in js
         assert "const full = toPath(href);" in js                          # markdown links to file:/// too
+
+
+def test_a_markdown_link_to_a_full_path_is_not_broken_by_path_protection():
+    """12-Nov (Tarek, screenshot: "حل مشكلة الروابط التي لا تعمل"): Codex wrote [PowerPoint](<C:/.../Deck.pptx>); the path
+    inside the link target got wrapped in backticks, so the click said the file is not in the conversation."""
+    import json as _json
+    import shutil
+    import subprocess
+    if not shutil.which("node"):
+        import pytest
+        pytest.skip("node not installed")
+    js = (WEB / "v3.js").read_text(encoding="utf-8")
+    start = js.index("const PATH_IN =")
+    end = js.index("function fileLink(")
+    target = "C:/Users/T/AppData/Local/AgentStudio/data/native/s1/codex/Operations_Deck_EN.pptx"
+    src = (f"[تحميل PowerPoint](<{target}>) | [PDF]({target[:-4]}pdf) and plain C:/Users/T/notes/a_b.md "
+           f"and <{target}>")
+    prog = js[start:end] + f"\nconsole.log(JSON.stringify([protectPaths({_json.dumps(src)}), toPath('`' + {_json.dumps(target)} + '`')]));"
+    out = subprocess.run(["node", "-e", prog], capture_output=True, text=True, encoding="utf-8", check=True).stdout
+    protected, path = _json.loads(out)
+    from urllib.parse import quote
+    win = target.replace("/", "\\")
+    # link targets travel as #agentpath=<encoded> (the sanitizer drops a "C:" href); none is wrapped in backticks
+    assert f"](#agentpath={quote(win, safe='')})" in protected
+    assert f"](#agentpath={quote(win[:-4] + 'pdf', safe='')})" in protected
+    assert f"[Operations_Deck_EN.pptx](#agentpath=" in protected and "`" + target not in protected
+    assert "`C:/Users/T/notes/a_b.md`" in protected          # a plain-text path is still protected
+    assert path == target.replace("/", "\\")                    # a stray backtick never reaches the file name
