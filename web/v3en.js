@@ -184,6 +184,7 @@ async function loadSessions() {
   S.seenList = true;
   loadInbox();
   renderHomeLists(); renderRailState();
+  checkOutsideNews();
 }
 async function loadHealth() {
   try { S.health = await api('/api/health'); } catch (_) {}
@@ -1224,23 +1225,82 @@ function renderPulse() {
   const ph = `${pills}<span class="sp"></span>${C.chs.length > 2 ? `<span class="filters" role="group" aria-label="Show">${f('all', 'Everyone', null)}${f('dec', 'Decisions', counts.dec)}${f('fr', 'Disagreements and failures', counts.fr)}${f('files', 'Files', counts.files)}</span>` : ''}${C.chs.length > 2 ? `<select class="only-sm chapjump" id="chapJump" aria-label="Go to chapter"><option value="">Chapters</option>${C.chs.map((c) => `<option value="${esc(c.key)}">${c.n}. ${esc(excerpt((c.user && c.user.text) || '', 40))}</option>`).join('')}</select>` : ''}`;
   if (p.dataset.html !== ph) { p.dataset.html = ph; p.innerHTML = ph; }
 }
-// Transient, per-chat presentation of existing session events.
-const COMPANION = { card: null, live: new Map(), shown: 0, closed: false, open: false, tip: false };
-const COMPANION_LABEL = {
-  progress: 'Important update', discovery: 'New file ready to review',
-  attention: 'Needs your decision', done: 'Result ready', partial: 'Result with open points',
-  stopped: 'Work stopped', failed: 'Work did not finish',
+// Companions 2.0 - Multi-visitor choreographic system
+const POSE_SETS = {   // 12-Nov: claude and agy sets drawn by agy from their reference art; hermes, kimi, deepseek pending
+  codex: ['work', 'inspect', 'attention', 'deliver'],
+  claude: ['work', 'inspect', 'attention', 'deliver'],
+  agy: ['work', 'inspect', 'attention', 'deliver'],
 };
+const POSE_SEQUENCES = {
+  alert: ['attention', 'inspect', 'attention'],
+  trick: ['inspect', 'deliver', 'work'],
+  task: ['attention', 'work', 'deliver'],
+  summary: ['work', 'inspect', 'deliver'],
+};
+const KIND_LABELS = {
+  alert: 'Alert',
+  trick: 'Tip',
+  task: 'Add task',
+  summary: 'Summary',
+};
+
+// Dismissed events survive page reload (localStorage wrapped in try/catch)
+const DISMISSED_KEY = 'as2.dismissed_companions';
+function getDismissedEvents() {
+  try {
+    const raw = localStorage.getItem(DISMISSED_KEY);
+    return raw ? new Set(JSON.parse(raw)) : new Set();
+  } catch (_) {
+    return new Set();
+  }
+}
+function saveDismissedEvent(id) {
+  if (!id) return;
+  try {
+    const set = getDismissedEvents();
+    set.add(String(id));
+    const arr = Array.from(set).slice(-500);
+    localStorage.setItem(DISMISSED_KEY, JSON.stringify(arr));
+  } catch (_) {}
+}
+function isDismissedEvent(id) {
+  if (!id) return false;
+  try {
+    return getDismissedEvents().has(String(id));
+  } catch (_) {
+    return false;
+  }
+}
+
+// Active visitors and overflow queue
+const VISITORS = {
+  active: [],
+  queue: [],
+  live: new Map(),
+  openCompact: false,
+  tipOpen: new Set(),
+};
+let visitorSeq = 0;
+
 function resetCompanion() {
-  COMPANION.live.clear();
-  Object.assign(COMPANION, { card: null, shown: 0, closed: false, open: false, tip: false });
+  for (const v of VISITORS.active) {
+    if (v.timer) { clearInterval(v.timer); v.timer = null; }
+    if (v.travelTimer) { clearTimeout(v.travelTimer); v.travelTimer = null; }
+  }
+  VISITORS.active = [];
+  VISITORS.queue = [];
+  VISITORS.live.clear();
+  VISITORS.openCompact = false;
+  VISITORS.tipOpen.clear();
   renderCompanion();
 }
+
 function egyptianCompanionLine(value) {
   if (typeof value !== 'string') return '';
   const line = noteLine(value);
   return /[\u0621-\u064a]{2}.*[\u0621-\u064a]{2}/u.test(line) && line.length <= 160 ? line : '';
 }
+
 function companionSummary(reply, outcome) {
   const text = egyptianCompanionLine(reply?.body?.peer_result?.studio_takeaway);
   if (text) return text;
@@ -1251,6 +1311,7 @@ function companionSummary(reply, outcome) {
   if (outcome?.status === 'verified' && LABEL[reviewer]) return `The result passed an independent review by ${LABEL[reviewer]}.`;
   return '';
 }
+
 function companionTestResult(e) {
   const m = e.meta || {};
   const started = S.events.findLast((x) => x.type === 'tool.started' && x.task_id === e.task_id && x.meta?.tool_id === m.tool_id);
@@ -1264,10 +1325,11 @@ function companionTestResult(e) {
   if (Number(passed) > 0) return `All tests that ran passed (${passed}).`;
   return m.exit_code === 0 ? 'The test command finished successfully.' : '';
 }
+
 function companionLiveLine(e) {
   if (!e.task_id || !e.body?.text) return '';
-  const chunks = ((COMPANION.live.get(e.task_id) || '') + e.body.text).split('\n');
-  COMPANION.live.set(e.task_id, chunks.pop().slice(-640));
+  const chunks = ((VISITORS.live.get(e.task_id) || '') + e.body.text).split('\n');
+  VISITORS.live.set(e.task_id, chunks.pop().slice(-640));
   for (const chunk of chunks.reverse()) {
     const match = chunk.match(/^\s*تحديث مفيد\s*:\s*(.+)$/u);
     const line = egyptianCompanionLine(match?.[1]);
@@ -1275,168 +1337,771 @@ function companionLiveLine(e) {
   }
   return '';
 }
+
 function refreshCompanionText(e) {
-  const card = COMPANION.card;
-  if (!card?.final || (card.source !== e.seq && card.jump !== e.seq)) return;
-  if (card.currentFinal && e.type === 'final.result' && e.body?.outcome?.final_artifact) card.artifact = e.body.outcome.final_artifact;
-  const reply = e.type === 'agent.message' ? e : S.events.find((x) => x.seq === card.jump);
-  card.text ||= companionSummary(reply, card.currentFinal ? e.body?.outcome : null);
-  card.tip ||= egyptianCompanionLine(reply?.body?.peer_result?.studio_tip);
-  renderCompanion();
+  let changed = false;
+  for (const v of VISITORS.active) {
+    if (v.jump === e.seq || v.source === e.seq) {
+      if (v.final && e.type === 'final.result' && e.body?.outcome?.final_artifact) {
+        v.artifact = e.body.outcome.final_artifact;
+      }
+      const reply = e.type === 'agent.message' ? e : S.events.find((x) => x.seq === v.jump);
+      v.text = v.text || companionSummary(reply, v.final ? e.body?.outcome : null);
+      v.tip = v.tip || egyptianCompanionLine(reply?.body?.peer_result?.studio_tip);
+      changed = true;
+    }
+  }
+  if (changed) renderCompanion();
 }
-function showCompanion(card) {
-  const current = COMPANION.card;
-  if (!AV_PIC.has(card.agent) || (current && current.priority > card.priority)) return;
-  if (card.priority === 1 && (Date.now() - COMPANION.shown < 25000 || current?.text === card.text)) return;
-  if (COMPANION.closed || document.hidden || S.view !== 'session') card.quiet = true;
-  if (document.hidden || S.view !== 'session') COMPANION.open = false;
-  COMPANION.card = card;
-  COMPANION.shown = Date.now();
-  COMPANION.tip = false;
-  if (!card.restoring) renderCompanion();
+
+function getPoseImageUrl(agent, pose) {
+  if (POSE_SETS[agent] && POSE_SETS[agent].includes(pose)) {
+    return `/static/myth-${agent}-${pose}.png`;
+  }
+  return `/static/myth-${agent}.png`;
 }
-function restoreCompanion() {
-  const lastAsk = S.events.findLast((event) => event.type === 'user.message' && event.msg_type !== 'note')?.seq || 0;
-  const sources = new Set(['artifact.created', 'decision.needed', 'confirmation.required',
-    'team.decision.taken', 'confirmation.given', 'final.result', 'control.stopped']);
-  for (const event of S.events) {
-    if (event.seq > lastAsk && sources.has(event.type)) companionEvent(event, true);
+
+function startPoseTimer(v) {
+  if (v.timer) { clearInterval(v.timer); v.timer = null; }
+  if (!POSE_SETS[v.agent]) return;
+  const seq = POSE_SEQUENCES[v.kind] || ['work', 'inspect', 'deliver'];
+  if (!seq || seq.length <= 1) return;
+
+  const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (reduced) return;
+
+  v.timer = setInterval(() => {
+    if (document.hidden) return;
+    v.poseIndex = (v.poseIndex + 1) % seq.length;
+    const pose = seq[v.poseIndex];
+    const url = getPoseImageUrl(v.agent, pose);
+    const el = $('visitor-' + v.id);
+    if (!el) return;
+    const front = el.querySelector('.pose-front');
+    const back = el.querySelector('.pose-back');
+    if (front && back) {
+      back.src = front.src;
+      front.style.opacity = '0';
+      front.src = url;
+      requestAnimationFrame(() => {
+        front.style.opacity = '1';
+      });
+    }
+  }, 2000);
+}
+
+function boxesOverlap(x1, y1, w1, h1, x2, y2, w2, h2) {
+  return !(x1 + w1 <= x2 || x2 + w2 <= x1 || y1 + h1 <= y2 || y2 + h2 <= y1);
+}
+
+function computeGutters() {
+  const conv = $('conv') || document.querySelector('.conv');
+  const inner = $('inner') || document.querySelector('.conv-inner');
+  const convRect = conv ? conv.getBoundingClientRect() : { left: 0, right: window.innerWidth, top: 50, bottom: window.innerHeight - 80 };
+  const innerRect = inner ? inner.getBoundingClientRect() : { left: window.innerWidth * 0.25, right: window.innerWidth * 0.75, top: convRect.top, bottom: convRect.bottom };
+  const topEl = $('top') || document.querySelector('.top') || document.querySelector('header');
+  const topRect = topEl ? topEl.getBoundingClientRect() : { bottom: 50 };
+  const composerEl = $('composerWrap') || $('composer') || document.querySelector('.composer');
+  const composerRect = composerEl ? composerEl.getBoundingClientRect() : { top: window.innerHeight - 80 };
+
+  const minY = Math.max(convRect.top + 8, topRect.bottom + 8, 64);
+  const maxY = Math.min(convRect.bottom - 16, composerRect.top - 16, window.innerHeight - 80);
+
+  // Free space strictly inside conversation pane, outside reading column (#inner)
+  const leftMin = convRect.left + 6;
+  const leftMax = innerRect.left - 6;
+  const leftWidth = Math.max(0, leftMax - leftMin);
+
+  const rightMin = innerRect.right + 6;
+  const rightMax = convRect.right - 6;
+  const rightWidth = Math.max(0, rightMax - rightMin);
+
+  return {
+    convRect,
+    innerRect,
+    minY,
+    maxY,
+    left: { min: leftMin, max: leftMax, width: leftWidth },
+    right: { min: rightMin, max: rightMax, width: rightWidth },
+  };
+}
+
+function getSideCardWidth(side, gutters) {
+  const g = side === 'left' ? gutters.left : gutters.right;
+  if (g.width < 150) {
+    return Math.max(120, g.width);
+  }
+  return Math.max(160, Math.min(220, g.width));
+}
+
+function layoutActiveVisitors() {
+  const isNarrow = SMALL.matches || window.innerWidth < 900;
+  if (isNarrow) return;
+  const gutters = computeGutters();
+  const isRtl = document.documentElement.dir === 'rtl';
+  const estH = 280;
+  const items = VISITORS.active.slice(0, 3);
+  if (!items.length) return;
+
+  // When 2 visitors exist: strictly assign one to each side (no stacking on one side)
+  if (items.length === 2) {
+    const v0Side = isRtl ? 'right' : 'left';
+    const v1Side = isRtl ? 'left' : 'right';
+    if (!items[0].side || items[0].side === items[1].side) {
+      items[0].side = v0Side;
+      items[1].side = v1Side;
+    }
+  } else if (items.length === 1 && !items[0].side) {
+    items[0].side = isRtl ? 'right' : 'left';
+  } else if (items.length === 3) {
+    const primarySide = isRtl ? 'right' : 'left';
+    const secondarySide = isRtl ? 'left' : 'right';
+    if (!items[0].side) items[0].side = primarySide;
+    if (!items[1].side) items[1].side = secondarySide;
+    if (!items[2].side) items[2].side = primarySide;
+  }
+
+  const sideSlots = { left: 0, right: 0 };
+  for (const v of items) {
+    const side = v.side || (isRtl ? 'right' : 'left');
+    v.side = side;
+    v.w = getSideCardWidth(side, gutters);
+    v.h = estH;
+
+    let targetX = side === 'left' ? Math.round(gutters.left.max - v.w) : Math.round(gutters.right.min);
+    if (side === 'left' && targetX < gutters.left.min) targetX = Math.round(gutters.left.min);
+    if (side === 'right' && targetX + v.w > gutters.right.max) targetX = Math.round(gutters.right.max - v.w);
+    v.x = targetX;
+
+    if (v.y == null) {
+      const slot = sideSlots[side]++;
+      const variance = ((v.agent.charCodeAt(0) || 0) * 17) % 35;
+      let targetY = gutters.minY + 10 + slot * (estH + 24) + variance;
+      if (targetY + estH > gutters.maxY) {
+        targetY = Math.max(gutters.minY + 8, gutters.maxY - estH);
+      }
+      v.y = targetY;
+    } else {
+      sideSlots[side]++;
+      v.y = Math.max(gutters.minY + 6, Math.min(gutters.maxY - estH, v.y));
+    }
+  }
+
+  // Ensure no vertical overlap if two visitors share a side
+  for (const side of ['left', 'right']) {
+    const onSide = items.filter((v) => v.side === side);
+    if (onSide.length === 2) {
+      const [first, second] = onSide[0].y <= onSide[1].y ? [onSide[0], onSide[1]] : [onSide[1], onSide[0]];
+      if (second.y < first.y + first.h + 16) {
+        first.y = gutters.minY + 8;
+        second.y = Math.min(gutters.maxY - second.h - 8, first.y + first.h + 20);
+      }
+    }
+  }
+}
+
+function scheduleVisitorTravel(v) {
+  if (v.travelTimer) {
+    clearTimeout(v.travelTimer);
+    v.travelTimer = null;
+  }
+  const isNarrow = SMALL.matches || window.innerWidth < 900;
+  if (isNarrow) return;
+  const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (reduced) return;
+
+  // Travel every 5 to 9 seconds
+  const delay = 5000 + Math.floor(Math.random() * 4000);
+  v.travelTimer = setTimeout(() => {
+    travelVisitor(v);
+  }, delay);
+}
+
+function travelVisitor(v) {
+  if (!VISITORS.active.includes(v)) return;
+  if (document.hidden) {
+    scheduleVisitorTravel(v);
+    return;
+  }
+  const isNarrow = SMALL.matches || window.innerWidth < 900;
+  if (isNarrow) return;
+
+  const gutters = computeGutters();
+  const estH = 280;
+  const availH = gutters.maxY - gutters.minY;
+  if (availH < estH) {
+    scheduleVisitorTravel(v);
+    return;
+  }
+
+  const otherBoxes = VISITORS.active
+    .filter((u) => u.id !== v.id && u.x != null && u.y != null)
+    .map((u) => ({
+      x: u.x,
+      y: u.y,
+      w: u.w || 164,
+      h: u.h || estH,
+      side: u.side,
+    }));
+
+  const candidateSides = ['left', 'right'].filter((s) => gutters[s].width >= 120);
+  if (!candidateSides.length) {
+    scheduleVisitorTravel(v);
+    return;
+  }
+
+  const otherSide = v.side === 'left' ? 'right' : 'left';
+  const sidesToTry = candidateSides.includes(otherSide) ? [otherSide, v.side] : [v.side];
+  const spots = [];
+
+  for (const s of sidesToTry) {
+    const w = getSideCardWidth(s, gutters);
+    let x = s === 'left' ? Math.round(gutters.left.max - w) : Math.round(gutters.right.min);
+    if (s === 'left' && x < gutters.left.min) x = Math.round(gutters.left.min);
+    if (s === 'right' && x + w > gutters.right.max) x = Math.round(gutters.right.max - w);
+
+    const step = Math.max(35, Math.floor((availH - estH) / 4));
+    for (let y = gutters.minY + 8; y <= gutters.maxY - estH; y += step) {
+      const collides = otherBoxes.some((b) => boxesOverlap(x, y, w, estH, b.x, b.y, b.w, b.h + 16));
+      if (!collides) {
+        const dist = Math.hypot(x - (v.x || 0), y - (v.y || 0));
+        spots.push({ side: s, x, y, w, h: estH, dist });
+      }
+    }
+  }
+
+  if (!spots.length) {
+    scheduleVisitorTravel(v);
+    return;
+  }
+
+  const moving = spots.filter((sp) => sp.dist > 50);
+  const chosen = (moving.length ? moving : spots)[Math.floor(Math.random() * (moving.length ? moving.length : spots.length))];
+
+  v.x = chosen.x;
+  v.y = chosen.y;
+  v.w = chosen.w;
+  v.h = chosen.h;
+  v.side = chosen.side;
+
+  const el = $('visitor-' + v.id);
+  if (el) {
+    el.classList.add('travelling');
+    const isFlyer = v.agent === 'agy' || v.agent === 'deepseek';
+    el.classList.toggle('flyer', isFlyer);
+    el.classList.toggle('walker', !isFlyer);
+    el.classList.toggle('side-left', v.side === 'left');
+    el.classList.toggle('side-right', v.side === 'right');
+    el.style.setProperty('--visitor-x', `${v.x}px`);
+    el.style.setProperty('--visitor-y', `${v.y}px`);
+    el.style.setProperty('--visitor-width', `${v.w}px`);
+
+    setTimeout(() => {
+      if (!VISITORS.active.includes(v)) return;
+      const curEl = $('visitor-' + v.id);
+      if (curEl) {
+        curEl.classList.remove('travelling');
+        if (!POSE_SETS[v.agent]) {
+          const art = curEl.querySelector('.companion-art');
+          if (art && !document.hidden) animateCompanion(art, v.agent);
+        }
+      }
+      scheduleVisitorTravel(v);
+    }, 1450);
+  } else {
+    scheduleVisitorTravel(v);
+  }
+}
+
+function addVisitor(card) {
+  if (!AV_PIC.has(card.agent)) return;
+  if (isDismissedEvent(card.eventId)) return;
+  if (S.appSt?.ui_companions === false) return;
+
+  // Rule: At most 1 card per agent at any time
+  const existingActive = VISITORS.active.find((v) => v.agent === card.agent);
+  if (existingActive) {
+    existingActive.eventId = card.eventId;
+    existingActive.kind = card.kind;
+    if (card.text) existingActive.text = card.text;
+    if (card.tip) existingActive.tip = card.tip;
+    if (card.artifact) existingActive.artifact = card.artifact;
+    if (card.jump) existingActive.jump = card.jump;
+    if (card.dock != null) existingActive.dock = card.dock;
+    if (card.team != null) existingActive.team = card.team;
+    if (card.final != null) existingActive.final = card.final;
+    if (card.outsideSessionId) existingActive.outsideSessionId = card.outsideSessionId;
+    if (card.outsideTitle) existingActive.outsideTitle = card.outsideTitle;
+    if (card.origin) existingActive.origin = card.origin;
+    existingActive.poseIndex = 0;
+    startPoseTimer(existingActive);
+    renderCompanion();
+    return;
+  }
+
+  const existingQueued = VISITORS.queue.find((v) => v.agent === card.agent);
+  if (existingQueued) {
+    Object.assign(existingQueued, card);
+    return;
+  }
+
+  const visitor = {
+    id: ++visitorSeq,
+    poseIndex: 0,
+    timer: null,
+    travelTimer: null,
+    created: Date.now(),
+    ...card,
+  };
+
+  const isNarrow = SMALL.matches || window.innerWidth < 900;
+  const maxActive = isNarrow ? 1 : 3;
+
+  if (VISITORS.active.length < maxActive) {
+    VISITORS.active.push(visitor);
+    startPoseTimer(visitor);
+    scheduleVisitorTravel(visitor);
+  } else {
+    VISITORS.queue.push(visitor);
   }
   renderCompanion();
 }
+
+function dismissVisitor(id, saveDismissal = true) {
+  const nId = Number(id);
+  const idx = VISITORS.active.findIndex((v) => v.id === nId);
+  if (idx === -1) return;
+  const v = VISITORS.active[idx];
+  if (saveDismissal && v.eventId) {
+    saveDismissedEvent(v.eventId);
+  }
+  if (v.timer) {
+    clearInterval(v.timer);
+    v.timer = null;
+  }
+  if (v.travelTimer) {
+    clearTimeout(v.travelTimer);
+    v.travelTimer = null;
+  }
+
+  const el = $('visitor-' + v.id);
+  if (el) {
+    el.classList.add('leaving');
+    setTimeout(() => {
+      el.remove();
+      VISITORS.active = VISITORS.active.filter((x) => x.id !== nId);
+      promoteFromQueue();
+      renderCompanion();
+    }, 280);
+  } else {
+    VISITORS.active = VISITORS.active.filter((x) => x.id !== nId);
+    promoteFromQueue();
+    renderCompanion();
+  }
+}
+
+function promoteFromQueue() {
+  const isNarrow = SMALL.matches || window.innerWidth < 900;
+  const maxActive = isNarrow ? 1 : 3;
+  while (VISITORS.active.length < maxActive && VISITORS.queue.length > 0) {
+    const next = VISITORS.queue.shift();
+    if (!isDismissedEvent(next.eventId) && !VISITORS.active.some((x) => x.agent === next.agent)) {
+      VISITORS.active.push(next);
+      startPoseTimer(next);
+      scheduleVisitorTravel(next);
+      break;
+    }
+  }
+}
+
+function restoreCompanion() {
+  const lastAsk = S.events.findLast((event) => event.type === 'user.message' && event.msg_type !== 'note')?.seq || 0;
+  const sources = new Set([
+    'artifact.created', 'decision.needed', 'confirmation.required',
+    'team.decision.taken', 'confirmation.given', 'final.result', 'control.stopped', 'proposal.created',
+  ]);
+  for (const event of S.events) {
+    if (event.seq > lastAsk && sources.has(event.type)) {
+      companionEvent(event, true);
+    }
+  }
+  checkOutsideNews();
+  renderCompanion();
+}
+
 function companionEvent(e, restoring = false) {
-  if (e.type === 'user.message' && e.msg_type !== 'note') { resetCompanion(); return; }
+  if (e.type === 'user.message' && e.msg_type !== 'note') {
+    resetCompanion();
+    return;
+  }
   if (S.appSt?.ui_companions === false) return;
-  // Retain background deliveries as an optional recap rather than replaying their arrival.
-  const quiet = restoring || document.hidden || S.view !== 'session' || (e.ts && Date.now() - e.ts * 1000 > 20000);
+
   const m = e.meta || {};
   const agent = [e.sender, m.agent, m.owner, S.sess?.coordinator].find((a) => AV_PIC.has(a));
   if (!agent) return;
-  const card = { agent, source: e.seq, priority: 1, quiet, restoring };
+
+  const base = { agent, source: e.seq, restoring };
+
   if (e.type === 'output.chunk' || e.type === 'tool.completed') {
     const text = e.type === 'output.chunk' ? companionLiveLine(e) : companionTestResult(e);
-    if (text) showCompanion({ ...card, kind: 'progress', text });
+    if (text) {
+      const isFail = /فشلت|وقف بخطأ/u.test(text);
+      const kind = isFail ? 'alert' : 'summary';
+      const eventId = `${S.sid}:${e.task_id || e.seq}:${kind}`;
+      addVisitor({ ...base, kind, eventId, text, priority: isFail ? 4 : 1 });
+    }
   } else if (e.type === 'artifact.created' && m.artifact_id && m.name !== 'final_result.md') {
-    showCompanion({ ...card, kind: 'discovery', priority: 2, artifact: m.artifact_id, text: m.name });
+    const kind = 'trick';
+    const eventId = `${S.sid}:${m.artifact_id}:${kind}`;
+    addVisitor({
+      ...base,
+      kind,
+      eventId,
+      priority: 2,
+      artifact: m.artifact_id,
+      text: `New file to review: ${m.name}`,
+    });
   } else if (e.type === 'decision.needed' || e.type === 'confirmation.required') {
     const source = [...S.events].reverse().find((x) => x.type === 'agent.message' && x.task_id && x.task_id === e.task_id);
-    showCompanion({ ...card, kind: 'attention', priority: 4, jump: source?.seq, team: !!m.team, dock: e.type === 'confirmation.required',
-      text: egyptianCompanionLine(m.text) || (m.planned_calls ? `The plan needs ${m.planned_calls} calls. Decide whether to start.` : '') });
+    const kind = 'alert';
+    const eventId = `${S.sid}:${e.seq}:${kind}`;
+    const text = egyptianCompanionLine(m.text) || (m.planned_calls ? `The plan needs ${m.planned_calls} calls. Decide whether to start.` : 'Needs your decision to continue.');
+    addVisitor({
+      ...base,
+      kind,
+      eventId,
+      priority: 4,
+      jump: source?.seq,
+      team: !!m.team,
+      dock: e.type === 'confirmation.required',
+      text,
+    });
   } else if (e.type === 'team.decision.taken' || e.type === 'confirmation.given') {
-    if (COMPANION.card?.kind === 'attention') resetCompanion();
+    const alertVisitor = VISITORS.active.find((v) => v.kind === 'alert' && v.agent === agent);
+    if (alertVisitor) dismissVisitor(alertVisitor.id, true);
+  } else if (e.type === 'proposal.created') {
+    const kind = 'task';
+    const eventId = `${S.sid}:${e.seq}:${kind}`;
+    const text = m.title || m.text || 'A proposed next step is waiting for your decision.';
+    addVisitor({
+      ...base,
+      kind,
+      eventId,
+      priority: 3,
+      dock: true,
+      text,
+    });
   } else if (e.type === 'final.result' || e.type === 'control.stopped') {
-    COMPANION.live.clear();
+    VISITORS.live.clear();
     const o = e.body?.outcome || {};
     const status = m.status || o.status;
     const lastAsk = S.events.findLast((x) => x.type === 'user.message' && x.msg_type !== 'note')?.seq || 0;
-    const exact = S.events.findLast((x) => x.type === 'agent.message' && x.seq > lastAsk
-      && m.final_task && x.task_id === m.final_task);
-    // In follow-ups the session outcome can still point to the original answer.
-    const reply = exact || S.events.findLast((x) => x.type === 'agent.message' && x.seq > lastAsk
-      && ['completed', 'partial'].includes(x.meta?.status));
+    const exact = S.events.findLast((x) => x.type === 'agent.message' && x.seq > lastAsk && m.final_task && x.task_id === m.final_task);
+    const reply = exact || S.events.findLast((x) => x.type === 'agent.message' && x.seq > lastAsk && ['completed', 'partial'].includes(x.meta?.status));
     const currentFinal = !!exact || !m.final_task;
-    const artifact = currentFinal ? o.final_artifact
-      : reply && S.events.findLast((x) => x.type === 'artifact.created' && x.seq > lastAsk
-        && x.task_id === reply.task_id)?.meta?.artifact_id;
-    const kind = e.type === 'control.stopped' || status === 'cancelled' ? 'stopped'
-      : ['verified', 'completed_unverified'].includes(status) ? 'done'
-        : ['partial', 'checked_with_gaps'].includes(status) ? 'partial' : 'failed';
-    const stoppedTask = kind === 'stopped' && S.events.findLast((x) => x.seq > lastAsk && x.type === 'task.cancelled');
-    const stoppedAgent = AV_PIC.has(stoppedTask?.meta?.agent) ? stoppedTask.meta.agent : null;
-    const savedReplies = kind === 'stopped' ? S.events.filter((x) => x.seq > lastAsk && x.type === 'agent.message'
-      && x.meta?.status === 'completed').length : 0;
-    showCompanion({ ...card, kind, priority: kind === 'stopped' ? 5 : 3, agent: stoppedAgent || o.final_agent || reply?.sender || agent,
-      artifact: kind === 'stopped' ? null : artifact, jump: ['done', 'partial', 'stopped'].includes(kind) ? reply?.seq : null,
-      final: e.type === 'final.result' && ['done', 'partial'].includes(kind), currentFinal,
-      text: ['done', 'partial'].includes(kind) ? companionSummary(reply, currentFinal ? o : null)
-        : savedReplies ? `Replies saved before the stop (${savedReplies}).` : '',
-      tip: kind === 'done' ? egyptianCompanionLine(reply?.body?.peer_result?.studio_tip) : '' });
+    const artifact = currentFinal ? o.final_artifact : reply && S.events.findLast((x) => x.type === 'artifact.created' && x.seq > lastAsk && x.task_id === reply.task_id)?.meta?.artifact_id;
+    const isStopped = e.type === 'control.stopped' || status === 'cancelled';
+    const isFailed = ['failed', 'blocked', 'timeout'].includes(status);
+    const kind = isStopped || isFailed ? 'alert' : 'summary';
+    const tip = egyptianCompanionLine(reply?.body?.peer_result?.studio_tip);
+
+    const eventId = `${S.sid}:${e.seq}:${kind}`;
+    let text = '';
+    if (isStopped) {
+      const savedReplies = S.events.filter((x) => x.seq > lastAsk && x.type === 'agent.message' && x.meta?.status === 'completed').length;
+      text = savedReplies ? `Replies saved before the stop (${savedReplies}).` : 'Work stopped.';
+    } else if (isFailed) {
+      text = 'The work did not finish or hit a problem. Open the activity to see why.';
+    } else {
+      text = companionSummary(reply, currentFinal ? o : null) || 'The final answer is ready to review.';
+    }
+
+    addVisitor({
+      ...base,
+      kind,
+      eventId,
+      priority: isStopped ? 5 : 3,
+      agent: o.final_agent || reply?.sender || agent,
+      artifact: isStopped ? null : artifact,
+      jump: reply?.seq || null,
+      final: e.type === 'final.result',
+      currentFinal,
+      text,
+      tip,
+    });
+
+    if (tip && !isDismissedEvent(`${S.sid}:${e.seq}:trick`)) {
+      addVisitor({
+        ...base,
+        kind: 'trick',
+        eventId: `${S.sid}:${e.seq}:trick`,
+        priority: 2,
+        agent: o.final_agent || reply?.sender || agent,
+        text: tip,
+        tip,
+      });
+    }
   }
 }
+
+// Check other sessions on the page for unread or decision-needed news
+function checkOutsideNews() {
+  if (S.appSt?.ui_companions === false || !Array.isArray(S.sessions)) return;
+  for (const s of S.sessions) {
+    if (s.id === S.sid) continue;
+    const cleanTtl = cleanTitle(s.title || 'Another conversation');
+    const agent = s.coordinator && AV_PIC.has(s.coordinator) ? s.coordinator : 'claude';
+
+    if (s.status === 'awaiting_confirmation') {
+      const eventId = `ext:${s.id}:awaiting:${s.updated || s.created}`;
+      if (!isDismissedEvent(eventId)) {
+        addVisitor({
+          agent,
+          kind: 'alert',
+          eventId,
+          outsideSessionId: s.id,
+          outsideTitle: cleanTtl,
+          origin: cleanTtl,
+          text: 'Waiting for your decision or confirmation to start.',
+          priority: 4,
+        });
+      }
+    } else if (s.status === 'failed' || s.status === 'blocked') {
+      const eventId = `ext:${s.id}:failed:${s.updated || s.created}`;
+      if (!isDismissedEvent(eventId)) {
+        addVisitor({
+          agent,
+          kind: 'alert',
+          eventId,
+          outsideSessionId: s.id,
+          outsideTitle: cleanTtl,
+          origin: cleanTtl,
+          text: 'Work in this conversation stopped or hit a problem.',
+          priority: 3,
+        });
+      }
+    } else if ((s.proposals || []).some((p) => p.status === 'proposed')) {
+      const eventId = `ext:${s.id}:prop:${s.updated || s.created}`;
+      if (!isDismissedEvent(eventId)) {
+        addVisitor({
+          agent,
+          kind: 'task',
+          eventId,
+          outsideSessionId: s.id,
+          outsideTitle: cleanTtl,
+          origin: cleanTtl,
+          text: 'A proposed next step is waiting for your decision.',
+          priority: 3,
+        });
+      }
+    } else if (['verified', 'completed_unverified'].includes(s.status)) {
+      const eventId = `ext:${s.id}:done:${s.updated || s.created}`;
+      const isRecent = s.updated && (Date.now() / 1000 - s.updated) < 900;
+      if (isRecent && !isDismissedEvent(eventId)) {
+        addVisitor({
+          agent: s.outcome?.final_agent || agent,
+          kind: 'summary',
+          eventId,
+          outsideSessionId: s.id,
+          outsideTitle: cleanTtl,
+          origin: cleanTtl,
+          text: 'The final answer is ready to review.',
+          priority: 2,
+        });
+      }
+    }
+  }
+}
+
 function renderCompanion() {
-  const pane = $('companion'), peek = $('companionPeek'), card = COMPANION.card;
+  const pane = $('companion'), peek = $('companionPeek');
   if (!pane || !peek) return;
-  const active = card && S.view === 'session' && S.appSt?.ui_companions !== false;
-  const stage = pane.parentElement.getBoundingClientRect(), conv = $('conv').getBoundingClientRect(), inner = $('inner').getBoundingClientRect();
-  const scale = pane.parentElement.offsetWidth ? stage.width / pane.parentElement.offsetWidth : 1;
-  const isRtl = document.documentElement.dir === 'rtl';
-  const gaps = [(inner.left - conv.left) / scale, (conv.right - inner.right) / scale];
-  const wsSide = isRtl ? 0 : 1;
-  const side = S.wsOpen ? (1 - wsSide) : (gaps[0] > gaps[1] + 2 ? 0 : gaps[1] > gaps[0] + 2 ? 1 : isRtl ? 1 : 0);
-  const minGap = S.wsOpen ? 180 : 156;
-  const wide = gaps[side] >= minGap && stage.height >= 270 && !SMALL.matches && !(S.wsOpen && NARROW.matches);
-  const automatic = wide && !COMPANION.closed;
-  peek.hidden = !active || automatic;
-  pane.hidden = !active || (!automatic && !COMPANION.open);
-  if (!active) { pane.dataset.key = ''; return; }
-  const icon = av(card.agent);
-  const peekLabel = card.kind === 'attention' ? 'Needs your decision'
-    : ['done', 'partial'].includes(card.kind) ? 'Summary' : 'Latest update';
-  const peekKey = card.agent + ':' + peekLabel;
-  if (peek.dataset.avatar !== peekKey) {
-    peek.innerHTML = icon + `<span class="companion-peek-label">${peekLabel}</span>`;
-    peek.dataset.avatar = peekKey;
+
+  const enabled = S.appSt?.ui_companions !== false && S.view === 'session';
+  if (!enabled || (VISITORS.active.length === 0 && VISITORS.queue.length === 0)) {
+    pane.hidden = true;
+    peek.hidden = true;
+    pane.innerHTML = '';
+    return;
   }
-  peek.title = LABEL[card.agent] + ' · ' + COMPANION_LABEL[card.kind];
-  peek.setAttribute('aria-label', peek.title);
-  peek.setAttribute('aria-expanded', String(!automatic && COMPANION.open));
-  pane.classList.toggle('compact', !wide);
-  const width = Math.min(204, gaps[side] - 20);
-  if (wide) {
-    pane.style.setProperty('--companion-width', width + 'px');
-    const left = side === 0 ? inner.left - stage.left - (width + 10) * scale : inner.right - stage.left + 10 * scale;
-    pane.style.setProperty('--companion-left', (left / scale) + 'px');
+
+  const isNarrow = SMALL.matches || window.innerWidth < 900;
+  pane.classList.toggle('compact', isNarrow);
+
+  if (isNarrow) {
+    peek.hidden = false;
+    const topVisitor = VISITORS.active[0] || VISITORS.queue[0];
+    if (topVisitor) {
+      const peekLabel = KIND_LABELS[topVisitor.kind] || 'Update';
+      const peekKey = topVisitor.agent + ':' + peekLabel;
+      if (peek.dataset.avatar !== peekKey) {
+        peek.innerHTML = av(topVisitor.agent) + `<span class="companion-peek-label">${peekLabel}</span>`;
+        peek.dataset.avatar = peekKey;
+      }
+      peek.title = LABEL[topVisitor.agent] + ' · ' + peekLabel;
+      peek.setAttribute('aria-label', peek.title);
+      peek.setAttribute('aria-expanded', String(VISITORS.openCompact));
+    }
+    pane.hidden = !VISITORS.openCompact;
+  } else {
+    peek.hidden = true;
+    pane.hidden = false;
+    layoutActiveVisitors();
   }
-  const key = [card.agent, card.source, card.kind, card.text, card.tip, card.artifact, COMPANION.tip].join('|');
-  if (pane.hidden || pane.dataset.key === key) return;
-  pane.dataset.key = key;
-  pane.dataset.state = card.kind;
-  pane.dataset.agent = card.agent;
-  pane.dataset.restored = String(!!card.quiet && !COMPANION.open);
-  const pose = card.agent === 'codex' ? { progress: 'work', discovery: 'inspect', attention: 'attention', done: 'deliver', partial: 'inspect' }[card.kind] : '';
-  const img = `/static/myth-${card.agent}${pose ? '-' + pose : ''}.png`;
-  const action = card.team ? 'data-ws="team"' : card.dock ? 'data-companion="dock"'
-    : card.artifact ? `data-preview="${esc(card.artifact)}"` : card.jump ? `data-jump="${card.jump}"`
-      : card.final && card.currentFinal ? 'data-companion="final"' : `data-agent="${card.agent}"`;
-  const label = card.team || card.dock || card.kind === 'attention' && card.jump ? 'Open decision'
-    : card.artifact ? 'Open file' : card.kind === 'stopped' && card.jump ? 'Open last saved reply'
-      : card.jump || card.final ? 'View result' : 'View activity';
-  const oldArt = pane.querySelector('.companion-art');
-  const gestureKey = S.sid + ':' + card.source + ':' + img;
-  const sameGesture = oldArt?.dataset.source === gestureKey;
-  pane.innerHTML = `<div class="companion-art" aria-hidden="true"><img src="${img}" alt="" draggable="false"></div>
-    <div class="companion-note"><button type="button" class="companion-close" data-companion="close" aria-label="Hide character">×</button>
-      <div class="companion-name">${icon}<b dir="auto">${esc(LABEL[card.agent])}</b></div>
-      <div class="companion-status" role="status">${COMPANION_LABEL[card.kind]}${card.text ? `<p dir="auto">${esc(card.text)}</p>` : ''}</div>
-      <div class="companion-actions"><button type="button" class="btn small" ${action}>${label}</button>
-      ${card.tip ? `<button type="button" class="lnk" data-companion="tip" aria-pressed="${COMPANION.tip}">Tip</button>` : ''}</div>
-      ${COMPANION.tip && card.tip ? `<p class="companion-tip" dir="auto">${esc(card.tip)}</p>` : ''}</div>`;
-  const art = pane.querySelector('.companion-art');
-  if (sameGesture) art.replaceWith(oldArt);
-  else {
-    art.dataset.source = gestureKey;
-    if (!document.hidden && (!card.quiet || COMPANION.open)) animateCompanion(art, card.agent);
+
+  if (pane.hidden) return;
+
+  const items = isNarrow ? VISITORS.active.slice(0, 1) : VISITORS.active.slice(0, 3);
+
+  const html = items.map((v) => {
+    const isFlyer = v.agent === 'agy' || v.agent === 'deepseek';
+    const side = v.side || 'left';
+    const cardWidth = v.w || 164;
+    const targetX = v.x != null ? v.x : 20;
+    const targetY = v.y != null ? v.y : 80;
+
+    const currentPose = (POSE_SETS[v.agent] && POSE_SEQUENCES[v.kind]?.[v.poseIndex]) || 'work';
+    const imgUrl = getPoseImageUrl(v.agent, currentPose);
+
+    let actionBtn = '';
+    if (v.outsideSessionId) {
+      actionBtn = `<button type="button" class="btn small primary" data-companion-open-session="${esc(v.outsideSessionId)}">Open the conversation</button>`;
+    } else if (v.dock) {
+      actionBtn = `<button type="button" class="btn small" data-companion-action="dock">Open decision</button>`;
+    } else if (v.team) {
+      actionBtn = `<button type="button" class="btn small" data-ws="team">Open decision</button>`;
+    } else if (v.artifact) {
+      actionBtn = `<button type="button" class="btn small" data-preview="${esc(v.artifact)}">Open file</button>`;
+    } else if (v.jump) {
+      actionBtn = `<button type="button" class="btn small" data-jump="${v.jump}">View result</button>`;
+    } else if (v.final) {
+      actionBtn = `<button type="button" class="btn small" data-companion-action="final">View result</button>`;
+    } else {
+      actionBtn = `<button type="button" class="btn small" data-agent="${esc(v.agent)}">View activity</button>`;
+    }
+
+    const tipOpen = VISITORS.tipOpen.has(v.id);
+    const tipBtn = v.tip ? `<button type="button" class="lnk" data-companion-tip="${v.id}" aria-pressed="${tipOpen}">Tip</button>` : '';
+    const tipContent = tipOpen && v.tip ? `<p class="companion-tip" dir="auto">${esc(v.tip)}</p>` : '';
+
+    const originTitle = v.outsideTitle || (v.origin ? v.origin.replace(/^من محادثة\s*«?|»?$/gu, '') : '');
+    const originHtml = originTitle ? `<span class="companion-origin"><span class="companion-origin-pre">From</span><span class="companion-origin-title" dir="auto">«${esc(originTitle)}»</span></span>` : '';
+
+    return `<div class="companion-visitor kind-${esc(v.kind)} side-${side} ${isFlyer ? 'flyer' : 'walker'}" id="visitor-${v.id}" data-id="${v.id}" data-agent="${esc(v.agent)}" data-kind="${esc(v.kind)}" style="--visitor-width:${cardWidth}px;--visitor-x:${targetX}px;--visitor-y:${targetY}px;">
+      <div class="companion-art" aria-hidden="true">
+        <img class="companion-pose pose-back" src="${imgUrl}" alt="" draggable="false">
+        <img class="companion-pose pose-front" src="${imgUrl}" alt="" draggable="false">
+      </div>
+      <div class="companion-bubble" role="dialog" aria-label="${KIND_LABELS[v.kind] || 'Update'} of ${LABEL[v.agent]}">
+        <div class="companion-bubble-header">
+          <span class="companion-kind-badge">${KIND_LABELS[v.kind] || 'Update'}</span>
+          <button type="button" class="companion-close" data-companion-dismiss="${v.id}" aria-label="Close">&#215;</button>
+        </div>
+        <div class="companion-name">
+          ${av(v.agent)}
+          <b dir="auto">${esc(LABEL[v.agent])}</b>
+          ${originHtml}
+        </div>
+        <div class="companion-status" role="status">
+          ${v.text ? `<p dir="auto">${esc(v.text)}</p>` : ''}
+        </div>
+        <div class="companion-actions">
+          ${actionBtn}
+          ${tipBtn}
+        </div>
+        ${tipContent}
+      </div>
+    </div>`;
+  }).join('');
+
+  pane.innerHTML = html;
+
+  for (const v of items) {
+    if (!v.travelTimer) {
+      scheduleVisitorTravel(v);
+    }
+    if (!POSE_SETS[v.agent]) {
+      const art = pane.querySelector(`#visitor-${v.id} .companion-art`);
+      if (art && !art.dataset.animated && !document.hidden) {
+        art.dataset.animated = '1';
+        animateCompanion(art, v.agent);
+      }
+    }
   }
 }
+
 function companionClick(t) {
-  if (t.id === 'companionPeek') { COMPANION.open = !COMPANION.open; renderCompanion(); return true; }
-  const a = t.dataset.companion;
-  if (a === 'close') { tuckCompanion(); return true; }
-  if (a === 'tip') { COMPANION.tip = !COMPANION.tip; renderCompanion(); $('companion').querySelector('[data-companion="tip"]')?.focus(); return true; }
-  if (a === 'dock') { tuckCompanion(); $('dock').querySelector('button')?.focus(); return true; }
-  if (a === 'final') { tuckCompanion(); $('finalCard')?.scrollIntoView({ block: 'start' }); return true; }
+  if (t.id === 'companionPeek') {
+    VISITORS.openCompact = !VISITORS.openCompact;
+    renderCompanion();
+    return true;
+  }
+  const dismissId = t.dataset.companionDismiss;
+  if (dismissId) {
+    dismissVisitor(dismissId, true);
+    return true;
+  }
+  const openSid = t.dataset.companionOpenSession;
+  if (openSid) {
+    const parent = t.closest('.companion-visitor');
+    if (parent?.dataset.id) dismissVisitor(parent.dataset.id, true);
+    openSession(openSid);
+    return true;
+  }
+  const tipId = t.dataset.companionTip;
+  if (tipId) {
+    const n = Number(tipId);
+    if (VISITORS.tipOpen.has(n)) VISITORS.tipOpen.delete(n);
+    else VISITORS.tipOpen.add(n);
+    renderCompanion();
+    return true;
+  }
+  const act = t.dataset.companionAction;
+  if (act === 'dock') {
+    const parent = t.closest('.companion-visitor');
+    if (parent?.dataset.id) dismissVisitor(parent.dataset.id, true);
+    $('dock')?.querySelector('button')?.focus();
+    return true;
+  }
+  if (act === 'final') {
+    const parent = t.closest('.companion-visitor');
+    if (parent?.dataset.id) dismissVisitor(parent.dataset.id, true);
+    $('finalCard')?.scrollIntoView({ block: 'start' });
+    return true;
+  }
   if (t.closest('#companion')) {
-    tuckCompanion();
-    return false;
+    const parent = t.closest('.companion-visitor');
+    if (parent?.dataset.id && !t.closest('.companion-actions') && !t.closest('.companion-bubble')) {
+      dismissVisitor(parent.dataset.id, true);
+      return true;
+    }
   }
   return false;
 }
+
 function tuckCompanion() {
-  COMPANION.closed = true;
-  if (COMPANION.card) COMPANION.card.quiet = true;
-  COMPANION.open = false;
+  if (VISITORS.active.length > 0) {
+    for (const v of [...VISITORS.active]) {
+      dismissVisitor(v.id, false);
+    }
+  }
+  VISITORS.openCompact = false;
   renderCompanion();
 }
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    for (const v of VISITORS.active) {
+      if (v.travelTimer) {
+        clearTimeout(v.travelTimer);
+        v.travelTimer = null;
+      }
+    }
+  } else {
+    for (const v of VISITORS.active) {
+      scheduleVisitorTravel(v);
+    }
+  }
+});
 function renderStrip() { renderPulse(); }
 // ---------------------------------------------------------------- conversation
 function recipientLabel(r) { return r === 'all' ? 'Everyone' : r === 'you' ? 'For you' : r === 'coordinator' ? LABEL[S.sess && S.sess.coordinator] : targetNames(r); }
@@ -3360,7 +4025,14 @@ document.addEventListener('keydown', (ev) => {
     const k = keys[Math.min(keys.length - 1, Math.max(0, i + (ev.key === 'ArrowDown' ? 1 : -1)))];
     if (k) goChap(k); return;
   }
-  if (ev.key === 'Escape') { if (S.moreOpen) { closeMore(); ev.stopPropagation(); return; } if (S.cmore) { closeCmore(); ev.stopPropagation(); return; } if (SMALL.matches && $('app').classList.contains('side-open')) { setSide(false); ev.stopPropagation(); return; } }
+  if (ev.key === 'Escape') {
+    const focusedVisitor = document.activeElement?.closest('.companion-visitor');
+    if (focusedVisitor?.dataset.id) { dismissVisitor(focusedVisitor.dataset.id, true); ev.stopPropagation(); return; }
+    if (VISITORS.openCompact) { VISITORS.openCompact = false; renderCompanion(); ev.stopPropagation(); return; }
+    if (S.moreOpen) { closeMore(); ev.stopPropagation(); return; }
+    if (S.cmore) { closeCmore(); ev.stopPropagation(); return; }
+    if (SMALL.matches && $('app').classList.contains('side-open')) { setSide(false); ev.stopPropagation(); return; }
+  }
   if (!typing && ev.key === '/' && S.view !== 'settings') { const b = $('box'); if (b) { ev.preventDefault(); b.focus(); } }
 }, true);
 document.addEventListener('toggle', (ev) => { const d = ev.target; if (d && d.dataset && d.dataset.dk) { if (d.open) S.detOpen.add(d.dataset.dk); else S.detOpen.delete(d.dataset.dk); } }, true);
@@ -3551,10 +4223,21 @@ function renderAll() { renderHeader(); renderConv(); if (S.view === 'session' &&
     companionClick(e.currentTarget);
   });
   $('companion')?.addEventListener('click', (e) => {
-    const button = e.target.closest('button[data-companion]');
+    const button = e.target.closest('button');
     if (button) {
       e.stopPropagation();
       companionClick(button);
+    }
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      for (const v of VISITORS.active) {
+        if (v.timer) { clearInterval(v.timer); v.timer = null; }
+      }
+    } else {
+      for (const v of VISITORS.active) {
+        startPoseTimer(v);
+      }
     }
   });
   const companionLayout = new ResizeObserver(renderCompanion);

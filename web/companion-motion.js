@@ -78,11 +78,11 @@ function buildRig() {
 export async function animateCompanion(art, agent) {
   const run = ++sequence;
   stopGesture?.();
-  if (reduced.matches || !gestures[agent]) return;
+  if (reduced.matches || !gestures[agent] || document.hidden) return;
   const image = art.querySelector('img');
   try {
     await image.decode();
-    if (run !== sequence || !art.isConnected || art.closest('[hidden]') || reduced.matches) return;
+    if (run !== sequence || !art.isConnected || art.closest('[hidden]') || reduced.matches || document.hidden) return;
     if (rig === undefined) rig = buildRig();
     if (!rig || rig.gl.isContextLost()) return;
     const { canvas, gl, u, upload } = rig;
@@ -113,7 +113,7 @@ export async function animateCompanion(art, agent) {
     stopGesture = finish;
     reduced.addEventListener('change', finish, { once: true });
     const draw = (now) => {
-      if (!art.isConnected || art.closest('[hidden]') || gl.isContextLost()) { finish(); return; }
+      if (!art.isConnected || art.closest('[hidden]') || gl.isContextLost() || document.hidden) { finish(); return; }
       if (start === undefined) start = now;
       const time = Math.min(1, (now - start) / 1250);
       const transition = Math.min(1, time / .44);
