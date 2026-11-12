@@ -66,8 +66,8 @@ NOTES = {   # what each agent supports (shown in the menu's details line)
              "Codex plugins and apps are locked off by Agent Studio.",
     "agy": "Skills run as /name in agy. MCP: all configured servers are on in every Studio call; one cannot be chosen alone.",
     "hermes": "Skills are preloaded with hermes chat -s name. MCP comes from Hermes' own config.",
-    "kimi": "Skills run as /skill:name in Kimi Code (verified for Agent Studio's own Kimi home, AgentStudio/kimi-home/skills; "
-            "other skill folders are unverified). Agent Studio runs Kimi without MCP servers.",
+    "kimi": "Skills run as /skill:name in Kimi Code (verified for AgentStudio/kimi-home/skills and ~/.agents/skills; "
+            "~/.kimi-code/skills is unverified). Agent Studio runs Kimi without MCP servers.",
     "deepseek": "Skills run as /name in DeepSeek Harness (optional agent). MCP servers were not discovered for it.",
 }
 
@@ -473,8 +473,10 @@ def discover_hermes(R, hidden):
 
 def discover_kimi(R, hidden):
     out, seen = [], set()
-    _skills_from("kimi", _skill_files(R["kimi_studio_skills"]), lambda n: f"/skill:{n}", seen, out, hidden)
-    _skills_from("kimi", _skill_files(R["kimi_skills"]) + _skill_files(R["agents_skills"]), lambda n: f"/skill:{n}",
+    # 12-Nov live tests through Agent Studio: AgentStudio/kimi-home/skills and ~/.agents/skills both run natively
+    _skills_from("kimi", _skill_files(R["kimi_studio_skills"]) + _skill_files(R["agents_skills"]), lambda n: f"/skill:{n}",
+                 seen, out, hidden)
+    _skills_from("kimi", _skill_files(R["kimi_skills"]), lambda n: f"/skill:{n}",
                  seen, out, hidden, status="unverified", code="kimi_outside_home")
     out += _mcp_items("kimi", _mcp_names_json(R["kimi_mcp"]), R["kimi_mcp"], "kimi_no_mcp", code_off="kimi_no_mcp",
                       status_on="not_supported")

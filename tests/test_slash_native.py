@@ -109,7 +109,7 @@ def test_discovery_per_agent_with_native_tokens(home):
     assert by_id("hermes:mcp:rea")["status"] == "ready" and by_id("hermes:mcp:off1")["status"] == "needs_setup"
     k = by_id("kimi:skill:studio-ping")
     assert k["token"] == "/skill:studio-ping" and k["status"] == "ready"           # Studio's own Kimi home: verified
-    assert by_id("kimi:skill:shared-research")["status"] == "unverified"            # ~/.agents/skills under Kimi: not
+    assert by_id("kimi:skill:shared-research")["status"] == "ready"     # ~/.agents/skills under Kimi: verified live 12-Nov
     assert by_id("kimi:mcp:rea")["status"] == "not_supported"
     assert by_id("deepseek:skill:ds-only")["status"] == "needs_setup"                # the agent itself is off
 
