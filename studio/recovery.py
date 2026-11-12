@@ -80,7 +80,7 @@ def recovered_answer(agent, native_id, since):
 def undelivered(store, sid):
     """Tarek's queued messages that no agent received (no user.applied for them) and no agent answered after."""
     evs = store.events(sid)
-    applied = {(e.get("meta") or {}).get("message_seq") for e in evs if e["type"] == "user.applied"}
+    applied = {(e.get("meta") or {}).get("message_seq") for e in evs if e["type"] in ("user.applied", "user.withdrawn")}
     out = []
     for e in evs:
         m = e.get("meta") or {}

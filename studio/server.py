@@ -1088,6 +1088,18 @@ async def post_message(sid: str, request: Request):
     return {"seq": e["seq"]}
 
 
+@app.post("/api/sessions/{sid}/messages/{seq}/withdraw")
+async def withdraw_message(sid: str, seq: int):
+    """12-Nov: take back a queued message before any agent received it."""
+    if not store.session(sid):
+        raise HTTPException(404)
+    ok, why = mgr.runner(sid).withdraw_user(seq)
+    if not ok:
+        raise HTTPException(409 if why == "already_sent" else 404,
+                            "an agent already received it" if why == "already_sent" else "that message is not waiting")
+    return {"ok": True}
+
+
 @app.patch("/api/sessions/{sid}/settings")
 async def update_session_settings(sid: str, request: Request):
     """Tarek changes a conversation while it runs: per-agent access, model/effort, web search. Applies from the next

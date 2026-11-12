@@ -1006,3 +1006,7 @@ html { zoom: var(--z); }
 .ibtn.imp svg { width: 15px; height: 15px; fill: currentColor; stroke: none; }
 .ibtn.imp.suggest { border-color: var(--accent); color: var(--accent); background: var(--teal-tint); }
 .ibtn.imp.busy { opacity: .65; cursor: progress; }
+/* 12-Nov: take back a queued message (Tarek: "اضف خيار التراجع عن هذا الامر فى ال Queued") */
+.ask-m .lnk.undo { color: var(--bad); font-weight: 600; }
+.ask-card.gone .ask-h { text-decoration: line-through; opacity: .55; }
+.deliv.gone { color: var(--ink-3); }

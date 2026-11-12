@@ -514,6 +514,7 @@ function modelRaw() {
       case 'agent.unavailable': { const it = byTask.get(e.task_id); if (it && m.to) it.handedTo = m.to; items.push({ kind: 'note', cls: 'warn', text: m.note, seq: e.seq }); break; }
       case 'user.message': { const u = { kind: 'user', seq: e.seq, ts: e.ts, text: e.body && e.body.text, target: e.recipient, delivered: [], note: e.msg_type === 'note', carries: m.carries_notes || 0, replyTo: m.reply_to || null }; users.set(e.seq, u); items.push(u); break; }
       case 'user.applied': { const u = users.get(m.message_seq); if (u && !u.delivered.includes(m.agent)) u.delivered.push(m.agent); break; }
+      case 'user.withdrawn': { const u = users.get(m.message_seq); if (u) u.withdrawn = true; break; }
       case 'final.result': final = e; break;
       case 'round.completed': items.push({ kind: 'round', seq: e.seq, ts: e.ts, positions: m.positions || {}, label: m.label || '' }); break;
       case 'handoff.requested': case 'handoff.started': case 'handoff.resolved': case 'handoff.unavailable': items.push({ kind: 'handoff', seq: e.seq, ts: e.ts, from: m.from || e.sender, to: m.to || e.recipient, status: e.type.split('.')[1] }); break;
@@ -1613,12 +1614,16 @@ function askHead(c, total) {
   if (!u) return `<div class="chap-n">الفصل ${c.n}${tog}</div>`;
   const to = u.brief ? participants().map((a) => LABEL[a]).join('، ') : (u.target === 'all' ? 'الكل' : u.target === 'coordinator' ? LABEL[S.sess.coordinator] : targetNames(u.target));
   const busy = S.sess.live && S.sess.live.busy;
-  const deliv = u.brief ? '' : u.delivered.length ? `<span class="deliv done">✓ وصلت لـ ${u.delivered.map((a) => LABEL[a]).join('، ')}</span>` : `<span class="deliv">${busy ? 'في الطابور: هتطلع مع المكالمة الجاية' : 'اتبعتت'}</span>`;
+  // 12-Nov (Tarek: "اضف خيار التراجع عن هذا الامر فى ال Queued"): a queued message can be taken back until an agent receives it
+  const deliv = u.brief ? '' : u.withdrawn ? '<span class="deliv gone">اتسحبت: محدش هيستلمها</span>'
+    : u.delivered.length ? `<span class="deliv done">✓ وصلت لـ ${u.delivered.map((a) => LABEL[a]).join('، ')}</span>`
+      : busy ? `<span class="deliv">في الطابور: هتطلع مع المكالمة الجاية</span><button class="lnk undo" type="button" data-withdraw="${u.seq}" title="اسحب الرسالة دي قبل ما أي agent يستلمها">تراجع عنها</button>`
+        : '<span class="deliv">اتبعتت</span>';
   const ref = u.replyTo ? S.events.find((e) => e.seq === Number(u.replyTo)) : null;
   const text = String(u.text || '');
   const long = text.length > 700 && !S.askFull.has(c.key);
   return `<div class="chap-n">الفصل ${c.n}<span class="when">${esc(clock(u.ts))}${u.brief ? ' · الطلب الأصلي' : ''}</span>${tog}</div>
-    <div class="ask-card"><div class="ask-who">إنت ← ${esc(to)}</div>
+    <div class="ask-card${u.withdrawn ? ' gone' : ''}"><div class="ask-who">إنت ← ${esc(to)}</div>
     <div class="ask-h${long && isOpen ? ' long' : ''}" dir="${dirOf(text)}"${u.seq ? ` id="e${u.seq}"` : ''}>${markMentions(esc(text)).replace(/\*\*([^*\n]+?)\*\*/g, '<b>$1</b>')}</div>
     ${isOpen ? `<div class="ask-m">${deliv}${ref ? `<button class="lnk" type="button" data-jump="${ref.seq}">تعديل على رد ${esc(LABEL[ref.sender] || ref.sender)}</button>` : ''}${u.carries ? `<span>ومعاها ${u.carries} ملحوظة</span>` : ''}${(u.atts || []).length ? `<span>مرفقات: ${u.atts.map((a) => esc(a.name)).join('، ')}</span>` : ''}${long ? `<button class="lnk" type="button" data-askfull="${esc(c.key)}">اعرض الطلب كله</button>` : ''}<button class="lnk" type="button" data-branch="${esc(u.seq || '')}">استكشف بديل من هنا</button></div>` : ''}</div>`;
 }
@@ -3127,6 +3132,12 @@ document.addEventListener('click', async (ev) => {
     return;
   }
   if (d.knowsave) { try { await post(`/api/sessions/${S.sid}/state/items`, { seq: Number(d.knowsave), action: 'edit', text: ($('knowText') || {}).value || '' }); closeModal(); await loadKnow(true); toast('اتسجّلت الصياغة الجديدة'); } catch (e) { toast(e.message, true); } return; }
+  if (d.withdraw) {
+    t.disabled = true;
+    try { await post(`/api/sessions/${S.sid}/messages/${Number(d.withdraw)}/withdraw`, {}); toast('اتسحبت الرسالة؛ محدش هيستلمها'); }
+    catch (e) { toast(/already|409/.test(e.message) ? 'متأخر: الرسالة وصلت لـ agent خلاص' : e.message, true); t.disabled = false; }
+    return;
+  }
   if (t.dataset.branch !== undefined) return branchDialog(d.branch);
   if (d.brstart !== undefined && t.dataset.brstart !== undefined) return startBranch(d.brstart);
   if (d.adopt) return adoptFrom(d.adopt);

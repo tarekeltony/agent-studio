@@ -1000,6 +1000,30 @@ class SessionRunner:
             self.start(follow_up=True)
         return e
 
+    def withdraw_user(self, seq):
+        """12-Nov (Tarek: "اضف خيار التراجع عن هذا الامر فى ال Queued"): a queued message that NO agent has received yet
+        leaves the queue, is marked withdrawn in the task state, and is left out of every later transcript. One that an
+        agent already received (or that a free agent is answering right now) cannot be taken back.
+        -> (True, None) | (False, "not_queued" | "already_sent")"""
+        with self.lock:
+            it = next((m for m in self.inbox if m.get("event_seq") == seq), None)
+            if it is None:
+                return False, "not_queued"
+            if it.get("delivered") or it.get("side") or it is getattr(self, "answering", None):
+                return False, "already_sent"
+            self.inbox = [m for m in self.inbox if m is not it]
+        self.store.add_event(self.sid, "state.edited", kind="user", sender="you",
+                             meta={"target_seq": seq, "action": "withdraw", "by_seq": None, "value": True, "has_body": True},
+                             body={"text": "", "reason": "taken back while queued, before any agent received it"})
+        try:
+            from . import taskstate
+            taskstate.forget(self.sid)
+        except Exception:
+            pass
+        self.ev("user.withdrawn", kind="user", sender="you", meta={"message_seq": seq,
+                "note": "Tarek took this message back before any agent received it"})
+        return True, None
+
     def _side_targets(self, target):
         """The agents a message names when NONE of them has a call running (10-Nov): they answer now, beside the busy
         one, instead of waiting for an unrelated reply to end. Everyone/coordinator messages keep the old order."""
@@ -1645,9 +1669,11 @@ class SessionRunner:
     def transcript(self, limit=16, per=900):
         """The conversation so far, every speaker, latest last (ids and content of this session only)."""
         rows = []
-        for e in self.store.events(self.sid):
+        evs = self.store.events(self.sid)
+        gone = {(e.get("meta") or {}).get("message_seq") for e in evs if e["type"] == "user.withdrawn"}
+        for e in evs:
             body = e.get("body") or {}
-            if e["type"] == "user.message" and body.get("text"):
+            if e["type"] == "user.message" and body.get("text") and e["seq"] not in gone:
                 rows.append(("Tarek", body["text"]))
             elif e["type"] == "agent.message" and body.get("text"):
                 rows.append((config.AGENT_LABEL.get(e["sender"], e["sender"]), CONTRACT_BLOCK.sub("", body["text"]).strip()))
