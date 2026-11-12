@@ -92,7 +92,7 @@ function rich(src) {
   const div = document.createElement('div');
   div.className = 'rich';
   // Agent text is untrusted: no data-* attributes and no controls, so it can never reach the app's click actions.
-  div.innerHTML = DOMPurify.sanitize(marked.parse(String(src || '')), { ADD_ATTR: ['dir', 'start'], ALLOW_DATA_ATTR: false,
+  div.innerHTML = DOMPurify.sanitize(marked.parse(protectPaths(src)), { ADD_ATTR: ['dir', 'start'], ALLOW_DATA_ATTR: false,
     FORBID_TAGS: ['style', 'form', 'input', 'button', 'select', 'textarea'], FORBID_ATTR: ['id', 'name'] });
   div.querySelectorAll('p,li,h1,h2,h3,h4,h5,h6,blockquote,td,th,dt,dd,ol,ul').forEach((el) => el.setAttribute('dir', dirOf(el.textContent)));
   div.querySelectorAll('table').forEach((t) => { t.setAttribute('dir', dirOf(t.textContent)); const w = document.createElement('div'); w.className = 'tbl'; t.replaceWith(w); w.appendChild(t); });
@@ -107,8 +107,49 @@ function rich(src) {
     }
     a.target = '_blank'; a.rel = 'noopener noreferrer';
   });
+  linkify(div);
   div.setAttribute('dir', dirOf(div.textContent));
   return div.outerHTML;
+}
+// 12-Nov (Tarek: "اضف خاصية تحويل الروابط الي روابط قابلة للضغط عليها"): addresses and file paths in a reply open on click
+const URL_ONE = /^https?:\/\/[^\s<>"']+$/i;
+const PATH_ONE = /^(?:[A-Za-z]:[\\/]|\.{0,2}[\\/]|~[\\/])?(?:[^\\/:*?"<>|\r\n]+[\\/])*[^\\/:*?"<>|\r\n]+\.[A-Za-z0-9]{1,5}$/;
+const PATH_IN = /[A-Za-z]:\\(?:[^\\\r\n<>:"|?*]+\\)*[^\\\r\n<>:"|?*]+?\.[A-Za-z0-9]{1,5}(?![A-Za-z0-9])/g;
+// a Windows path in plain text is marked as code before formatting, so \_ in it is not eaten as an escape
+function protectPaths(src) {
+  return String(src || '').split(/(```[\s\S]*?```|`[^`\n]*`)/).map((part, i) => (i % 2 ? part : part.replace(PATH_IN, (m) => '`' + m + '`'))).join('');
+}
+function fileLink(path) {
+  const a = document.createElement('a');
+  const name = path.replace(/\\/g, '/').split('/').pop();
+  a.href = '#'; a.className = 'flink'; a.setAttribute('data-agentfile', name); a.title = 'Open ' + name;
+  if (/^[A-Za-z]:[\\/]/.test(path)) a.setAttribute('data-agentpath', path);
+  return a;
+}
+function linkify(div) {
+  div.querySelectorAll('code').forEach((c) => {
+    if (c.closest('pre, a')) return;
+    const t = c.textContent.trim();
+    if (URL_ONE.test(t)) {
+      const a = document.createElement('a'); a.href = t; a.target = '_blank'; a.rel = 'noopener noreferrer';
+      c.replaceWith(a); a.appendChild(c);
+    } else if (t.length < 400 && PATH_ONE.test(t) && /[\\/]|\.(html?|pdf|docx|xlsx|pptx|csv|md|txt|json|png|jpe?g|svg)$/i.test(t)) {
+      const a = fileLink(t); c.replaceWith(a); a.appendChild(c);
+    }
+  });
+  const walk = document.createTreeWalker(div, NodeFilter.SHOW_TEXT, { acceptNode: (n) => (n.parentElement.closest('a, code, pre') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT) });
+  const hits = [];
+  while (walk.nextNode()) { PATH_IN.lastIndex = 0; if (PATH_IN.test(walk.currentNode.nodeValue)) hits.push(walk.currentNode); }
+  hits.forEach((n) => {
+    const s = n.nodeValue, frag = document.createDocumentFragment(); let at = 0;
+    PATH_IN.lastIndex = 0;
+    for (const m of s.matchAll(PATH_IN)) {
+      frag.append(s.slice(at, m.index));
+      const a = fileLink(m[0]); a.textContent = m[0]; a.setAttribute('dir', 'ltr'); frag.append(a);
+      at = m.index + m[0].length;
+    }
+    frag.append(s.slice(at)); n.replaceWith(frag);
+  });
 }
 const MENTION_RX = /@(claude|codex|agy|antigravity|deepseek|hermes|kimi|كلود|كلاود|كودكس|كوديكس|ديب ?سيك|هيرمس|هرمس|كيمي)/gi;
 const MENTION_AGENT = { claude: 'claude', codex: 'codex', agy: 'agy', antigravity: 'agy', 'كلود': 'claude', 'كلاود': 'claude', 'كودكس': 'codex', 'كوديكس': 'codex', deepseek: 'deepseek', 'ديب سيك': 'deepseek', 'ديبسيك': 'deepseek', hermes: 'hermes', 'هيرمس': 'hermes', 'هرمس': 'hermes', kimi: 'kimi', 'كيمي': 'kimi' };
@@ -2341,18 +2382,27 @@ async function sendSteer() {
 async function control(action) { try { await post(`/api/sessions/${S.sid}/control`, { action }); scheduleRefresh(); } catch (e) { toast(e.message, true); } }
 function modal(title, body, foot = '') { document.querySelector('.modal').classList.remove('wide'); $('modalTitle').textContent = title; $('modalBody').innerHTML = body; $('modalFoot').innerHTML = foot; $('modalBg').classList.add('open'); }
 function closeModal() { $('modalBg').classList.remove('open'); }
-function openAgentFile(name) {
+const TEXT_PREVIEW = /\.(md|txt|csv|json|py|log)$/i;
+async function openPath(path) {
+  try { await post('/api/open-path', { path }); }
+  catch (e) { toast(/outside/.test(e.message) ? 'This file is outside the folders the app may open.' : /missing|404/.test(e.message) ? 'This file does not exist.' : e.message, true); }
+}
+async function openArtifact(id) { try { await post(`/api/artifacts/${id}/open`); } catch (e) { toast(e.message, true); } }
+function openAgentFile(name, path) {
   const arts = ((S.sess && S.sess.artifacts) || []).filter((a) => a.name.toLowerCase() === String(name || '').toLowerCase());
-  if (!arts.length) { toast(`${name} is not one of this conversation’s files yet (see the Files tab).`, true); return; }
+  if (!arts.length) {
+    if (path) return openPath(path);
+    toast(`${name} is not one of this conversation’s files yet (see the Files tab).`, true); return;
+  }
   arts.sort((a, b) => (b.version || 0) - (a.version || 0) || (b.created || 0) - (a.created || 0));
-  return previewFile(arts[0].id);
+  return TEXT_PREVIEW.test(arts[0].name) ? previewFile(arts[0].id) : openArtifact(arts[0].id);
 }
 async function previewFile(id) {
   try {
     const r = await api(`/api/artifacts/${id}/preview`);
     const name = (((S.sess && S.sess.artifacts) || []).find((a) => a.id === id) || {}).name || '';
     modal(name || 'Preview', r.kind === 'text' ? (/\.md$/i.test(name) ? rich(r.text) : plain(r.text)) : `<p class="sub">No preview for this type; download it or open the folder.</p>`,
-      `<a class="tbtn" href="${withToken(`/api/artifacts/${id}/download`)}" download>Download</a>`);
+      `<button class="tbtn" type="button" data-art-open="${esc(id)}">Open</button><button class="tbtn" type="button" data-art-folder="${esc(id)}">Show in folder</button><a class="tbtn" href="${withToken(`/api/artifacts/${id}/download`)}" download>Download</a>`);
   } catch (e) { toast(e.message, true); }
 }
 // ---------------------------------------------------------------- settings page (08-Nov redesign: a page, not a modal)
@@ -2938,7 +2988,9 @@ function renderUsage() {
 // ---------------------------------------------------------------- events
 document.addEventListener('click', async (ev) => {
   const t = ev.target.closest('button, a');
-  if (t && t.matches('a[data-agentfile]')) { ev.preventDefault(); return openAgentFile(t.getAttribute('data-agentfile')); }
+  if (t && t.matches('a[data-agentfile]')) { ev.preventDefault(); return openAgentFile(t.getAttribute('data-agentfile'), t.getAttribute('data-agentpath')); }
+  if (t && t.matches('[data-art-open]')) { ev.preventDefault(); return openArtifact(t.getAttribute('data-art-open')); }
+  if (t && t.matches('[data-art-folder]')) { ev.preventDefault(); return post(`/api/artifacts/${t.getAttribute('data-art-folder')}/open-folder`).catch((e) => toast(e.message, true)); }
   if (S.menuFor && !ev.target.closest('.sess-menu') && !ev.target.closest('.more')) { S.menuFor = null; renderSessList(); }
   if (S.pop && !ev.target.closest('#sessPop') && !(t && t.dataset.act === 'opts')) { S.pop = false; renderSessPop(); }
   if (!t || t.closest('.rich')) return;     // inside rendered agent text only ordinary link navigation happens

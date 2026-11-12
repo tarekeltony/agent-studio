@@ -26,6 +26,7 @@ MARKERS = {
         "two-line rows": "function titleDir",
         "home team and week": "function teamHtml",
         "cairo 12-hour": "const TZ = 'Africa/Cairo';",
+        "clickable paths": "function linkify(div)",
     },
     "web/v3.css": {
         "side list footer": ".agentsline .sa {",
@@ -42,6 +43,7 @@ MARKERS = {
         "list view setting": "ui_list_by",
         "companion setting": "ui_companions",
         "spoken acknowledgement": "/api/voice/ack",
+        "open a named file": "/api/open-path",
     },
     "studio/orchestrator.py": {"visible steps": "events_full=", "companion update line": "studio_takeaway",
                                "partial files kept": 'kind="partial file"'},

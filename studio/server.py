@@ -1795,6 +1795,61 @@ def preview(aid: str):
     return {"kind": "binary", "note": "no inline preview for this file type; download or open the folder", "pii": bool(a["pii"])}
 
 
+# 12-Nov (Tarek: "تحويل الروابط الي روابط قابلة للضغط عليها"): a file named in a reply opens on click. Only document
+# types open in their own program; everything else is shown selected in Explorer. Never a program, script or macro file.
+OPENABLE = {".html", ".htm", ".pdf", ".docx", ".xlsx", ".pptx", ".csv", ".txt", ".md", ".json", ".png", ".jpg", ".jpeg",
+            ".gif", ".svg", ".webp", ".mp4", ".mp3", ".wav"}
+
+
+def _open_roots():
+    roots = [config.DATA / "native", config.DATA / "deliverables", Path(r"D:\Consultant Projects")]
+    roots += [Path(r) for r in (load_settings().get("approved_roots") or []) if r]
+    return [r.resolve() for r in roots if str(r).strip()]
+
+
+def _inside(p, roots):
+    s = str(p).lower()
+    return any(s == str(r).lower() or s.startswith(str(r).lower().rstrip("\\/") + os.sep.lower()) for r in roots)
+
+
+def _reveal(p):
+    subprocess.Popen(["explorer.exe", "/select,", str(p)])   # shows the file selected; never runs it
+
+
+@app.post("/api/artifacts/{aid}/open")
+def open_artifact(aid: str):
+    a, p = artifact_or_404(aid)
+    if p.suffix.lower() in OPENABLE:
+        os.startfile(str(p))
+        return {"opened": p.name}
+    _reveal(p)
+    return {"revealed": p.name}
+
+
+@app.post("/api/open-path")
+async def open_path(request: Request):
+    d = await request.json()
+    raw = str(d.get("path") or "").strip().strip("`'\"")
+    if not raw or len(raw) > 600 or "\x00" in raw:
+        raise HTTPException(400, "no path")
+    p = Path(raw)
+    if not p.is_absolute():
+        raise HTTPException(400, "not a full path")
+    try:
+        p = p.resolve()
+    except OSError:
+        raise HTTPException(404, "not found")
+    if not _inside(p, _open_roots()):
+        return JSONResponse({"error": "outside", "detail": "this file is outside the folders Agent Studio may open"}, status_code=403)
+    if not p.exists():
+        return JSONResponse({"error": "missing", "detail": "the file does not exist (any more)"}, status_code=404)
+    if d.get("reveal") or p.is_dir() or p.suffix.lower() not in OPENABLE:
+        _reveal(p)
+        return {"revealed": p.name}
+    os.startfile(str(p))
+    return {"opened": p.name}
+
+
 @app.post("/api/artifacts/{aid}/open-folder")
 def open_folder(aid: str):
     a, p = artifact_or_404(aid)
