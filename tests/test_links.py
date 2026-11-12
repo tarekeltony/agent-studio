@@ -53,3 +53,13 @@ def test_the_page_turns_paths_and_addresses_into_links():
         assert "function linkify(div)" in js and "linkify(div);" in js and "data-agentpath" in js
         assert "post('/api/open-path', { path })" in js and 'data-art-open="${esc(id)}"' in js
         assert "marked.parse(protectPaths(src))" in js   # a plain-text path keeps every backslash (\_ is not eaten)
+
+
+def test_the_side_character_line_is_not_shown_copied_or_spoken():
+    # 12-Nov (Tarek: "انت ملاحظ حاجة ؟"): each reply ended with "تحديث مفيد: ..." repeating its own conclusion
+    for f in ("v3.js", "v3en.js"):
+        js = (WEB / f).read_text(encoding="utf-8")
+        assert "const COMPANION_LINE = /^[ \t]*\**تحديث مفيد\**[ \t]*:.*$/gmu;" in js
+        assert ".replace(COMPANION_LINE, '').replace(/\n{3,}/g, '\n\n').trim(); }" in js     # shown and copied
+        assert "return String(t || '').replace(COMPANION_LINE, ' ')" in js                    # never read aloud
+        assert "const match = chunk.match(/^\s*تحديث مفيد\s*:\s*(.+)$/u);" in js          # the companion still reads it live
