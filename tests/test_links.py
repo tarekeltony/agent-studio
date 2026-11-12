@@ -53,3 +53,11 @@ def test_the_page_turns_paths_and_addresses_into_links():
         assert "function linkify(div)" in js and "linkify(div);" in js and "data-agentpath" in js
         assert "post('/api/open-path', { path })" in js and 'data-art-open="${esc(id)}"' in js
         assert "marked.parse(protectPaths(src))" in js   # a plain-text path keeps every backslash (\_ is not eaten)
+
+
+def test_file_addresses_and_forward_slash_paths_are_links_too():
+    # 12-Nov (Tarek: "الروابط لسه بتظهر (نص) برضه مش رابط قابل للضغط"): file:///C:/... and C:/... forms
+    for f in ("v3.js", "v3en.js"):
+        js = (WEB / f).read_text(encoding="utf-8")
+        assert "const FILE_URL = /^file:" in js and "function toPath(t)" in js and "path = toPath(path);" in js
+        assert "const full = toPath(href);" in js                          # markdown links to file:/// too

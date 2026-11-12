@@ -21,6 +21,7 @@ from pathlib import Path
 
 from . import config, houserules, native, outside, recovery, reviews, router, scopes, taskstate
 from . import plan as planmod
+from . import replyto as _replyto   # 12-Nov: the message Tarek is replying to
 from .adapters import CallSpec
 
 PII = re.compile(r"(\b[\w.+-]+@[\w-]+\.[\w.]+\b|\+?\d[\d \-]{8,}\d|\b(salar(y|ies)|iban|passport|national[ _-]?id|iqama|"
@@ -592,6 +593,13 @@ class SessionRunner:
                 if agent in router.mentions(u["text"]):
                     lines.append(f"  (Tarek mentioned you, @{config.AGENT_LABEL[agent]}: this is addressed to you; "
                                  "answer it yourself)")
+            # 12-Nov (Tarek: "انا قولت ل كلود اني متفق مع رأي هيرميس، كلود اتكلم على حاجة مختلفة"): quote what he replies to
+            last = next((u for u in reversed(updates) if u.get("event_seq") and (u.get("text") or "").strip()), None)
+            if last:
+                try:
+                    lines += _replyto.block(self.store.events(self.sid), agent, int(last["event_seq"]), last["text"])
+                except Exception as ex:   # a quote is a help, never a reason for a call to fail
+                    self.store.diag("reply-to quote skipped", error=f"{type(ex).__name__}: {ex}")
         lines += ["", f"## Session request (brief v{b.get('version', 1)})", b.get("request", "")]
         if allow_consult:
             lines += ["", CONSULT_NOTE]

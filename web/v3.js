@@ -101,7 +101,9 @@ function rich(src) {
     if (href && !/^(https?:|mailto:)/i.test(href)) {   // a file the agent names (./x.md, a full path): open it in the app
       let name = href.replace(/\\/g, '/').split('/').pop().split(/[?#]/)[0];
       try { name = decodeURIComponent(name); } catch (_) {}
-      a.setAttribute('href', '#'); a.setAttribute('data-agentfile', name); a.title = 'افتح ' + name;
+      a.setAttribute('href', '#'); a.setAttribute('data-agentfile', name); a.title = 'افتح ' + name; a.classList.add('flink');
+      const full = toPath(href);   // 12-Nov: file:///C:/... or C:\... in a markdown link opens that exact file
+      if (/^[A-Za-z]:\\/.test(full)) a.setAttribute('data-agentpath', full);
       return;
     }
     a.target = '_blank'; a.rel = 'noopener noreferrer';
@@ -113,12 +115,20 @@ function rich(src) {
 // 12-Nov (Tarek: "اضف خاصية تحويل الروابط الي روابط قابلة للضغط عليها"): addresses and file paths in a reply open on click
 const URL_ONE = /^https?:\/\/[^\s<>"']+$/i;
 const PATH_ONE = /^(?:[A-Za-z]:[\\/]|\.{0,2}[\\/]|~[\\/])?(?:[^\\/:*?"<>|\r\n]+[\\/])*[^\\/:*?"<>|\r\n]+\.[A-Za-z0-9]{1,5}$/;
-const PATH_IN = /[A-Za-z]:\\(?:[^\\\r\n<>:"|?*]+\\)*[^\\\r\n<>:"|?*]+?\.[A-Za-z0-9]{1,5}(?![A-Za-z0-9])/g;
+// a full Windows path, with back or forward slashes, optionally as a file:/// address (12-Nov)
+const PATH_IN = /(?:file:\/\/\/?)?[A-Za-z]:[\\/](?:[^\\/\r\n<>:"|?*`]+[\\/])*[^\\/\r\n<>:"|?*`]+?\.[A-Za-z0-9]{1,5}(?![A-Za-z0-9])/gi;
+const FILE_URL = /^file:\/\/\/?[A-Za-z]:[\\/]/i;
+function toPath(t) {
+  let p = String(t || '').trim().replace(/^file:\/\/\/?/i, '');
+  try { p = decodeURIComponent(p); } catch (_) {}
+  return /^[A-Za-z]:[\\/]/.test(p) ? p.replace(/\//g, '\\') : p;
+}
 // a Windows path in plain text is marked as code before formatting, so \_ in it is not eaten as an escape
 function protectPaths(src) {
   return String(src || '').split(/(```[\s\S]*?```|`[^`\n]*`)/).map((part, i) => (i % 2 ? part : part.replace(PATH_IN, (m) => '`' + m + '`'))).join('');
 }
 function fileLink(path) {
+  path = toPath(path);
   const a = document.createElement('a');
   const name = path.replace(/\\/g, '/').split('/').pop();
   a.href = '#'; a.className = 'flink'; a.setAttribute('data-agentfile', name); a.title = 'افتح ' + name;
@@ -132,7 +142,7 @@ function linkify(div) {
     if (URL_ONE.test(t)) {
       const a = document.createElement('a'); a.href = t; a.target = '_blank'; a.rel = 'noopener noreferrer';
       c.replaceWith(a); a.appendChild(c);
-    } else if (t.length < 400 && PATH_ONE.test(t) && /[\\/]|\.(html?|pdf|docx|xlsx|pptx|csv|md|txt|json|png|jpe?g|svg)$/i.test(t)) {
+    } else if (t.length < 600 && (FILE_URL.test(t) || (PATH_ONE.test(t) && /[\\/]|\.(html?|pdf|docx|xlsx|pptx|csv|md|txt|json|png|jpe?g|svg)$/i.test(t)))) {
       const a = fileLink(t); c.replaceWith(a); a.appendChild(c);
     }
   });
@@ -1013,6 +1023,7 @@ function renderNewBox() {
         <button class="pill talk${VM.on ? ' on' : ''}" data-act="voice" type="button"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>${VM.on ? 'وقّف الكلام' : 'اتكلم'}</button>
         <button class="pill" data-act="newopts" type="button" aria-expanded="${!!S.newPop}"><svg viewBox="0 0 24 24"><path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/></svg>خيارات متقدمة</button>
         <button class="pill" data-act="savetpl" type="button" title="احفظ الطلب ده وخياراته كقالب ترجع له">احفظ كقالب</button>
+        <button class="pill imp" id="btnImprove" data-act="improve" type="button" title="يرتّب طلبك في شكل واضح للـ agents قبل ما تبدأ؛ بتشوفه وتعدّله الأول، وكلامك الأصلي بيتبعت معاه"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.6 4.4L18 9l-4.4 1.6L12 15l-1.6-4.4L6 9l4.4-1.6zM18.5 14l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z"/></svg><span>حسّن الطلب</span></button>
         <span class="sp"></span><span class="sub" id="draftNote">${S.draft ? 'المسودة محفوظة' : ''}</span>
         <button class="btn primary" data-act="start" type="button">ابدأ</button></div>
       <div class="pop" id="newPop"${S.newPop ? '' : ' hidden'}></div></div>
@@ -2387,6 +2398,32 @@ async function openPath(path) {
   catch (e) { toast(/outside/.test(e.message) ? 'الملف ده برّه الفولدرات اللي البرنامج مسموحله يفتحها.' : /missing|404/.test(e.message) ? 'الملف ده مش موجود.' : e.message, true); }
 }
 async function openArtifact(id) { try { await post(`/api/artifacts/${id}/open`); } catch (e) { toast(e.message, true); } }
+// 12-Nov (Tarek: "ما اكتبه يتعمله rewrite as a prompt engineering ... ابدا بالاتنين"): optional, shown before it is used
+async function improveRequest() {
+  const b = $('box'), text = ((b && b.value) || '').trim(), btn = $('btnImprove');
+  if (text.length < 10) { toast('اكتب الطلب الأول، وبعدين حسّنه', true); return; }
+  if (btn) { btn.disabled = true; btn.classList.add('busy'); btn.querySelector('span').textContent = 'بيحسّن...'; }
+  try {
+    const r = await post('/api/improve', { text });
+    S.improveOrig = text;
+    modal('الطلب بعد التحسين', `<p class="sub">راجعه وعدّل فيه براحتك. كلامك الأصلي هيتبعت معاه بالحرف.</p><label class="sr" for="impText">الطلب بعد التحسين</label><textarea id="impText" class="imp-text" dir="auto">${esc(r.text)}</textarea><details class="imp-orig"><summary>كلامك الأصلي</summary><div dir="auto">${esc(text)}</div></details>`,
+      '<button class="tbtn" data-act="close-modal" type="button">إلغاء</button><button class="tbtn pri" data-act="improve-use" type="button">استخدمه</button>');
+    document.querySelector('.modal').classList.add('wide');
+  } catch (e) { toast(/short/.test(e.message) ? 'اكتب الطلب الأول، وبعدين حسّنه' : 'التحسين ما رجعش، جرّب تاني', true); }
+  finally { if (btn) { btn.disabled = false; btn.classList.remove('busy'); btn.querySelector('span').textContent = 'حسّن الطلب'; } }
+}
+function useImproved() {
+  const t = (($('impText') && $('impText').value) || '').trim(), b = $('box');
+  closeModal();
+  if (!t || !b) return;
+  b.value = `${t}\n\n---\nكلامي بالحرف:\n${S.improveOrig || ''}`;
+  b.dispatchEvent(new Event('input', { bubbles: true }));
+  b.focus();
+}
+// a long request lights the button up as a hint; it never runs by itself
+document.addEventListener('input', (e) => {
+  if (e.target && e.target.id === 'box' && $('btnImprove')) $('btnImprove').classList.toggle('suggest', e.target.value.trim().length > 280);
+});
 function openAgentFile(name, path) {
   const arts = ((S.sess && S.sess.artifacts) || []).filter((a) => a.name.toLowerCase() === String(name || '').toLowerCase());
   if (!arts.length) {
@@ -3141,6 +3178,8 @@ document.addEventListener('click', async (ev) => {
     case 'pin-yes': return confirmPin();
     case 'aswork': return asWork();
     case 'savetpl': return saveTemplate();
+    case 'improve': return improveRequest();
+    case 'improve-use': return useImproved();
     case 'savetpl-yes': return confirmSaveTemplate();
     case 'newproj': return newProject();
     case 'newproj-yes': return confirmNewProject();

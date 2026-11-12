@@ -690,6 +690,19 @@ def _sap_reference():
 references.baseline_provider = _sap_reference
 
 
+@app.post("/api/improve")
+async def improve_request(request: Request):
+    """12-Nov: "Improve request" on the new-task box: a clearer structured version for Tarek to accept or edit."""
+    d = await request.json()
+    try:
+        text = await asyncio.to_thread(__import__("studio.improve", fromlist=["rewrite"]).rewrite, adapter, d.get("text") or "")
+    except ValueError as ex:
+        raise HTTPException(400, str(ex))
+    except RuntimeError as ex:
+        return JSONResponse({"error": "failed", "detail": str(ex)}, status_code=502)
+    return {"text": text}
+
+
 @app.get("/api/library")
 def library():
     """Everything agents rely on as reference, in one place (Tarek's own screen only)."""

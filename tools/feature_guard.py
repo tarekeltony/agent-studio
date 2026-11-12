@@ -27,6 +27,8 @@ MARKERS = {
         "home team and week": "function teamHtml",
         "cairo 12-hour": "const TZ = 'Africa/Cairo';",
         "clickable paths": "function linkify(div)",
+        "file addresses as links": "function toPath(t)",
+        "improve request": "async function improveRequest()",
     },
     "web/v3.css": {
         "side list footer": ".agentsline .sa {",
@@ -44,14 +46,15 @@ MARKERS = {
         "companion setting": "ui_companions",
         "spoken acknowledgement": "/api/voice/ack",
         "open a named file": "/api/open-path",
+        "improve route": "/api/improve",
     },
     "studio/orchestrator.py": {"visible steps": "events_full=", "companion update line": "studio_takeaway",
-                               "partial files kept": 'kind="partial file"'},
+                               "partial files kept": 'kind="partial file"', "reply-to quote": "_replyto.block("},
     "studio/voice.py": {"fast listening": "def listen_smart", "quick acknowledgement": "def quick_ack"},
     "studio/adapters.py": {"visible steps": "--events-full"},
     "studio/store.py": {"full event history": "def events(self, sid, after=0, limit=None):"},
 }
-FILES = ["studio/daily_backup.py", "tools/restore_backup.py", "studio/autoname.py", "studio/sidechat.py", "studio/references.py", "web/companion-motion.js"]
+FILES = ["studio/replyto.py", "studio/improve.py", "studio/daily_backup.py", "tools/restore_backup.py", "studio/autoname.py", "studio/sidechat.py", "studio/references.py", "web/companion-motion.js"]
 
 REPO_ONLY = ["RESTORE.md", "requirements.txt"]   # repo files the installed app does not carry
 
