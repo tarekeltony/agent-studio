@@ -1,0 +1,9 @@
+Copyright (c) 2026 Tarek Eltony. All rights reserved.
+
+This repository is private. No permission is granted to use, copy, modify, merge, publish, distribute, sublicense or
+sell any part of it without the copyright holder's written consent.
+
+An open-source license may be chosen for a future public release; until then this notice applies.
+
+Third-party components keep their own licenses: marked (MIT), DOMPurify (Apache-2.0 or MPL-2.0), MQTT.js (MIT),
+Electron (MIT), FastAPI (MIT) and the Python packages listed in requirements.txt.

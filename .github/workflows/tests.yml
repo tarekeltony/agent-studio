@@ -1,0 +1,26 @@
+# Runs the test suite on a clean Windows machine. Started by hand (Actions tab, "Run workflow") so private-repo
+# minutes are spent only when wanted; the tests use fixture agents and make no real agent calls.
+name: tests
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - name: Install packages
+        run: python -m pip install -r requirements.txt
+      - name: Feature guard
+        run: python tools/feature_guard.py .
+      - name: Tests
+        working-directory: tests
+        run: python -m pytest -q -p no:cacheprovider

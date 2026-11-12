@@ -28,3 +28,4 @@ settings.json
 .env
 .env.*
 .playwright-cli/
+!docs/images/*.png

@@ -1,0 +1,33 @@
+name: Bug report
+description: Something in Agent Studio does not work as expected
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected and what you saw instead. A screenshot helps.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: "1. Open ...\n2. Send ...\n3. See ..."
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options: [Conversation, Agents, Home page, Side list, Library, Voice, Phone app, Teams and schedules, Backup, Install, Other]
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The commit or date of the installed version
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Privacy
+      options:
+        - label: I removed employee data, keys and personal details from this report
+          required: true

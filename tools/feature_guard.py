@@ -50,7 +50,9 @@ MARKERS = {
     "studio/voice.py": {"fast listening": "def listen_smart", "quick acknowledgement": "def quick_ack"},
     "studio/adapters.py": {"visible steps": "--events-full"},
 }
-FILES = ["studio/daily_backup.py", "tools/restore_backup.py", "RESTORE.md", "requirements.txt", "studio/autoname.py", "studio/sidechat.py", "studio/references.py", "web/companion-motion.js"]
+FILES = ["studio/daily_backup.py", "tools/restore_backup.py", "studio/autoname.py", "studio/sidechat.py", "studio/references.py", "web/companion-motion.js"]
+
+REPO_ONLY = ["RESTORE.md", "requirements.txt"]   # repo files the installed app does not carry
 
 
 def missing(root):
@@ -60,6 +62,8 @@ def missing(root):
         text = p.read_text(encoding="utf-8") if p.is_file() else ""
         out += [f"{rel}: {name}" for name, mark in marks.items() if mark not in text]
     out += [f"{rel}: file" for rel in FILES if not (root / rel).is_file()]
+    if (root / ".git").exists():
+        out += [f"{rel}: file" for rel in REPO_ONLY if not (root / rel).is_file()]
     return out
 
 
