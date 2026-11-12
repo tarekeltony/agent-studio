@@ -695,12 +695,13 @@ async def improve_request(request: Request):
     """12-Nov: "Improve request" on the new-task box: a clearer structured version for Tarek to accept or edit."""
     d = await request.json()
     try:
-        text = await asyncio.to_thread(__import__("studio.improve", fromlist=["rewrite"]).rewrite, adapter, d.get("text") or "")
+        text, by = await asyncio.to_thread(__import__("studio.improve", fromlist=["rewrite"]).rewrite, adapter,
+                                           d.get("text") or "", 120, mgr.slots.get("codex"))
     except ValueError as ex:
         raise HTTPException(400, str(ex))
     except RuntimeError as ex:
         return JSONResponse({"error": "failed", "detail": str(ex)}, status_code=502)
-    return {"text": text}
+    return {"text": text, "by": by}
 
 
 @app.get("/api/library")

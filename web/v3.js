@@ -2406,7 +2406,7 @@ async function improveRequest() {
   try {
     const r = await post('/api/improve', { text });
     S.improveOrig = text;
-    modal('الطلب بعد التحسين', `<p class="sub">راجعه وعدّل فيه براحتك. كلامك الأصلي هيتبعت معاه بالحرف.</p><label class="sr" for="impText">الطلب بعد التحسين</label><textarea id="impText" class="imp-text" dir="auto">${esc(r.text)}</textarea><details class="imp-orig"><summary>كلامك الأصلي</summary><div dir="auto">${esc(text)}</div></details>`,
+    modal('الطلب بعد التحسين', `<p class="sub">${r.by === 'claude' ? 'حسّنه Claude لأن Codex كان مشغول.' : 'حسّنه Codex.'} راجعه وعدّل فيه براحتك. كلامك الأصلي هيتبعت معاه بالحرف.</p><label class="sr" for="impText">الطلب بعد التحسين</label><textarea id="impText" class="imp-text" dir="auto">${esc(r.text)}</textarea><details class="imp-orig"><summary>كلامك الأصلي</summary><div dir="auto">${esc(text)}</div></details>`,
       '<button class="tbtn" data-act="close-modal" type="button">إلغاء</button><button class="tbtn pri" data-act="improve-use" type="button">استخدمه</button>');
     document.querySelector('.modal').classList.add('wide');
   } catch (e) { toast(/short/.test(e.message) ? 'اكتب الطلب الأول، وبعدين حسّنه' : 'التحسين ما رجعش، جرّب تاني', true); }

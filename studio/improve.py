@@ -55,18 +55,36 @@ Rewrite:
 </request>"""
 
 
-def rewrite(adapter, text, timeout_s=120):
-    """-> the rewritten request (str). Raises ValueError for an empty or too long request, RuntimeError on failure."""
+CODEX_WAIT_S = 15    # Codex busy in a conversation for longer than this: Claude Haiku rewrites instead
+
+
+def _call(adapter, agent, text, timeout_s):
+    kw = {"effort": "low"} if agent == "codex" else {"model": "haiku"}
+    spec = CallSpec(agent=agent, brief={"objective": PROMPT.replace("{request}", text)},
+                    task_id=f"improve-{uuid.uuid4().hex[:8]}", caller="studio-improve", timeout_s=timeout_s,
+                    no_native_history=True, title="Agent Studio · improve request", **kw)
+    env = adapter.start(spec, lambda e: None).wait()
+    out = PEER_BLOCK.sub("", str(env.get("result_text") or "")).replace("\u2014", "-").strip()
+    return out if env.get("transport") == "ok" and len(out) >= 10 else ""
+
+
+def rewrite(adapter, text, timeout_s=120, codex_lock=None):
+    """-> (rewritten request, agent that did it). Codex first (Tarek's choice, 12-Nov), under the service-wide Codex
+    lock; Claude Haiku when Codex stays busy or fails. Raises ValueError for bad input, RuntimeError when both fail."""
     text = (text or "").strip()
     if len(text) < 10:
         raise ValueError("the request is too short to improve")
     if len(text) > MAX_IN:
         raise ValueError("the request is too long to improve")
-    spec = CallSpec(agent="claude", brief={"objective": PROMPT.replace("{request}", text)},
-                    task_id=f"improve-{uuid.uuid4().hex[:8]}", caller="studio-improve", timeout_s=timeout_s,
-                    model="haiku", no_native_history=True, title="Agent Studio · improve request")
-    env = adapter.start(spec, lambda e: None).wait()
-    out = PEER_BLOCK.sub("", str(env.get("result_text") or "")).replace("\u2014", "-").strip()
-    if env.get("transport") != "ok" or len(out) < 10:
+    if codex_lock is None or codex_lock.acquire(timeout=CODEX_WAIT_S):
+        try:
+            out = _call(adapter, "codex", text, timeout_s)
+        finally:
+            if codex_lock is not None:
+                codex_lock.release()
+        if out:
+            return out, "codex"
+    out = _call(adapter, "claude", text, timeout_s)
+    if not out:
         raise RuntimeError("the rewrite did not come back; try again")
-    return out
+    return out, "claude"

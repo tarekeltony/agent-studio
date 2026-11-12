@@ -2407,7 +2407,7 @@ async function improveRequest() {
   try {
     const r = await post('/api/improve', { text });
     S.improveOrig = text;
-    modal('Improved request', `<p class="sub">Review and edit it as you like. Your original words are sent with it, exactly.</p><label class="sr" for="impText">Improved request</label><textarea id="impText" class="imp-text" dir="auto">${esc(r.text)}</textarea><details class="imp-orig"><summary>Your original words</summary><div dir="auto">${esc(text)}</div></details>`,
+    modal('Improved request', `<p class="sub">${r.by === 'claude' ? 'Improved by Claude because Codex was busy.' : 'Improved by Codex.'} Review and edit it as you like. Your original words are sent with it, exactly.</p><label class="sr" for="impText">Improved request</label><textarea id="impText" class="imp-text" dir="auto">${esc(r.text)}</textarea><details class="imp-orig"><summary>Your original words</summary><div dir="auto">${esc(text)}</div></details>`,
       '<button class="tbtn" data-act="close-modal" type="button">Cancel</button><button class="tbtn pri" data-act="improve-use" type="button">Use it</button>');
     document.querySelector('.modal').classList.add('wide');
   } catch (e) { toast(/short/.test(e.message) ? 'Write the request first, then improve it' : 'The improvement did not come back, try again', true); }
