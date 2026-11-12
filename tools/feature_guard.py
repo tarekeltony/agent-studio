@@ -29,12 +29,15 @@ MARKERS = {
         "clickable paths": "function linkify(div)",
         "file addresses as links": "function toPath(t)",
         "improve request": "async function improveRequest()",
+        "slash menu": "function updateSlashPop()",
+        "slash native send": "native: nativeFor(text)",
     },
     "web/v3.css": {
         "side list footer": ".agentsline .sa {",
         "side list switch": ".listby {",
         "away card": ".away",
         "companion": ".companion",
+        "slash menu": ".slash-pop {",
     },
     "web/v3.html": {"library button": 'id="goLib"', "text size button": 'id="goText"', "companion rail": 'id="companion"'},
     "studio/server.py": {
@@ -47,14 +50,17 @@ MARKERS = {
         "spoken acknowledgement": "/api/voice/ack",
         "open a named file": "/api/open-path",
         "improve route": "/api/improve",
+        "slash menu api": "/api/capabilities",
+        "slash native message": "def _post_native(",
     },
     "studio/orchestrator.py": {"visible steps": "events_full=", "companion update line": "studio_takeaway",
-                               "partial files kept": 'kind="partial file"', "reply-to quote": "_replyto.block("},
+                               "partial files kept": 'kind="partial file"', "reply-to quote": "_replyto.block(",
+                               "slash native call": "def post_native("},
     "studio/voice.py": {"fast listening": "def listen_smart", "quick acknowledgement": "def quick_ack"},
-    "studio/adapters.py": {"visible steps": "--events-full"},
+    "studio/adapters.py": {"visible steps": "--events-full", "slash native flag": '"--native"'},
     "studio/store.py": {"full event history": "def events(self, sid, after=0, limit=None):"},
 }
-FILES = ["studio/replyto.py", "studio/improve.py", "studio/daily_backup.py", "tools/restore_backup.py", "studio/autoname.py", "studio/sidechat.py", "studio/references.py", "web/companion-motion.js"]
+FILES = ["studio/capabilities.py", "studio/replyto.py", "studio/improve.py", "studio/daily_backup.py", "tools/restore_backup.py", "studio/autoname.py", "studio/sidechat.py", "studio/references.py", "web/companion-motion.js"]
 
 REPO_ONLY = ["RESTORE.md", "requirements.txt"]   # repo files the installed app does not carry
 

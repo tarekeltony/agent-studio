@@ -89,6 +89,14 @@ class FakeHandle:
             self.result = {"transport": "refused", "task_status": "blocked_boundary",
                            "error": "FIXTURE: sensitive input authorized for transfer, but this mode has no enforced write boundary"}
             return
+        if getattr(s, "native", False):     # 12-Nov: like ask_peer --native: the agent answers in its own words, no contract
+            text = f"FIXTURE-NATIVE-{s.agent.upper()}: ran [{obj[:200]}] (FIXTURE output, not a real agent)."
+            for i in range(0, len(text), 20):
+                self.on_event({"type": "output.chunk", "text": text[i:i + 20]})
+            self.result = {"transport": "ok", "task_status": "unreported", "result_text": text, "peer_result": None,
+                           "artifacts": [], "duration_s": 0, "usage": {"tokens": 10}, "native_session": self.native_id,
+                           "enforcement": "TEST FIXTURE (no real enforcement)", "tripwire": "ok (originals unchanged)"}
+            return
         token = f"FIXTURE-ANSWER-{s.agent.upper()}-{s.task_id[-4:]}"
         if "[fixture:companion-hold]" in obj:
             self.on_event({"type": "tool.started", "tool": "Bash", "tool_id": "read1", "summary": "Get-Content inputs.txt"})
@@ -217,5 +225,7 @@ class FakeAdapter:
         self.specs.append({"agent": spec.agent, "task_id": spec.task_id, "resume": spec.resume_session,
                            "new_id": spec.new_session_id, "title": spec.title, "workspace": spec.workspace,
                            "no_native": spec.no_native_history, "model": spec.model, "effort": spec.effort,
-                           "perm": spec.perm_mode, "web": spec.web, "sensitive_ok": spec.sensitive_ok, "boundary_ok": spec.boundary_ok})
+                           "perm": spec.perm_mode, "web": spec.web, "sensitive_ok": spec.sensitive_ok, "boundary_ok": spec.boundary_ok,
+                           "native": getattr(spec, "native", False), "allow_mcp": list(spec.allow_mcp or []),
+                           "objective": spec.brief.get("objective", "")})
         return FakeHandle(spec, on_event)

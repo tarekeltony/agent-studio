@@ -384,6 +384,7 @@ class CallSpec:
     effort: str = ""                # low|medium|high|xhigh|max, "" = the agent's own default
     no_native_history: bool = False # sensitive sessions: keep nothing in the agent's own history
     events_full: bool = False       # 11-Nov: live step descriptions are not blanked for a sensitive-data brief
+    native: bool = False            # 12-Nov: the "/" menu: the objective reaches the CLI exactly as written (ask_peer --native)
 
     def validate(self):
         if self.agent not in config.ALL_AGENTS:
@@ -570,6 +571,8 @@ class LiveAdapter:
             cmd += ["--model", spec.model]
         if spec.effort:
             cmd += ["--effort", spec.effort]
+        if spec.native:      # 12-Nov: a skill, command or MCP request run by the agent's own mechanism, no template
+            cmd.append("--native")
         env = {k: v for k, v in os.environ.items() if k not in ("PEER_DEPTH", "PEER_SELF")}  # the service is not a peer
         env["PYTHONIOENCODING"] = "utf-8"
         try:      # fail-closed: no Job Object, no call (the agent is never started outside one)

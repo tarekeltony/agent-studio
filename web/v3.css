@@ -1116,3 +1116,40 @@ html { zoom: var(--z); }
 .ask-m .lnk.undo { color: var(--bad); font-weight: 600; }
 .ask-card.gone .ask-h { text-decoration: line-through; opacity: .55; }
 .deliv.gone { color: var(--ink-3); }
+
+/* ================================================================ "/" menu (12-Nov): each agent's own skills, commands, plugins, MCP */
+.slash-pop { position: absolute; bottom: calc(100% + 6px); inset-inline: 8px; z-index: 31; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-md);
+  box-shadow: var(--shadow-3); display: flex; flex-direction: column; max-height: min(62vh, 560px); overflow: hidden; font-size: var(--fs-sm); }
+.slash-pop[hidden] { display: none; }
+.ask .slash-pop { bottom: auto; top: calc(100% + 6px); }
+.sl-top { display: flex; align-items: center; gap: 6px; padding: 8px 10px 4px; }
+.sl-top .sp { flex: 1; }
+.sl-q { font-family: var(--mono); color: var(--accent); font-weight: 600; }
+.sl-chips { display: flex; flex-wrap: wrap; gap: 4px; padding: 2px 10px; }
+.sl-top, .sl-chips, .sl-det, .sl-foot { flex: none; }
+.sl-chips.cats { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 4px; }
+.sl-chips.cats .sl-chip { flex: none; }
+.sl-chip { display: inline-flex; align-items: center; gap: 4px; border: 1px solid var(--line); background: var(--surface); color: var(--ink-2); border-radius: var(--r-pill); padding: 1px 9px; font-size: 12px; cursor: pointer; }
+.sl-chip .av { width: 16px; height: 16px; font-size: 9px; }
+.sl-chip small { color: var(--ink-3); }
+.sl-chip.on { background: var(--teal-tint); border-color: var(--accent); color: var(--accent); font-weight: 600; }
+.sl-list { overflow: auto; padding: 4px; flex: 1; min-height: 60px; }
+.sl-h { font-size: 11px; font-weight: 700; color: var(--ink-3); padding: 8px 8px 3px; }
+.sl-item { display: flex; align-items: center; gap: 8px; padding: 5px 8px; border-radius: 6px; cursor: pointer; }
+.sl-item.on, .sl-item:hover { background: var(--accent-l); }
+.sl-item.off .sl-x b { color: var(--ink-3); }
+.sl-item .av { width: 20px; height: 20px; flex: none; }
+.sl-k { width: 18px; text-align: center; color: var(--accent); flex: none; }
+.sl-x { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.sl-x b { font-family: var(--mono); font-size: 12.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: start; }
+.sl-x small { color: var(--ink-3); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sl-star { border: 0; background: none; color: var(--ink-4); font-size: 15px; line-height: 1; padding: 2px 4px; cursor: pointer; flex: none; }
+.sl-star.on, .sl-star:hover { color: var(--amber); }
+.sl-empty { padding: 14px 10px; color: var(--ink-3); }
+.sl-det { border-top: 1px solid var(--line-2); padding: 6px 10px; display: flex; flex-direction: column; gap: 2px; font-size: 12px; color: var(--ink-2); }
+.sl-det .warn { color: var(--warn); }
+.sl-det small { color: var(--ink-4); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sl-det code { font-family: var(--mono); }
+.sl-foot { border-top: 1px solid var(--line-2); padding: 4px 10px 6px; font-size: 11px; color: var(--ink-4); }
+.nchip { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 600; color: var(--accent); background: var(--teal-tint); border-radius: var(--r-pill); padding: 1px 9px; }
+@media (max-width: 640px) { .slash-pop { inset-inline: 0; max-height: 55vh; } .sl-x small { display: none; } }

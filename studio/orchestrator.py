@@ -437,14 +437,17 @@ class SessionRunner:
     # ------------------------------------------------------------------ the one way an agent is invoked
     def call(self, agent, role, msg_type, task, round, step_key, context=None, expected=None, recipient=None,
              extra_contract="", allow_consult=False, follow_up=False, thread="main", perm_override=None, voice=False,
-             force=False, avoid=(), chat=False, retry_brief=None, retry_of=None, member=None):
+             force=False, avoid=(), chat=False, retry_brief=None, retry_of=None, member=None, native=None):
         """force: Tarek chose this agent himself (a retry), so a recorded quota limit does not stop the call.
-        avoid: agents that must not take this call over (e.g. the author of the answer being verified)."""
+        avoid: agents that must not take this call over (e.g. the author of the answer being verified).
+        native (12-Nov, the "/" menu): {"item": {...}, "prompt": exact text, "allow_mcp": [server] | None}. The prompt
+        reaches the agent's CLI exactly as written (ask_peer --native), so its own skill, command or MCP server runs;
+        no template, no task state, no inbox; never handed to another agent (the token is this agent's own)."""
         if member:     # 09-Nov: a team member has its OWN native session and folder, even beside a same-provider member
             thread = f"m:{member['id']}"
         kw = dict(context=context, expected=expected, recipient=recipient, extra_contract=extra_contract,
                   allow_consult=allow_consult, follow_up=follow_up, thread=thread, perm_override=perm_override, voice=voice,
-                  chat=chat, member=member)
+                  chat=chat, member=member, native=native)
         reuse = self.store.find_step(self.sid, step_key)
         rerun_failed = False
         if reuse and not follow_up and reuse["status"] == "failed":
@@ -492,6 +495,11 @@ class SessionRunner:
                 return Result(None, agent, "blocked", "", {},
                               {"error": f"{config.AGENT_LABEL[agent]} cannot take part ({why})"})
         lim = None if force else self.mgr.limited(agent)
+        if lim and native:   # 12-Nov: a native command belongs to this agent; nobody else runs it under its name
+            self.ev("agent.unavailable", round=round, meta={"agent": agent, "until": lim["until"], "to": None,
+                    "note": f"{config.AGENT_LABEL[agent]} is out of quota for about {until_text(lim['until'])}; "
+                            "this command runs only in its own tool, so it is not handed to another agent."})
+            return Result(None, agent, "blocked", "", {}, {"error": f"out of quota: {lim['note']}"})
         if lim and member:   # 09-Nov: a team member's step never moves to another provider behind its name
             self.ev("agent.unavailable", round=round, meta={"agent": agent, "until": lim["until"], "to": None,
                     "member_id": member.get("id"), "note": f"{config.AGENT_LABEL[agent]} is out of quota for about "
@@ -525,7 +533,7 @@ class SessionRunner:
         task_id = re.sub(r"[^A-Za-z0-9-]", "-", f"{self.sid[-6:]}-{step_key}-{agent}-{uuid.uuid4().hex[:4]}")[:120]
         with self.lock:
             prepared = (agent, self.steer_gen.get(agent, 0))
-            updates = [] if retry_brief is not None else self.take_inbox(agent)
+            updates = [] if (retry_brief is not None or native) else self.take_inbox(agent)
             # one snapshot per dispatch, taken with the inbox under the same lock (Codex review: no correction may fall
             # between what the agent is told and what the inbox delivered)
             tstate = taskstate.build(self.store, self.sid)
@@ -624,6 +632,8 @@ class SessionRunner:
             retry_rev = (self.store.task(retry_of) or {}).get("state_rev") if retry_of else None
         else:
             brief_json = {k: v for k, v in brief_json.items() if v}
+        if native:     # exactly Tarek's command: no template, no task state (ask_peer --native sends only this)
+            brief_json = {"objective": native["prompt"]}
         perm = "full"   # Tarek 08-Nov: every call in every conversation has full access (no read-only turns)
         if perm_override == "work":   # arena runs (09-Nov): an own folder only. DeepSeek has full access like the others
             perm = "work"             # (Tarek, 10-Nov-2026: "اعطي ديبسيك نفس الصلاحيات")
@@ -640,13 +650,14 @@ class SessionRunner:
                 "context_chars": len(context or ""), "has_body": True, "retry_of": retry_of,
                 "state_rev": tstate["revision"], "state_scope": scope, "retry_state_rev": retry_rev,
                 "member_id": (member or {}).get("id"), "member_name": (member or {}).get("name"),
-                "member_role": (member or {}).get("role"), "temporary": bool((member or {}).get("temporary"))},
+                "member_role": (member or {}).get("role"), "temporary": bool((member or {}).get("temporary")),
+                "native": (native or {}).get("item")},
                 body={"text": task, "context": context or "", "brief": brief_json})
         for u in updates:
             self.ev("user.applied", task_id=task_id, meta={"message_seq": u["event_seq"], "agent": agent,
                     "note": f"delivered to {config.AGENT_LABEL[agent]} with this call"})
         ns = self.native_plan(agent, perm, role, thread)
-        if (retry_brief is None and scope != "blind" and ns.get("fresh_after")
+        if (retry_brief is None and not native and scope != "blind" and ns.get("fresh_after")
                 and "### The conversation so far" not in (context or "")):
             # a NEW linked session must not start blind: give it the recent conversation (never in a blind call: the
             # transcript would show other participants' drafts)
@@ -669,7 +680,8 @@ class SessionRunner:
                         allow_mcp=list(((member or {}).get("tools") or {}).get("mcp") or []
                                        if ((member or {}).get("tools") or {}).get("mcp") is not None else
                                        (pscope.get("mcp") or {}).get(agent) if pscope and agent in (pscope.get("mcp") or {})
-                                       else st["allow_mcp"].get(agent) or []),
+                                       else st["allow_mcp"].get(agent) or [])
+                        if not (native and native.get("allow_mcp") is not None) else list(native["allow_mcp"]),
                         sensitive_ok=self.sensitive_ok(),
                         boundary_ok=(config.BOUNDARY_STANDING_AUTH
                                      if config.app_settings().get("full_access_standing", True) else ""),
@@ -677,7 +689,8 @@ class SessionRunner:
                         resume_session=ns["resume"], budget_usd=st.get("claude_budget_usd") if agent == "claude" else None,
                         new_session_id=ns["new_id"], workspace=str(ns["folder"]), title=ns["title"],
                         no_native_history=ns["no_native"], model=am["model"], effort=am["effort"],
-                        events_full=not s.get("sensitive"))   # 11-Nov: he sees the steps unless HE marked it sensitive
+                        events_full=not s.get("sensitive"),   # 11-Nov: he sees the steps unless HE marked it sensitive
+                        native=bool(native))
         if recipient is None:
             recipient = "you" if agent == s["coordinator"] else s["coordinator"]
         t0 = time.time()
@@ -749,6 +762,9 @@ class SessionRunner:
         text = env.get("result_text") or ""
         pr = env.get("peer_result") or {}
         status = classify(env, text)
+        if (native and status == "partial" and env.get("transport") == "ok" and text.strip()
+                and str(env.get("task_status") or "") == "unreported"):
+            status = "completed"     # a native command answers in the agent's own words: no result contract expected
         quota = quota_info(env) if status not in ("completed", "cancelled") else None
         if status in ("failed", "blocked", "partial", "timeout") and not env.get("error") and short_error(env):
             env = {**env, "error": short_error(env)}     # the card shows why, not just "Failed" (03-Nov)
@@ -769,7 +785,7 @@ class SessionRunner:
             self.ev("agent.message", kind="agent", sender=agent, recipient=recipient or s["coordinator"], round=round,
                     task_id=task_id, msg_type=msg_type, observed=False,
                     meta={"status": status, "self_reported_status": pr.get("status"), "observed": observed, "role": role,
-                          "has_body": True},
+                          "has_body": True, "native": (native or {}).get("item")},
                     body={"text": text, "peer_result": pr})
         fk = recovery.failure_kind(status, env, quota=bool(quota))
         self.ev(f"task.{status}", task_id=task_id, round=round, sender="router", meta={
@@ -810,7 +826,7 @@ class SessionRunner:
             if not self.cancelled:
                 return self.call(agent, role, msg_type, task, round, f"{step_key}-auto1", avoid=avoid, force=force,
                                  retry_brief=retry_brief, retry_of=task_id if retry_brief is not None else retry_of, **kw)
-        if (status == "timeout" and worked[0] and not self.cancelled and "-cont" not in step_key and not voice
+        if (status == "timeout" and worked[0] and not self.cancelled and "-cont" not in step_key and not voice and not native
                 and not (s["settings"].get("external_authorization") or "")):
             # 10-Nov (Tarek: "ايضا حل هذه المشكلة", a 31-minute call stopped at the 30-minute limit mid-work): one
             # automatic continuation, in the agent's own session where it can continue it, checking first what is done.
@@ -824,7 +840,7 @@ class SessionRunner:
                     "found, then finish the remaining work. Never repeat an action that may already have happened.")
             return self.call(agent, f"{role} (continued)", msg_type, more, round, f"{step_key}-cont", avoid=avoid,
                              force=True, **{**kw, "follow_up": True})
-        if quota and not text.strip() and not force:      # a retry Tarek aimed at this agent stays with it
+        if quota and not text.strip() and not force and not native:   # a retry Tarek aimed at this agent stays with it
             sub = self.substitute(agent, role, avoid)
             self.ev("agent.unavailable", task_id=task_id, round=round, meta={"agent": agent, "until": quota["until"],
                     "to": sub, "note": f"{config.AGENT_LABEL[agent]} is out of quota for about {until_text(quota['until'])} "
@@ -999,6 +1015,59 @@ class SessionRunner:
         elif not self.busy:
             self.start(follow_up=True)
         return e
+
+    def post_native(self, item, prompt, display, allow_mcp=None, first=False):
+        """12-Nov (the "/" menu): Tarek picked one of an agent's own skills, commands or MCP servers. ONE call to that
+        agent runs it natively (ask_peer --native): the exact text, no template. It is a reply in the conversation (his
+        message and the agent's answer are recorded as usual) but it never enters the follow-up queue. first: the call
+        that opens a new conversation (its request is the brief, so no second user message is recorded)."""
+        meta = {k: item.get(k) for k in ("id", "name", "title", "kind", "agent", "status", "token", "plugin")}
+        with self.lock:
+            if self.stopping:
+                raise ValueError("stopping: wait until the stop is confirmed, then run it again")
+        e = None
+        if not first:
+            e = self.ev("user.message", kind="user", sender="you", recipient=item["agent"], msg_type="message",
+                        meta={"kind": "message", "has_body": True, "native": meta}, body={"text": display})
+        job = {"item": meta, "prompt": prompt, "allow_mcp": allow_mcp, "seq": e["seq"] if e else 0, "first": first}
+        inv = self.ev("native.invoked", sender="you", meta={**meta, "message_seq": job["seq"], "mcp": allow_mcp,
+                      "note": f"runs in {config.AGENT_LABEL.get(item['agent'], item['agent'])}'s own tool, exactly as "
+                              "written (no Agent Studio template)"})
+        with self.lock:
+            idle = not self.busy and not self.stopping
+            if idle:
+                self.busy = True
+                self.cancelled = False
+        if idle:
+            self.halted = None
+            threading.Thread(target=self._run, args=(False, False, None, False, False, job), daemon=True).start()
+        else:      # a reply is running: this one runs now, beside it
+            threading.Thread(target=self._side_native, args=(job,), daemon=True).start()
+        return e or inv
+
+    def native_call(self, job):
+        it = job["item"]
+        return self.call(it["agent"], "native command", "response", job["prompt"], 1 if job.get("first") else 50,
+                         f"native-{job['seq'] or 'start'}-{uuid.uuid4().hex[:4]}", recipient="you", follow_up=True,
+                         native=job)
+
+    def run_native(self, job):
+        self.msg_base = self.call_count       # a new message from Tarek: a fresh call allowance
+        r = self.native_call(job)
+        if job.get("first"):
+            self.set_final(r, "direct answer")
+
+    def _side_native(self, job):
+        try:
+            self.native_call(job)
+        except (Cancelled, Halted):
+            pass
+        except Exception as ex:
+            self.ev("session.error", meta={"error": f"native command beside a running reply: {type(ex).__name__}: {ex}"})
+        with self.lock:
+            more = not self.busy and any(not m.get("side") for m in self.inbox) and not self.stopping
+        if more:
+            self.start(follow_up=True)
 
     def withdraw_user(self, seq):
         """12-Nov (Tarek: "اضف خيار التراجع عن هذا الامر فى ال Queued"): a queued message that NO agent has received yet
@@ -1261,8 +1330,15 @@ class SessionRunner:
             if not self.busy:
                 self.cancelled = False
             self.ev("reply.retry_requested", sender="you", task_id=task_id, meta={"agent": task["agent"]})
+            nat = self.native_of(task_id)
+
             def run():
                 try:
+                    if nat:      # 12-Nov: a native command runs again exactly as it was written
+                        self.call(task["agent"], task["role"], "response", nat["prompt"], task["round"] or 1,
+                                  task["step_key"] + "-reply-retry-" + uuid.uuid4().hex[:8], follow_up=True, force=True,
+                                  recipient="you", native=nat)
+                        return
                     self.call(task["agent"], task["role"], "response", "", task["round"] or 1,
                               task["step_key"] + "-reply-retry-" + uuid.uuid4().hex[:8],
                               follow_up=True, force=True, retry_brief=brief, retry_of=task_id)
@@ -1274,6 +1350,17 @@ class SessionRunner:
         return task["agent"]
 
     RETRYABLE = ("failed", "blocked", "timeout", "partial", "cancelled", "interrupted")
+
+    def native_of(self, task_id):
+        """The native command a call ran (12-Nov), rebuilt from its own dispatch record, or None."""
+        disp = next((e for e in self.store.events(self.sid) if e["type"] == "assignment.dispatched"
+                     and e["task_id"] == task_id), None)
+        item = ((disp or {}).get("meta") or {}).get("native")
+        brief = ((disp or {}).get("body") or {}).get("brief") or {}
+        if not item or not brief.get("objective"):
+            return None
+        mcp = [item.get("name")] if item.get("kind") == "mcp" and item.get("agent") in ("claude", "codex") else None
+        return {"item": item, "prompt": brief["objective"], "allow_mcp": mcp, "seq": 0, "first": False}
 
     def retry(self, task_id, agent=None):
         """Tarek runs ONE stopped or failed call again, by the same agent or another one, without restarting the
@@ -1293,7 +1380,11 @@ class SessionRunner:
         body = (disp or {}).get("body") or {}
         if not body.get("text"):
             raise ValueError("this call's instructions were not kept, so it cannot be run again exactly")
+        nat = self.native_of(task_id)
+        if nat and agent != t["agent"]:
+            raise ValueError("a native command belongs to its own agent; run it again with the same agent")
         spec = {"orig": task_id, "orig_agent": t["agent"], "agent": agent, "role": t["role"], "round": t["round"] or 1,
+                "native": nat,
                 "step": t["step_key"], "task": body["text"], "context": body.get("context") or None,
                 "recipient": disp.get("sender") if disp.get("sender") not in (None, "router") else None,
                 "status": t["status"], "folder": (t["outcome"] or {}).get("workspace") or ""}
@@ -1316,6 +1407,13 @@ class SessionRunner:
         return spec
 
     def run_retry(self, spec):
+        if spec.get("native"):     # 12-Nov: exactly the same command again, in the same agent's own tool
+            res = self.call(spec["agent"], f"{spec['role']} (retry)", "response", spec["native"]["prompt"], spec["round"],
+                            f"{spec['step']}-retry-{uuid.uuid4().hex[:4]}", recipient="you", follow_up=True, force=True,
+                            native=spec["native"])
+            with self.lock:
+                self.late.append((spec, res))
+            return res
         same = spec["agent"] == spec["orig_agent"]
         word = {"timeout": "stopped at the time limit", "cancelled": "was stopped", "interrupted": "was interrupted",
                 "partial": "ended unfinished"}.get(spec["status"], "failed")
@@ -1555,12 +1653,14 @@ class SessionRunner:
         self.halted = None
         threading.Thread(target=self._run, args=(follow_up, synth_only, None, merge, recheck), daemon=True).start()
 
-    def _run(self, follow_up, synth_only, retry=None, merge=False, recheck=False):
+    def _run(self, follow_up, synth_only, retry=None, merge=False, recheck=False, native=None):
         self.store.update_session(self.sid, status="running")
         try:
             if retry or merge or recheck:
                 self.current_final()
-            if recheck:
+            if native:
+                self.run_native(native)
+            elif recheck:
                 self.run_recheck()
             elif retry:
                 self.run_retry(retry)

@@ -359,6 +359,7 @@ function phase(step) {
   if (s.startsWith('team-w')) return 'Workstreams';
   if (s.startsWith('retry-merge')) return 'Update after retry';
   if (s.startsWith('follow')) return 'Follow-up';
+  if (s.startsWith('native-')) return 'Command in the agent own tool';
   return '';
 }
 // steps whose calls run at the same time: shown side by side
@@ -514,7 +515,7 @@ function modelRaw() {
       case 'agent.message': { const it = byTask.get(e.task_id); if (it) it.msg = e; break; }
       case 'retry.requested': { const it = byTask.get(e.task_id); if (it) it.retried = true; items.push({ kind: 'note', cls: '', text: m.note, seq: e.seq }); break; }
       case 'agent.unavailable': { const it = byTask.get(e.task_id); if (it && m.to) it.handedTo = m.to; items.push({ kind: 'note', cls: 'warn', text: m.note, seq: e.seq }); break; }
-      case 'user.message': { const u = { kind: 'user', seq: e.seq, ts: e.ts, text: e.body && e.body.text, target: e.recipient, delivered: [], note: e.msg_type === 'note', carries: m.carries_notes || 0, replyTo: m.reply_to || null }; users.set(e.seq, u); items.push(u); break; }
+      case 'user.message': { const u = { kind: 'user', seq: e.seq, ts: e.ts, text: e.body && e.body.text, target: e.recipient, delivered: [], note: e.msg_type === 'note', carries: m.carries_notes || 0, replyTo: m.reply_to || null, native: m.native || null }; users.set(e.seq, u); items.push(u); break; }
       case 'user.applied': { const u = users.get(m.message_seq); if (u && !u.delivered.includes(m.agent)) u.delivered.push(m.agent); break; }
       case 'user.withdrawn': { const u = users.get(m.message_seq); if (u) u.withdrawn = true; break; }
       case 'final.result': final = e; break;
@@ -1035,8 +1036,8 @@ function renderNewBox() {
   const b = $('newBox'); if (!b || S.view !== 'home') return;
   if ($('box') && S.view === 'home' && b.contains($('box'))) keepDraft();
   const atts = S.newAtts, o = S.newOpts || (S.newOpts = defaultOpts());
-  b.innerHTML = `<div class="ask"><div class="mention-pop" id="mentionPop" role="listbox" hidden></div><label class="sr" for="box">Your request</label>
-      <textarea id="box" rows="3" dir="${dirOf(S.draft) === 'rtl' ? 'rtl' : 'auto'}" placeholder="Write the task like you are talking to a colleague… Enter sends, Shift+Enter adds a new line, @ picks an agent">${esc(S.draft)}</textarea>
+  b.innerHTML = `<div class="ask"><div class="mention-pop" id="mentionPop" role="listbox" hidden></div><div class="slash-pop" id="slashPop" role="listbox" aria-label="Skills and tools" hidden></div><label class="sr" for="box">Your request</label>
+      <textarea id="box" rows="3" dir="${dirOf(S.draft) === 'rtl' ? 'rtl' : 'auto'}" placeholder="Write the task as you would to a colleague… Enter sends, Shift+Enter adds a line, @ picks an agent, / opens the agents skills and tools">${esc(S.draft)}</textarea>
       ${atts.length ? `<div class="atts">${atts.map((a, i) => `<span class="att">${esc(a.name)}<button type="button" data-unatt="${i}" aria-label="Remove ${esc(a.name)}">×</button></span>`).join('')}</div>` : ''}
       <div class="bar"><button class="pill" data-act="attach" type="button"><svg viewBox="0 0 24 24"><path d="M21 12.5l-8.6 8.6a5 5 0 0 1-7-7L14 5.5a3.4 3.4 0 0 1 4.8 4.8l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8"/></svg>Attach</button>
         <button class="pill talk${VM.on ? ' on' : ''}" data-act="voice" type="button"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>${VM.on ? 'Stop talking' : 'Talk'}</button>
@@ -1052,6 +1053,7 @@ function renderNewBox() {
     <div class="modes" role="radiogroup" aria-label="Work mode">${MODES.filter(([k]) => k === 'auto' || (k === 'hermes_lead' && hermesUp()) || k === o.mode || S.modesOpen).map(([k, l, s]) => `<button type="button" class="mode${o.mode === k ? ' on' : ''}" role="radio" aria-checked="${o.mode === k}" data-mode="${k}"><b>${esc(l)}</b><span>${esc(s)}</span></button>`).join('')}<button type="button" class="mode more" data-act="modesmore" aria-expanded="${S.modesOpen}"><b>${S.modesOpen ? 'less' : 'Another way'}</b><span>${S.modesOpen ? 'Hide the other ways' : 'Chat, review, discussion, split work, one agent'}</span></button></div>
     ${templatesRow()}`;
   if (S.newPop) renderNewPop(true);
+  if (SL.open) renderSlash();
 }
 function renderNewPop(force) {
   const p = $('newPop'); if (!p || !S.newPop) return;
@@ -2196,7 +2198,7 @@ const POS_CLS = { agree: 'agree', disagree: 'disagree', object: 'disagree', part
 const ROLE_AR = { 'group conversation': '', 'group conversation (written)': '', 'group conversation (retry)': 'Retry', 'mandate work': 'Mandate work', 'follow-up (to everyone)': '', 'follow-up': '',
   'independent assessor': 'Independent assessment', 'comparison reviewer': 'Comparison', 'independent verifier': 'Independent review', 'coordinator (synthesis)': 'Writing the summary', 'executor (direct)': '',
   'round 1: independent contribution': 'on its own', 'round 2: critique and revision': 'Critique and revision', proposer: 'Proposing', respondent: 'Replying', 'final synthesis': 'Summary', 'coordinator (planning)': 'Planning',
-  'coordinator (integration)': 'Integrating', 'decision owner': 'Decision owner' };
+  'coordinator (integration)': 'Integrating', 'decision owner': 'Decision owner', 'native command': 'in its own tool', 'native command (retry)': 'in its own tool · retry' };
 function roleAr(r) { r = String(r || '').replace(/^round \d+: /, '').replace(/ \(for \w+\)$/, ''); if (r in ROLE_AR) return ROLE_AR[r]; const w = r.match(/^workstream owner \((w\d+)\)$/); if (w) return 'Workstream ' + w[1].slice(1); const c = r.match(/^consulted by (\w+)$/); if (c) return 'Asked by ' + (LABEL[c[1].toLowerCase()] || c[1]); return r; }
 const RICH = new Map();
 function richCached(key, text) { const c = RICH.get(key); if (c && c.n === text.length) return c.h; const h = rich(text); RICH.set(key, { n: text.length, h }); return h; }
@@ -2208,7 +2210,7 @@ function chapterModel() {
   const chs = [];
   const brief = S.sess && S.sess.original_brief && S.sess.original_brief.request;
   const open = (u, key) => ({ key, user: u, items: [], tasks: [], notes: [], rounds: [], handoffs: [], files: [], usernotes: [] });
-  let cur = open(brief ? { kind: 'user', brief: true, text: brief, ts: S.sess.created, target: participants().join(','), delivered: [], atts: S.sess.original_brief.attachments || [] } : null, 'c0');
+  let cur = open(brief ? { kind: 'user', brief: true, text: brief, ts: S.sess.created, target: participants().join(','), delivered: [], atts: S.sess.original_brief.attachments || [], native: (S.sess.settings || {}).native_start || null } : null, 'c0');
   for (const it of m.items) {
     if (it.kind === 'user' && !it.note) { if (cur.user || cur.items.length) chs.push(cur); cur = open(it, 'u' + it.seq); continue; }
     cur.items.push(it);
@@ -2278,10 +2280,12 @@ function askHead(c, total) {
   const isOpen = chapOpen(c, total);
   const tog = `<button class="tog" type="button" data-chap="${esc(c.key)}" aria-expanded="${isOpen}">${isOpen ? 'Collapse' : 'Open'}</button>`;
   if (!u) return `<div class="chap-n">Chapter ${c.n}${tog}</div>`;
-  const to = u.brief ? participants().map((a) => LABEL[a]).join(', ') : (u.target === 'all' ? 'Everyone' : u.target === 'coordinator' ? LABEL[S.sess.coordinator] : targetNames(u.target));
+  const to = u.native ? LABEL[u.native.agent] || u.native.agent : u.brief ? participants().map((a) => LABEL[a]).join(', ') : (u.target === 'all' ? 'Everyone' : u.target === 'coordinator' ? LABEL[S.sess.coordinator] : targetNames(u.target));
   const busy = S.sess.live && S.sess.live.busy;
   // 12-Nov (Tarek: "اضف خيار التراجع عن هذا الامر فى ال Queued"): a queued message can be taken back until an agent receives it
-  const deliv = u.brief ? '' : u.withdrawn ? '<span class="deliv gone">Taken back: no agent will receive it</span>'
+  const nat = u.native;   // 12-Nov: a "/" command: says which agent's own tool ran it
+  const nchip = nat ? `<span class="nchip" title="${esc(nat.status === 'unverified' ? 'Not tested yet: the reply shows as it comes' : 'Without the Agent Studio template')}">${(SL_KIND[nat.kind] || ['•'])[0]} ${esc(SL_KIND[nat.kind] ? SL_KIND[nat.kind][1] : '')} via ${esc(SL_TOOL[nat.agent] || nat.agent)} (native)${nat.status === 'unverified' ? ' · not tested yet' : ''}</span>` : '';
+  const deliv = nat ? nchip : u.brief ? '' : u.withdrawn ? '<span class="deliv gone">Taken back: no agent will receive it</span>'
     : u.delivered.length ? `<span class="deliv done">✓ Delivered to ${u.delivered.map((a) => LABEL[a]).join(', ')}</span>`
       : busy ? `<span class="deliv">Queued: goes out with the next call</span><button class="lnk undo" type="button" data-withdraw="${u.seq}" title="Take this message back before any agent receives it">Take it back</button>`
         : '<span class="deliv">Sent</span>';
@@ -2538,8 +2542,8 @@ function renderComposer() {
   const ref = S.replyTo ? S.events.find((e) => e.seq === S.replyTo) : null;
   const reply = ref ? `<div class="replyto"><span>Revision of reply from <b>${esc(LABEL[ref.sender] || ref.sender)}</b>:</span><q dir="auto">${esc(stripContract((ref.body && ref.body.text) || '').slice(0, 200))}</q><button type="button" data-act="unreply" aria-label="Cancel edit">✕</button></div>` : '';
   const busy = s.live && s.live.busy;
-  const html = `${reply}<div class="cbox"><div class="mention-pop" id="mentionPop" role="listbox" hidden></div><label class="sr" for="box">Your message</label>
-      <textarea id="box" rows="1" dir="${dirOf(S.draft) === 'rtl' ? 'rtl' : 'auto'}" placeholder="${S.hold ? 'Write a note; no one will reply until you press “Reply now”…' : busy ? 'Add a correction or info while they work… it reaches them with the next call' : 'Ask, correct, or request a next step… @ to talk to just one'}">${esc(S.draft)}</textarea>
+  const html = `${reply}<div class="cbox"><div class="mention-pop" id="mentionPop" role="listbox" hidden></div><div class="slash-pop" id="slashPop" role="listbox" aria-label="Skills and tools" hidden></div><label class="sr" for="box">Your message</label>
+      <textarea id="box" rows="1" dir="${dirOf(S.draft) === 'rtl' ? 'rtl' : 'auto'}" placeholder="${S.hold ? 'Write a note; no one will reply until you press “Reply now”…' : busy ? 'Add a correction or info while they work… it reaches them with the next call' : 'Ask, correct, or request the next step… @ to talk to one agent, / for a skill or tool'}">${esc(S.draft)}</textarea>
       ${atts.length ? `<div class="atts">${atts.map((a, i) => `<span class="att">${esc(a.name)}<button type="button" data-unatt="${i}" aria-label="Remove ${esc(a.name)}">×</button></span>`).join('')}</div>` : ''}
       <div class="cbar"><span class="to" role="group" aria-label="To">${to}</span>
         <button class="ibtn" data-act="attach" type="button" aria-label="Attach" title="Attach"><svg viewBox="0 0 24 24"><path d="M21 12.5l-8.6 8.6a5 5 0 0 1-7-7L14 5.5a3.4 3.4 0 0 1 4.8 4.8l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8"/></svg></button>
@@ -2558,6 +2562,7 @@ function renderComposer() {
   c.innerHTML = html; c.dataset.key = key;
   const nb = $('box');
   if (nb) { nb.style.height = 'auto'; nb.style.height = Math.min(nb.scrollHeight, 240) + 'px'; if (focused) { nb.focus(); nb.setSelectionRange(sel[0], sel[1]); } }
+  if (SL.open) renderSlash();
   renderSessPop();
 }
 function cmoreHtml(s) {
@@ -2571,6 +2576,7 @@ function cmoreHtml(s) {
 function canSteer(s) { const md = s && s.live && s.live.mandate; const sp = s && s.live && s.live.stop; return !!(md && !md.stopped && !S.hold && !(sp && sp.state !== 'stopped')); }
 function composerHint() {
   const s = S.sess; if (!s) return '';
+  const nh = slashHint(); if (nh) return nh;
   if (canSteer(s)) return 'The mandate is running. “Steer” changes its direction and it continues; “Send” asks the team, and they reply when the current work round finishes.';
   const nx = (s.settings || {}).mode_next, r0 = s.routing || {};
   if (nx && S.target === 'all' && !mentionsIn(($('box') && $('box').value) || S.draft).length && !['group', 'direct'].includes(r0.pattern)) {
@@ -2614,6 +2620,139 @@ function pickMention(a) {
   saveDraft();
   if (!S.sid) previewRoute();
 }
+// ---------------------------------------------------------------- "/" menu (12-Nov): each agent's own skills, commands, plugins, MCP
+// Tarek: typing "/" lists the REAL skills of every agent and runs the chosen one natively in that agent's own tool.
+// The list comes from /api/capabilities (discovered on this PC, kept in sync); sending passes native {id, args}.
+const SL = { open: false, start: -1, q: '', idx: 0, rows: [], data: null, agent: '', kind: '', ready: false, cat: '', chosen: null, chosenFor: '', req: 0, loading: false };
+const SL_TOOL = { claude: 'Claude Code', codex: 'Codex CLI', agy: 'agy', hermes: 'Hermes', kimi: 'Kimi Code', deepseek: 'DeepSeek Harness' };
+const SL_KIND = { skill: ['✦', 'Skill'], command: ['›', 'Command'], plugin: ['▣', 'Plugin'], mcp: ['⇄', 'MCP'] };
+const SL_STATUS = { ready: ['Ready', 'ok'], unverified: ['Not tested yet', 'warn'], needs_setup: ['Needs setup', 'bad'], not_supported: ['Not supported', 'mute'] };
+const SL_CAT = { documents: 'Documents and office', design: 'Design and UI', code: 'Code and engineering', data: 'Data and analysis', research: 'Research and web',
+  media: 'Images, video and audio', browser: 'Browser and automation', business: 'Business, HR and operations', agents: 'Agents and AI',
+  productivity: 'Productivity', mcp: 'Connected tools (MCP)', commands: 'Your commands', other: 'Other' };
+function slReason(it) {
+  const t = SL_TOOL[it.agent] || it.agent;
+  const R = { agent_missing: `${t} is not installed on this computer`, agent_off: `${t} is not ready yet (turn it on or save its key in Settings)`,
+    plugin_off: `This plugin is turned off in ${t}`, codex_plugins_locked: 'Agent Studio turns Codex plugins and apps off in every call',
+    mcp_off: `This server is turned off in the settings of ${t}`, claude_mcp: 'Claude runs with full access, so all its MCP servers are on, and this server is also named for the call',
+    codex_mcp: 'Only this server is switched on for this call', agy_mcp_all: 'agy cannot pick one MCP server: all its servers are on in every call',
+    config_mcp: `${t} takes its MCP servers from its own settings; there is no per-call choice`, kimi_no_mcp: 'Agent Studio runs Kimi without MCP servers',
+    kimi_outside_home: 'This skill is outside the Agent Studio Kimi folder; it is not confirmed that Kimi sees it', agy_plugin_unverified: 'Running agy plugin skills by name is not tested yet',
+    plugin_list_failed: 'The agy plugin list could not be read, so its state is unknown', plugin_container: 'This is a plugin: pick one of its skills' };
+  return R[it.reason_code] || it.reason || '';
+}
+function slKey() { return S.sid && S.view === 'session' ? S.sid : 'new'; }
+function slAgents() {
+  if (S.sid && S.view === 'session') return participants().filter((a) => a !== 'deepseek' || dsOk(S.sess));
+  return [...AGENTS, ...(dsOk(null) ? ['deepseek'] : [])];
+}
+function slDefaultAgent() {
+  if (S.sid && S.view === 'session') return LABEL[S.target] && S.target !== 'all' ? S.target : '';
+  const co = (S.newOpts || {}).coordinator; return co && co !== 'auto' ? co : '';
+}
+function slashToken(el) {
+  const upto = el.value.slice(0, el.selectionStart);
+  const m = upto.match(/(^|\s)\/([^\s/]*)$/);
+  return m ? { q: m[2], start: upto.length - m[2].length - 1 } : null;
+}
+// the chosen item still in the box -> {id, args}; deleting its token forgets the choice
+function nativeFor(text) {
+  const c = SL.chosen; if (!c || SL.chosenFor !== slKey()) return null;
+  const tok = '/' + c.title, t = String(text || ''), i = t.indexOf(tok), after = t.charAt(i + tok.length);
+  if (i < 0 || (i > 0 && !/\s/.test(t.charAt(i - 1))) || (after && !/\s/.test(after))) { SL.chosen = null; return null; }
+  return { id: c.id, args: (t.slice(0, i) + t.slice(i + tok.length)).trim() };
+}
+function slashHint() {
+  const c = SL.chosen; if (!c || !nativeFor(($('box') && $('box').value) || '')) return '';
+  return `${SL_KIND[c.kind][1]} «${c.title}» will run in ${SL_TOOL[c.agent]} (native), exactly as written, without the Agent Studio template${c.status === 'unverified' ? ' (not tested yet)' : ''}.`;
+}
+let slT = 0;
+function updateSlashPop() {
+  const el = $('box'); if (!el) return;
+  const tok = slashToken(el);
+  if (!tok) { if (SL.open) closeSlash(); return; }
+  if (!SL.open) { SL.open = true; SL.agent = slDefaultAgent(); SL.kind = ''; SL.cat = ''; SL.idx = 0; }
+  SL.start = tok.start; SL.q = tok.q;
+  renderSlash();
+  clearTimeout(slT); slT = setTimeout(loadSlash, SL.data ? 120 : 0);
+}
+function closeSlash() { SL.open = false; SL.start = -1; const p = $('slashPop'); if (p) { p.hidden = true; p.innerHTML = ''; } }
+async function loadSlash() {
+  if (!SL.open) return;
+  const n = ++SL.req;
+  const box = ($('box') && $('box').value) || '';
+  const ctx = `${(S.sid && S.view === 'session' && S.sess && S.sess.title) || ''} ${box.replace(/(^|\s)\/\S*/g, ' ')}`.trim().slice(0, 1500);
+  const p = new URLSearchParams({ agent: SL.agent || slAgents().join(','), kind: SL.kind, q: SL.q, category: SL.cat, ready: SL.ready ? '1' : '0', limit: '80', context: ctx });
+  SL.loading = true; if (!SL.data) renderSlash();
+  try { const d = await api('/api/capabilities?' + p.toString()); if (n !== SL.req) return; SL.data = d; SL.err = ''; }
+  catch (e) { if (n !== SL.req) return; SL.err = e.message; }
+  SL.loading = false; if (SL.open) renderSlash();
+}
+function slRow(it, i) {
+  const st = SL_STATUS[it.status] || [it.status, 'mute'], k = SL_KIND[it.kind] || ['•', it.kind], why = slReason(it);
+  const fav = ((SL.data && SL.data.favorites) || []).some((f) => f.id === it.id);
+  return `<div class="sl-item${i === SL.idx ? ' on' : ''}${['ready', 'unverified'].includes(it.status) && it.invocable ? '' : ' off'}" role="option" aria-selected="${i === SL.idx}" data-slash-pick="${i}">
+    <span class="sl-k" title="${esc(k[1])}">${k[0]}</span>${av(it.agent)}<span class="sl-x"><b dir="ltr">/${esc(it.title)}</b><small dir="auto">${esc(it.description || '')}</small></span>
+    <span class="badge ${st[1]}" title="${esc(why || st[0])}">${esc(st[0])}</span>
+    <button type="button" class="sl-star${fav ? ' on' : ''}" data-slash-fav="${esc(it.id)}" aria-pressed="${fav}" aria-label="${fav ? 'Remove from favourites' : 'Add to favourites'}" title="${fav ? 'Remove from favourites' : 'Add to favourites'}">${fav ? '★' : '☆'}</button></div>`;
+}
+function renderSlash() {
+  const pop = $('slashPop'); if (!pop || !SL.open) return;
+  const d = SL.data, rows = [], parts = [];
+  const sec = (title, list) => { if (!list || !list.length) return; parts.push(`<div class="sl-h">${esc(title)}</div>`); list.forEach((it) => { parts.push(slRow(it, rows.length)); rows.push(it); }); };
+  if (d) {
+    if (!SL.q && !SL.cat) { sec('Favourites', d.favorites); sec('Most used', d.most_used); sec('Suggested for this request', d.suggested); }
+    if (SL.q || SL.cat) sec(SL.cat ? SL_CAT[SL.cat] || SL.cat : `Results (${d.matched})`, d.items);
+    else { const by = {}; d.items.forEach((it) => (by[it.category] = by[it.category] || []).push(it)); Object.keys(SL_CAT).forEach((c) => sec(SL_CAT[c], by[c])); }
+  }
+  SL.rows = rows; if (SL.idx >= rows.length) SL.idx = 0;
+  const ag = slAgents(), chip = (attr, v, cur, label) => `<button type="button" class="sl-chip${cur === v ? ' on' : ''}" data-slash-${attr}="${esc(v)}" aria-pressed="${cur === v}">${label}</button>`;
+  const cats = d ? Object.entries(d.facets.categories || {}).sort((a, b) => Object.keys(SL_CAT).indexOf(a[0]) - Object.keys(SL_CAT).indexOf(b[0])) : [];
+  const cur = rows[SL.idx];
+  const det = cur ? `<div class="sl-det"><b>${esc(SL_KIND[cur.kind][1])} · runs in ${esc(SL_TOOL[cur.agent])} (native)</b>${cur.token ? `<span>Sent as: <code dir="ltr">${esc(cur.token)}</code> followed by your words</span>` : `<span>Your words are sent as written</span>`}${slReason(cur) ? `<span class="${cur.status === 'ready' ? '' : 'warn'}">${esc(slReason(cur))}</span>` : ''}<small dir="ltr">${esc(cur.source || '')}</small></div>` : '';
+  pop.hidden = false;
+  pop.innerHTML = `<div class="sl-top"><span class="sl-q" dir="ltr">/${esc(SL.q)}</span><span class="sp"></span>
+      <button type="button" class="sl-chip${SL.ready ? ' on' : ''}" data-slash-ready="1" aria-pressed="${SL.ready}">Ready only</button>
+      <button type="button" class="sl-chip" data-slash-refresh="1" title="Look again for the skills and tools on this computer">Update</button></div>
+    <div class="sl-chips" role="group" aria-label="Agent">${chip('agent', '', SL.agent, 'Everyone')}${ag.map((a) => chip('agent', a, SL.agent, av(a) + esc(LABEL[a]))).join('')}</div>
+    <div class="sl-chips" role="group" aria-label="Type">${chip('kind', '', SL.kind, 'All kinds')}${['skill', 'command', 'mcp', 'plugin'].map((k) => chip('kind', k, SL.kind, esc(SL_KIND[k][1]))).join('')}</div>
+    ${cats.length > 1 || SL.cat ? `<div class="sl-chips cats" role="group" aria-label="Category">${chip('cat', '', SL.cat, 'All categories')}${cats.map(([c, n]) => chip('cat', c, SL.cat, `${esc(SL_CAT[c] || c)} <small>${n}</small>`)).join('')}</div>` : ''}
+    <div class="sl-list" id="slashList">${parts.join('') || `<div class="sl-empty">${SL.err ? esc(SL.err) : SL.loading || !d ? 'Looking for the skills and tools on this computer…' : 'Nothing by that name. Try another word or clear the filter.'}</div>`}</div>
+    ${det}<div class="sl-foot">↑↓ move · Enter or Tab picks · Esc closes${d ? ` · ${d.total} in total, last updated ${esc(clock(d.generated))}` : ''}</div>`;
+  const on = pop.querySelector('.sl-item.on'); if (on) on.scrollIntoView({ block: 'nearest' });
+}
+function pickSlash(it) {
+  const el = $('box'); if (!el || !it || SL.start < 0) return;
+  if (it.kind === 'plugin') {   // a plugin: narrow the menu to its own skills and commands
+    const t = '/' + it.name + ':'; el.value = el.value.slice(0, SL.start) + t + el.value.slice(el.selectionStart);
+    const pos = SL.start + t.length; el.setSelectionRange(pos, pos); el.focus(); SL.kind = ''; SL.idx = 0; updateSlashPop(); return;
+  }
+  if (!['ready', 'unverified'].includes(it.status)) { toast(`«${it.title}» cannot run now: ${slReason(it) || SL_STATUS[it.status][0]}`, true); return; }
+  const t = '/' + it.title + ' ';
+  el.value = el.value.slice(0, SL.start) + t + el.value.slice(el.selectionStart).replace(/^\S*\s?/, '');
+  const pos = SL.start + t.length; el.setSelectionRange(pos, pos); el.focus();
+  SL.chosen = it; SL.chosenFor = slKey(); closeSlash();
+  if (it.status === 'unverified') toast(`«${it.title}»: ${slReason(it) || 'Not tested yet'}. It will run, and the reply shows as it comes.`);
+  if ($('msgHint')) $('msgHint').textContent = composerHint();
+  saveDraft();
+}
+async function slashFav(id) {
+  const on = !((SL.data && SL.data.favorites) || []).some((f) => f.id === id);
+  try { await post('/api/capabilities/favorite', { id, on }); toast(on ? 'Added to favourites' : 'Removed from favourites'); loadSlash(); } catch (e) { toast(e.message, true); }
+}
+document.addEventListener('mousedown', (ev) => {
+  const pop = ev.target.closest && ev.target.closest('#slashPop'); if (!pop) { if (SL.open && ev.target.id !== 'box') closeSlash(); return; }
+  ev.preventDefault();          // keep the typing focus in the box
+  const b = ev.target.closest('[data-slash-fav],[data-slash-agent],[data-slash-kind],[data-slash-cat],[data-slash-ready],[data-slash-refresh],[data-slash-pick]'); if (!b) return;
+  const d = b.dataset;
+  if (d.slashFav) return slashFav(d.slashFav);
+  if (d.slashAgent != null) { SL.agent = d.slashAgent; SL.idx = 0; return loadSlash(); }
+  if (d.slashKind != null) { SL.kind = d.slashKind; SL.idx = 0; return loadSlash(); }
+  if (d.slashCat != null) { SL.cat = SL.cat === d.slashCat ? '' : d.slashCat; SL.idx = 0; return loadSlash(); }
+  if (d.slashReady) { SL.ready = !SL.ready; SL.idx = 0; return loadSlash(); }
+  if (d.slashRefresh) { SL.data = null; renderSlash(); return post('/api/capabilities/refresh', {}).then(loadSlash).catch((e) => toast(e.message, true)); }
+  if (d.slashPick != null) return pickSlash(SL.rows[Number(d.slashPick)]);
+});
 // ---------------------------------------------------------------- workspace
 function wsTabs() {
   const s = S.sess, arts = (s && s.artifacts) || [];
@@ -2992,13 +3131,13 @@ async function startSession() {
   if (o.cap) settings.max_calls_hard = Number(o.cap);
   const body = { request: text, ...sendMode(o), attachments: S.newAtts, settings, acceptance: o.acceptance || '',
     sensitive: !!o.sensitive, sensitive_authorization: o.sensitive ? o.sensAuth : '', native_history_authorization: o.sensitive ? o.nativeAuth : '', unenforced_ack: true,
-    spoken: !!S.spokenNext, project: o.project || '' };
+    spoken: !!S.spokenNext, project: o.project || '', native: nativeFor(text) || undefined };
   S.spokenNext = false;
   const btn = document.querySelector('[data-act=start]'); if (btn) btn.disabled = true;
   try {
     const r = await post('/api/sessions', body);
     if (o.project) { try { await api(`/api/sessions/${r.id}`, { method: 'PATCH', body: JSON.stringify({ project: o.project }) }); } catch (_) {} }
-    clearTimeout(dT); if ($('box')) $('box').value = ''; S.draft = ''; pref('draft.new', null); S.newAtts = []; S.routeText = ''; S.newPop = false;
+    clearTimeout(dT); if ($('box')) $('box').value = ''; S.draft = ''; pref('draft.new', null); S.newAtts = []; S.routeText = ''; S.newPop = false; SL.chosen = null;
     await loadSessions();
     openSession(r.id, true, true);
   } catch (e) {
@@ -3008,7 +3147,7 @@ async function startSession() {
 async function sendMessage() {
   const text = $('box').value.trim();
   if (!text && !S.msgAtts.length) return;
-  if (S.hold) {
+  if (S.hold && !nativeFor(text)) {   // a picked "/" command runs now, even while the others wait
     if (!text) { toast('Files go out with a real message: press “Reply now” to send it.', true); return; }
     try {
       await post(`/api/sessions/${S.sid}/messages`, { text, kind: 'note', target: 'all', spoken: !!S.spokenNext });
@@ -3018,7 +3157,9 @@ async function sendMessage() {
     return;
   }
   try {
-    await post(`/api/sessions/${S.sid}/messages`, { text, target: S.target, kind: /[?؟]\s*$/.test(text) ? 'question' : 'message', attachments: S.msgAtts, spoken: !!S.spokenNext, reply_to: S.replyTo || null });
+    const nat = nativeFor(text);
+    await post(`/api/sessions/${S.sid}/messages`, { text, target: nat ? 'all' : S.target, kind: /[?؟]\s*$/.test(text) ? 'question' : 'message', attachments: S.msgAtts, spoken: !!S.spokenNext, reply_to: S.replyTo || null, native: nativeFor(text) || undefined });
+    if (nat) { toast(`«${SL.chosen.title}» was sent to ${LABEL[SL.chosen.agent]} to run in its own native tool`); SL.chosen = null; }
     S.spokenNext = false; S.replyTo = null;
     if (S.target !== 'all') { toast(`Sent to ${LABEL[S.target] || S.target} only. The next message will go to everyone.`); S.target = 'all'; }
     clearBox(); S.msgAtts = []; S.nearBottom = true;
@@ -3906,6 +4047,7 @@ document.addEventListener('input', (ev) => {
     el.style.height = 'auto'; el.style.height = Math.min(el.scrollHeight, 220) + 'px';
     el.setAttribute('dir', dirOf(el.value) === 'rtl' ? 'rtl' : 'auto');
     updateMentionPop();
+    updateSlashPop();
     if ($('msgHint')) $('msgHint').textContent = composerHint(); if ($('sendBtn') && !S.hold) $('sendBtn').textContent = sendLabel();
     clearTimeout(dT); dT = setTimeout(saveDraft, 300);
     if (!S.sid) previewRoute();
@@ -3925,6 +4067,12 @@ document.addEventListener('keydown', (ev) => {
   if (!$('pal').hidden && ev.target.id === 'palIn') {
     if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') { ev.preventDefault(); const n = PAL.items.length; if (n) { PAL.idx = (PAL.idx + (ev.key === 'ArrowDown' ? 1 : n - 1)) % n; renderPal(); } return; }
     if (ev.key === 'Enter') { ev.preventDefault(); runPal(PAL.idx); return; }
+  }
+  if (ev.target.id === 'box' && SL.open) {   // the "/" menu
+    const n = SL.rows.length;
+    if ((ev.key === 'ArrowDown' || ev.key === 'ArrowUp') && n) { ev.preventDefault(); SL.idx = (SL.idx + (ev.key === 'ArrowDown' ? 1 : n - 1)) % n; renderSlash(); return; }
+    if ((ev.key === 'Enter' || ev.key === 'Tab') && n && !ev.shiftKey) { ev.preventDefault(); pickSlash(SL.rows[SL.idx]); return; }
+    if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); closeSlash(); return; }
   }
   if (ev.target.id === 'box' && MP.open) {
     if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') { ev.preventDefault(); MP.idx = (MP.idx + (ev.key === 'ArrowDown' ? 1 : MP.items.length - 1)) % MP.items.length; updateMentionPop(); return; }

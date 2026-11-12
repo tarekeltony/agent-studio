@@ -358,6 +358,7 @@ function phase(step) {
   if (s.startsWith('team-w')) return 'مسارات الشغل';
   if (s.startsWith('retry-merge')) return 'تحديث بعد إعادة';
   if (s.startsWith('follow')) return 'متابعة';
+  if (s.startsWith('native-')) return 'أمر بأداة الـ agent';
   return '';
 }
 // steps whose calls run at the same time: shown side by side
@@ -513,7 +514,7 @@ function modelRaw() {
       case 'agent.message': { const it = byTask.get(e.task_id); if (it) it.msg = e; break; }
       case 'retry.requested': { const it = byTask.get(e.task_id); if (it) it.retried = true; items.push({ kind: 'note', cls: '', text: m.note, seq: e.seq }); break; }
       case 'agent.unavailable': { const it = byTask.get(e.task_id); if (it && m.to) it.handedTo = m.to; items.push({ kind: 'note', cls: 'warn', text: m.note, seq: e.seq }); break; }
-      case 'user.message': { const u = { kind: 'user', seq: e.seq, ts: e.ts, text: e.body && e.body.text, target: e.recipient, delivered: [], note: e.msg_type === 'note', carries: m.carries_notes || 0, replyTo: m.reply_to || null }; users.set(e.seq, u); items.push(u); break; }
+      case 'user.message': { const u = { kind: 'user', seq: e.seq, ts: e.ts, text: e.body && e.body.text, target: e.recipient, delivered: [], note: e.msg_type === 'note', carries: m.carries_notes || 0, replyTo: m.reply_to || null, native: m.native || null }; users.set(e.seq, u); items.push(u); break; }
       case 'user.applied': { const u = users.get(m.message_seq); if (u && !u.delivered.includes(m.agent)) u.delivered.push(m.agent); break; }
       case 'user.withdrawn': { const u = users.get(m.message_seq); if (u) u.withdrawn = true; break; }
       case 'final.result': final = e; break;
@@ -1034,8 +1035,8 @@ function renderNewBox() {
   const b = $('newBox'); if (!b || S.view !== 'home') return;
   if ($('box') && S.view === 'home' && b.contains($('box'))) keepDraft();
   const atts = S.newAtts, o = S.newOpts || (S.newOpts = defaultOpts());
-  b.innerHTML = `<div class="ask"><div class="mention-pop" id="mentionPop" role="listbox" hidden></div><label class="sr" for="box">طلبك</label>
-      <textarea id="box" rows="3" dir="${dirOf(S.draft) === 'rtl' ? 'rtl' : 'auto'}" placeholder="اكتب المهمة زي ما بتكلم زميل… Enter يبعت، Shift+Enter سطر جديد، @ عشان تختار agent">${esc(S.draft)}</textarea>
+  b.innerHTML = `<div class="ask"><div class="mention-pop" id="mentionPop" role="listbox" hidden></div><div class="slash-pop" id="slashPop" role="listbox" aria-label="المهارات والأدوات" hidden></div><label class="sr" for="box">طلبك</label>
+      <textarea id="box" rows="3" dir="${dirOf(S.draft) === 'rtl' ? 'rtl' : 'auto'}" placeholder="اكتب المهمة زي ما بتكلم زميل… Enter يبعت، Shift+Enter سطر جديد، @ عشان تختار agent، / لمهارات الـ agents وأدواتهم">${esc(S.draft)}</textarea>
       ${atts.length ? `<div class="atts">${atts.map((a, i) => `<span class="att">${esc(a.name)}<button type="button" data-unatt="${i}" aria-label="شيل ${esc(a.name)}">×</button></span>`).join('')}</div>` : ''}
       <div class="bar"><button class="pill" data-act="attach" type="button"><svg viewBox="0 0 24 24"><path d="M21 12.5l-8.6 8.6a5 5 0 0 1-7-7L14 5.5a3.4 3.4 0 0 1 4.8 4.8l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8"/></svg>إرفاق</button>
         <button class="pill talk${VM.on ? ' on' : ''}" data-act="voice" type="button"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>${VM.on ? 'وقّف الكلام' : 'اتكلم'}</button>
@@ -1051,6 +1052,7 @@ function renderNewBox() {
     <div class="modes" role="radiogroup" aria-label="طريقة الشغل">${MODES.filter(([k]) => k === 'auto' || (k === 'hermes_lead' && hermesUp()) || k === o.mode || S.modesOpen).map(([k, l, s]) => `<button type="button" class="mode${o.mode === k ? ' on' : ''}" role="radio" aria-checked="${o.mode === k}" data-mode="${k}"><b>${esc(l)}</b><span>${esc(s)}</span></button>`).join('')}<button type="button" class="mode more" data-act="modesmore" aria-expanded="${S.modesOpen}"><b>${S.modesOpen ? 'أقل' : 'طريقة تانية'}</b><span>${S.modesOpen ? 'خبّي باقي الطرق' : 'دردشة، مراجعة، نقاش، شغل متقسم، agent واحد'}</span></button></div>
     ${templatesRow()}`;
   if (S.newPop) renderNewPop(true);
+  if (SL.open) renderSlash();
 }
 function renderNewPop(force) {
   const p = $('newPop'); if (!p || !S.newPop) return;
@@ -2195,7 +2197,7 @@ const POS_CLS = { agree: 'agree', disagree: 'disagree', object: 'disagree', part
 const ROLE_AR = { 'group conversation': '', 'group conversation (written)': '', 'group conversation (retry)': 'إعادة', 'mandate work': 'شغل التكليف', 'follow-up (to everyone)': '', 'follow-up': '',
   'independent assessor': 'تقييم مستقل', 'comparison reviewer': 'مقارنة', 'independent verifier': 'مراجعة مستقلة', 'coordinator (synthesis)': 'بيكتب الخلاصة', 'executor (direct)': '',
   'round 1: independent contribution': 'لوحده', 'round 2: critique and revision': 'نقد وتعديل', proposer: 'بيقترح', respondent: 'بيرد', 'final synthesis': 'الخلاصة', 'coordinator (planning)': 'بيخطط',
-  'coordinator (integration)': 'بيدمج', 'decision owner': 'صاحب القرار' };
+  'coordinator (integration)': 'بيدمج', 'decision owner': 'صاحب القرار', 'native command': 'بأداته الأصلية', 'native command (retry)': 'بأداته الأصلية · إعادة' };
 function roleAr(r) { r = String(r || '').replace(/^round \d+: /, '').replace(/ \(for \w+\)$/, ''); if (r in ROLE_AR) return ROLE_AR[r]; const w = r.match(/^workstream owner \((w\d+)\)$/); if (w) return 'مسار ' + w[1].slice(1); const c = r.match(/^consulted by (\w+)$/); if (c) return 'اتسأل من ' + (LABEL[c[1].toLowerCase()] || c[1]); return r; }
 const RICH = new Map();
 function richCached(key, text) { const c = RICH.get(key); if (c && c.n === text.length) return c.h; const h = rich(text); RICH.set(key, { n: text.length, h }); return h; }
@@ -2207,7 +2209,7 @@ function chapterModel() {
   const chs = [];
   const brief = S.sess && S.sess.original_brief && S.sess.original_brief.request;
   const open = (u, key) => ({ key, user: u, items: [], tasks: [], notes: [], rounds: [], handoffs: [], files: [], usernotes: [] });
-  let cur = open(brief ? { kind: 'user', brief: true, text: brief, ts: S.sess.created, target: participants().join(','), delivered: [], atts: S.sess.original_brief.attachments || [] } : null, 'c0');
+  let cur = open(brief ? { kind: 'user', brief: true, text: brief, ts: S.sess.created, target: participants().join(','), delivered: [], atts: S.sess.original_brief.attachments || [], native: (S.sess.settings || {}).native_start || null } : null, 'c0');
   for (const it of m.items) {
     if (it.kind === 'user' && !it.note) { if (cur.user || cur.items.length) chs.push(cur); cur = open(it, 'u' + it.seq); continue; }
     cur.items.push(it);
@@ -2277,10 +2279,12 @@ function askHead(c, total) {
   const isOpen = chapOpen(c, total);
   const tog = `<button class="tog" type="button" data-chap="${esc(c.key)}" aria-expanded="${isOpen}">${isOpen ? 'اطوي' : 'افتح'}</button>`;
   if (!u) return `<div class="chap-n">الفصل ${c.n}${tog}</div>`;
-  const to = u.brief ? participants().map((a) => LABEL[a]).join('، ') : (u.target === 'all' ? 'الكل' : u.target === 'coordinator' ? LABEL[S.sess.coordinator] : targetNames(u.target));
+  const to = u.native ? LABEL[u.native.agent] || u.native.agent : u.brief ? participants().map((a) => LABEL[a]).join('، ') : (u.target === 'all' ? 'الكل' : u.target === 'coordinator' ? LABEL[S.sess.coordinator] : targetNames(u.target));
   const busy = S.sess.live && S.sess.live.busy;
   // 12-Nov (Tarek: "اضف خيار التراجع عن هذا الامر فى ال Queued"): a queued message can be taken back until an agent receives it
-  const deliv = u.brief ? '' : u.withdrawn ? '<span class="deliv gone">اتسحبت: محدش هيستلمها</span>'
+  const nat = u.native;   // 12-Nov: a "/" command: says which agent's own tool ran it
+  const nchip = nat ? `<span class="nchip" title="${esc(nat.status === 'unverified' ? 'لسه متجربش: الرد بيبان زي ما هو' : 'من غير قالب Agent Studio')}">${(SL_KIND[nat.kind] || ['•'])[0]} ${esc(SL_KIND[nat.kind] ? SL_KIND[nat.kind][1] : '')} بأداة ${esc(SL_TOOL[nat.agent] || nat.agent)} الأصلية${nat.status === 'unverified' ? ' · لسه متجربش' : ''}</span>` : '';
+  const deliv = nat ? nchip : u.brief ? '' : u.withdrawn ? '<span class="deliv gone">اتسحبت: محدش هيستلمها</span>'
     : u.delivered.length ? `<span class="deliv done">✓ وصلت لـ ${u.delivered.map((a) => LABEL[a]).join('، ')}</span>`
       : busy ? `<span class="deliv">في الطابور: هتطلع مع المكالمة الجاية</span><button class="lnk undo" type="button" data-withdraw="${u.seq}" title="اسحب الرسالة دي قبل ما أي agent يستلمها">تراجع عنها</button>`
         : '<span class="deliv">اتبعتت</span>';
@@ -2537,8 +2541,8 @@ function renderComposer() {
   const ref = S.replyTo ? S.events.find((e) => e.seq === S.replyTo) : null;
   const reply = ref ? `<div class="replyto"><span>تعديل على رد <b>${esc(LABEL[ref.sender] || ref.sender)}</b>:</span><q dir="auto">${esc(stripContract((ref.body && ref.body.text) || '').slice(0, 200))}</q><button type="button" data-act="unreply" aria-label="إلغاء التعديل">✕</button></div>` : '';
   const busy = s.live && s.live.busy;
-  const html = `${reply}<div class="cbox"><div class="mention-pop" id="mentionPop" role="listbox" hidden></div><label class="sr" for="box">رسالتك</label>
-      <textarea id="box" rows="1" dir="${dirOf(S.draft) === 'rtl' ? 'rtl' : 'auto'}" placeholder="${S.hold ? 'اكتب ملحوظة؛ محدش هيرد لحد ما تدوس «ردّوا دلوقتي»…' : busy ? 'ضيف تصحيح أو معلومة وهما شغالين… توصلهم مع المكالمة الجاية' : 'اسأل، صحّح، أو اطلب خطوة جاية… @ عشان تكلم واحد بس'}">${esc(S.draft)}</textarea>
+  const html = `${reply}<div class="cbox"><div class="mention-pop" id="mentionPop" role="listbox" hidden></div><div class="slash-pop" id="slashPop" role="listbox" aria-label="المهارات والأدوات" hidden></div><label class="sr" for="box">رسالتك</label>
+      <textarea id="box" rows="1" dir="${dirOf(S.draft) === 'rtl' ? 'rtl' : 'auto'}" placeholder="${S.hold ? 'اكتب ملحوظة؛ محدش هيرد لحد ما تدوس «ردّوا دلوقتي»…' : busy ? 'ضيف تصحيح أو معلومة وهما شغالين… توصلهم مع المكالمة الجاية' : 'اسأل، صحّح، أو اطلب خطوة جاية… @ عشان تكلم واحد بس، / لمهارة أو أداة'}">${esc(S.draft)}</textarea>
       ${atts.length ? `<div class="atts">${atts.map((a, i) => `<span class="att">${esc(a.name)}<button type="button" data-unatt="${i}" aria-label="شيل ${esc(a.name)}">×</button></span>`).join('')}</div>` : ''}
       <div class="cbar"><span class="to" role="group" aria-label="لمين">${to}</span>
         <button class="ibtn" data-act="attach" type="button" aria-label="إرفاق" title="إرفاق"><svg viewBox="0 0 24 24"><path d="M21 12.5l-8.6 8.6a5 5 0 0 1-7-7L14 5.5a3.4 3.4 0 0 1 4.8 4.8l-8.5 8.5a1.7 1.7 0 0 1-2.4-2.4l7.8-7.8"/></svg></button>
@@ -2557,6 +2561,7 @@ function renderComposer() {
   c.innerHTML = html; c.dataset.key = key;
   const nb = $('box');
   if (nb) { nb.style.height = 'auto'; nb.style.height = Math.min(nb.scrollHeight, 240) + 'px'; if (focused) { nb.focus(); nb.setSelectionRange(sel[0], sel[1]); } }
+  if (SL.open) renderSlash();
   renderSessPop();
 }
 function cmoreHtml(s) {
@@ -2570,6 +2575,7 @@ function cmoreHtml(s) {
 function canSteer(s) { const md = s && s.live && s.live.mandate; const sp = s && s.live && s.live.stop; return !!(md && !md.stopped && !S.hold && !(sp && sp.state !== 'stopped')); }
 function composerHint() {
   const s = S.sess; if (!s) return '';
+  const nh = slashHint(); if (nh) return nh;
   if (canSteer(s)) return 'التكليف شغال. «وجّه» بيغيّر اتجاهه ويكمّل؛ «ابعت» بيسأل الفريق، ويردوا لما جولة الشغل الحالية تخلص.';
   const nx = (s.settings || {}).mode_next, r0 = s.routing || {};
   if (nx && S.target === 'all' && !mentionsIn(($('box') && $('box').value) || S.draft).length && !['group', 'direct'].includes(r0.pattern)) {
@@ -2613,6 +2619,139 @@ function pickMention(a) {
   saveDraft();
   if (!S.sid) previewRoute();
 }
+// ---------------------------------------------------------------- "/" menu (12-Nov): each agent's own skills, commands, plugins, MCP
+// Tarek: typing "/" lists the REAL skills of every agent and runs the chosen one natively in that agent's own tool.
+// The list comes from /api/capabilities (discovered on this PC, kept in sync); sending passes native {id, args}.
+const SL = { open: false, start: -1, q: '', idx: 0, rows: [], data: null, agent: '', kind: '', ready: false, cat: '', chosen: null, chosenFor: '', req: 0, loading: false };
+const SL_TOOL = { claude: 'Claude Code', codex: 'Codex CLI', agy: 'agy', hermes: 'Hermes', kimi: 'Kimi Code', deepseek: 'DeepSeek Harness' };
+const SL_KIND = { skill: ['✦', 'مهارة'], command: ['›', 'أمر'], plugin: ['▣', 'بلجن'], mcp: ['⇄', 'MCP'] };
+const SL_STATUS = { ready: ['جاهز', 'ok'], unverified: ['لسه متجربش', 'warn'], needs_setup: ['محتاج إعداد', 'bad'], not_supported: ['مش مدعوم', 'mute'] };
+const SL_CAT = { documents: 'مستندات ومكتب', design: 'تصميم وواجهات', code: 'برمجة وهندسة', data: 'بيانات وتحليل', research: 'بحث وويب',
+  media: 'صور وفيديو وصوت', browser: 'متصفح وأتمتة', business: 'شغل وموارد بشرية وعمليات', agents: 'agents وذكاء اصطناعي',
+  productivity: 'إنتاجية وتنظيم', mcp: 'أدوات متوصلة (MCP)', commands: 'أوامرك', other: 'تانية' };
+function slReason(it) {
+  const t = SL_TOOL[it.agent] || it.agent;
+  const R = { agent_missing: `${t} مش متسطب على الجهاز ده`, agent_off: `${t} مش جاهز دلوقتي (افتحه أو احفظ مفتاحه من الإعدادات)`,
+    plugin_off: `البلجن ده مقفول في ${t}`, codex_plugins_locked: 'Agent Studio بيقفل بلجنات Codex وتطبيقاته في كل مكالمة',
+    mcp_off: `السيرفر ده مقفول في إعدادات ${t}`, claude_mcp: 'Claude شغال بصلاحية كاملة، فكل سيرفرات MCP بتاعته شغالة، والسيرفر ده بيتسمّى للمكالمة كمان',
+    codex_mcp: 'السيرفر ده بس اللي بيتفتح للمكالمة دي', agy_mcp_all: 'agy مبيقدرش يختار سيرفر MCP واحد: كل سيرفراته شغالة في كل مكالمة',
+    config_mcp: `${t} بياخد سيرفرات MCP من إعداداته؛ مفيش اختيار لكل مكالمة`, kimi_no_mcp: 'Agent Studio بيشغّل Kimi من غير سيرفرات MCP',
+    kimi_outside_home: 'المهارة دي برّه فولدر Kimi بتاع Agent Studio؛ لسه متأكدناش إن Kimi بيشوفها', agy_plugin_unverified: 'تشغيل مهارات بلجنات agy بالاسم لسه متجربش',
+    plugin_list_failed: 'قايمة بلجنات agy مقريتش، فحالتها مش معروفة', plugin_container: 'ده بلجن: اختار واحدة من مهاراته' };
+  return R[it.reason_code] || it.reason || '';
+}
+function slKey() { return S.sid && S.view === 'session' ? S.sid : 'new'; }
+function slAgents() {
+  if (S.sid && S.view === 'session') return participants().filter((a) => a !== 'deepseek' || dsOk(S.sess));
+  return [...AGENTS, ...(dsOk(null) ? ['deepseek'] : [])];
+}
+function slDefaultAgent() {
+  if (S.sid && S.view === 'session') return LABEL[S.target] && S.target !== 'all' ? S.target : '';
+  const co = (S.newOpts || {}).coordinator; return co && co !== 'auto' ? co : '';
+}
+function slashToken(el) {
+  const upto = el.value.slice(0, el.selectionStart);
+  const m = upto.match(/(^|\s)\/([^\s/]*)$/);
+  return m ? { q: m[2], start: upto.length - m[2].length - 1 } : null;
+}
+// the chosen item still in the box -> {id, args}; deleting its token forgets the choice
+function nativeFor(text) {
+  const c = SL.chosen; if (!c || SL.chosenFor !== slKey()) return null;
+  const tok = '/' + c.title, t = String(text || ''), i = t.indexOf(tok), after = t.charAt(i + tok.length);
+  if (i < 0 || (i > 0 && !/\s/.test(t.charAt(i - 1))) || (after && !/\s/.test(after))) { SL.chosen = null; return null; }
+  return { id: c.id, args: (t.slice(0, i) + t.slice(i + tok.length)).trim() };
+}
+function slashHint() {
+  const c = SL.chosen; if (!c || !nativeFor(($('box') && $('box').value) || '')) return '';
+  return `${SL_KIND[c.kind][1]} «${c.title}» هتشتغل بأداة ${SL_TOOL[c.agent]} الأصلية، زي ما هي من غير قالب Agent Studio${c.status === 'unverified' ? ' (لسه متجربش)' : ''}.`;
+}
+let slT = 0;
+function updateSlashPop() {
+  const el = $('box'); if (!el) return;
+  const tok = slashToken(el);
+  if (!tok) { if (SL.open) closeSlash(); return; }
+  if (!SL.open) { SL.open = true; SL.agent = slDefaultAgent(); SL.kind = ''; SL.cat = ''; SL.idx = 0; }
+  SL.start = tok.start; SL.q = tok.q;
+  renderSlash();
+  clearTimeout(slT); slT = setTimeout(loadSlash, SL.data ? 120 : 0);
+}
+function closeSlash() { SL.open = false; SL.start = -1; const p = $('slashPop'); if (p) { p.hidden = true; p.innerHTML = ''; } }
+async function loadSlash() {
+  if (!SL.open) return;
+  const n = ++SL.req;
+  const box = ($('box') && $('box').value) || '';
+  const ctx = `${(S.sid && S.view === 'session' && S.sess && S.sess.title) || ''} ${box.replace(/(^|\s)\/\S*/g, ' ')}`.trim().slice(0, 1500);
+  const p = new URLSearchParams({ agent: SL.agent || slAgents().join(','), kind: SL.kind, q: SL.q, category: SL.cat, ready: SL.ready ? '1' : '0', limit: '80', context: ctx });
+  SL.loading = true; if (!SL.data) renderSlash();
+  try { const d = await api('/api/capabilities?' + p.toString()); if (n !== SL.req) return; SL.data = d; SL.err = ''; }
+  catch (e) { if (n !== SL.req) return; SL.err = e.message; }
+  SL.loading = false; if (SL.open) renderSlash();
+}
+function slRow(it, i) {
+  const st = SL_STATUS[it.status] || [it.status, 'mute'], k = SL_KIND[it.kind] || ['•', it.kind], why = slReason(it);
+  const fav = ((SL.data && SL.data.favorites) || []).some((f) => f.id === it.id);
+  return `<div class="sl-item${i === SL.idx ? ' on' : ''}${['ready', 'unverified'].includes(it.status) && it.invocable ? '' : ' off'}" role="option" aria-selected="${i === SL.idx}" data-slash-pick="${i}">
+    <span class="sl-k" title="${esc(k[1])}">${k[0]}</span>${av(it.agent)}<span class="sl-x"><b dir="ltr">/${esc(it.title)}</b><small dir="auto">${esc(it.description || '')}</small></span>
+    <span class="badge ${st[1]}" title="${esc(why || st[0])}">${esc(st[0])}</span>
+    <button type="button" class="sl-star${fav ? ' on' : ''}" data-slash-fav="${esc(it.id)}" aria-pressed="${fav}" aria-label="${fav ? 'شيله من المفضلة' : 'ضيفه للمفضلة'}" title="${fav ? 'شيله من المفضلة' : 'ضيفه للمفضلة'}">${fav ? '★' : '☆'}</button></div>`;
+}
+function renderSlash() {
+  const pop = $('slashPop'); if (!pop || !SL.open) return;
+  const d = SL.data, rows = [], parts = [];
+  const sec = (title, list) => { if (!list || !list.length) return; parts.push(`<div class="sl-h">${esc(title)}</div>`); list.forEach((it) => { parts.push(slRow(it, rows.length)); rows.push(it); }); };
+  if (d) {
+    if (!SL.q && !SL.cat) { sec('المفضلة', d.favorites); sec('الأكتر استخدامًا', d.most_used); sec('مقترح لطلبك', d.suggested); }
+    if (SL.q || SL.cat) sec(SL.cat ? SL_CAT[SL.cat] || SL.cat : `النتايج (${d.matched})`, d.items);
+    else { const by = {}; d.items.forEach((it) => (by[it.category] = by[it.category] || []).push(it)); Object.keys(SL_CAT).forEach((c) => sec(SL_CAT[c], by[c])); }
+  }
+  SL.rows = rows; if (SL.idx >= rows.length) SL.idx = 0;
+  const ag = slAgents(), chip = (attr, v, cur, label) => `<button type="button" class="sl-chip${cur === v ? ' on' : ''}" data-slash-${attr}="${esc(v)}" aria-pressed="${cur === v}">${label}</button>`;
+  const cats = d ? Object.entries(d.facets.categories || {}).sort((a, b) => Object.keys(SL_CAT).indexOf(a[0]) - Object.keys(SL_CAT).indexOf(b[0])) : [];
+  const cur = rows[SL.idx];
+  const det = cur ? `<div class="sl-det"><b>${esc(SL_KIND[cur.kind][1])} · يشتغل بأداة ${esc(SL_TOOL[cur.agent])} الأصلية</b>${cur.token ? `<span>بيتبعت كده: <code dir="ltr">${esc(cur.token)}</code> وبعدها كلامك</span>` : `<span>بيتبعت كلامك زي ما هو</span>`}${slReason(cur) ? `<span class="${cur.status === 'ready' ? '' : 'warn'}">${esc(slReason(cur))}</span>` : ''}<small dir="ltr">${esc(cur.source || '')}</small></div>` : '';
+  pop.hidden = false;
+  pop.innerHTML = `<div class="sl-top"><span class="sl-q" dir="ltr">/${esc(SL.q)}</span><span class="sp"></span>
+      <button type="button" class="sl-chip${SL.ready ? ' on' : ''}" data-slash-ready="1" aria-pressed="${SL.ready}">الجاهز بس</button>
+      <button type="button" class="sl-chip" data-slash-refresh="1" title="دوّر تاني على المهارات والأدوات على الجهاز">حدّث</button></div>
+    <div class="sl-chips" role="group" aria-label="الـ agent">${chip('agent', '', SL.agent, 'الكل')}${ag.map((a) => chip('agent', a, SL.agent, av(a) + esc(LABEL[a]))).join('')}</div>
+    <div class="sl-chips" role="group" aria-label="النوع">${chip('kind', '', SL.kind, 'كل الأنواع')}${['skill', 'command', 'mcp', 'plugin'].map((k) => chip('kind', k, SL.kind, esc(SL_KIND[k][1]))).join('')}</div>
+    ${cats.length > 1 || SL.cat ? `<div class="sl-chips cats" role="group" aria-label="التصنيف">${chip('cat', '', SL.cat, 'كل التصنيفات')}${cats.map(([c, n]) => chip('cat', c, SL.cat, `${esc(SL_CAT[c] || c)} <small>${n}</small>`)).join('')}</div>` : ''}
+    <div class="sl-list" id="slashList">${parts.join('') || `<div class="sl-empty">${SL.err ? esc(SL.err) : SL.loading || !d ? 'بيدوّر على المهارات والأدوات على الجهاز…' : 'مفيش حاجة بالاسم ده. جرّب كلمة تانية أو شيل الفلتر.'}</div>`}</div>
+    ${det}<div class="sl-foot">↑↓ تتحرك · Enter أو Tab تختار · Esc تقفل${d ? ` · ${d.total} في المجموع، آخر تحديث ${esc(clock(d.generated))}` : ''}</div>`;
+  const on = pop.querySelector('.sl-item.on'); if (on) on.scrollIntoView({ block: 'nearest' });
+}
+function pickSlash(it) {
+  const el = $('box'); if (!el || !it || SL.start < 0) return;
+  if (it.kind === 'plugin') {   // a plugin: narrow the menu to its own skills and commands
+    const t = '/' + it.name + ':'; el.value = el.value.slice(0, SL.start) + t + el.value.slice(el.selectionStart);
+    const pos = SL.start + t.length; el.setSelectionRange(pos, pos); el.focus(); SL.kind = ''; SL.idx = 0; updateSlashPop(); return;
+  }
+  if (!['ready', 'unverified'].includes(it.status)) { toast(`«${it.title}» مش هتشتغل دلوقتي: ${slReason(it) || SL_STATUS[it.status][0]}`, true); return; }
+  const t = '/' + it.title + ' ';
+  el.value = el.value.slice(0, SL.start) + t + el.value.slice(el.selectionStart).replace(/^\S*\s?/, '');
+  const pos = SL.start + t.length; el.setSelectionRange(pos, pos); el.focus();
+  SL.chosen = it; SL.chosenFor = slKey(); closeSlash();
+  if (it.status === 'unverified') toast(`«${it.title}»: ${slReason(it) || 'لسه متجربش'}. هتشتغل، والرد هيبان زي ما هو.`);
+  if ($('msgHint')) $('msgHint').textContent = composerHint();
+  saveDraft();
+}
+async function slashFav(id) {
+  const on = !((SL.data && SL.data.favorites) || []).some((f) => f.id === id);
+  try { await post('/api/capabilities/favorite', { id, on }); toast(on ? 'اتضافت للمفضلة' : 'اتشالت من المفضلة'); loadSlash(); } catch (e) { toast(e.message, true); }
+}
+document.addEventListener('mousedown', (ev) => {
+  const pop = ev.target.closest && ev.target.closest('#slashPop'); if (!pop) { if (SL.open && ev.target.id !== 'box') closeSlash(); return; }
+  ev.preventDefault();          // keep the typing focus in the box
+  const b = ev.target.closest('[data-slash-fav],[data-slash-agent],[data-slash-kind],[data-slash-cat],[data-slash-ready],[data-slash-refresh],[data-slash-pick]'); if (!b) return;
+  const d = b.dataset;
+  if (d.slashFav) return slashFav(d.slashFav);
+  if (d.slashAgent != null) { SL.agent = d.slashAgent; SL.idx = 0; return loadSlash(); }
+  if (d.slashKind != null) { SL.kind = d.slashKind; SL.idx = 0; return loadSlash(); }
+  if (d.slashCat != null) { SL.cat = SL.cat === d.slashCat ? '' : d.slashCat; SL.idx = 0; return loadSlash(); }
+  if (d.slashReady) { SL.ready = !SL.ready; SL.idx = 0; return loadSlash(); }
+  if (d.slashRefresh) { SL.data = null; renderSlash(); return post('/api/capabilities/refresh', {}).then(loadSlash).catch((e) => toast(e.message, true)); }
+  if (d.slashPick != null) return pickSlash(SL.rows[Number(d.slashPick)]);
+});
 // ---------------------------------------------------------------- workspace
 function wsTabs() {
   const s = S.sess, arts = (s && s.artifacts) || [];
@@ -2991,13 +3130,13 @@ async function startSession() {
   if (o.cap) settings.max_calls_hard = Number(o.cap);
   const body = { request: text, ...sendMode(o), attachments: S.newAtts, settings, acceptance: o.acceptance || '',
     sensitive: !!o.sensitive, sensitive_authorization: o.sensitive ? o.sensAuth : '', native_history_authorization: o.sensitive ? o.nativeAuth : '', unenforced_ack: true,
-    spoken: !!S.spokenNext, project: o.project || '' };
+    spoken: !!S.spokenNext, project: o.project || '', native: nativeFor(text) || undefined };
   S.spokenNext = false;
   const btn = document.querySelector('[data-act=start]'); if (btn) btn.disabled = true;
   try {
     const r = await post('/api/sessions', body);
     if (o.project) { try { await api(`/api/sessions/${r.id}`, { method: 'PATCH', body: JSON.stringify({ project: o.project }) }); } catch (_) {} }
-    clearTimeout(dT); if ($('box')) $('box').value = ''; S.draft = ''; pref('draft.new', null); S.newAtts = []; S.routeText = ''; S.newPop = false;
+    clearTimeout(dT); if ($('box')) $('box').value = ''; S.draft = ''; pref('draft.new', null); S.newAtts = []; S.routeText = ''; S.newPop = false; SL.chosen = null;
     await loadSessions();
     openSession(r.id, true, true);
   } catch (e) {
@@ -3007,7 +3146,7 @@ async function startSession() {
 async function sendMessage() {
   const text = $('box').value.trim();
   if (!text && !S.msgAtts.length) return;
-  if (S.hold) {
+  if (S.hold && !nativeFor(text)) {   // a picked "/" command runs now, even while the others wait
     if (!text) { toast('الملفات بتطلع مع رسالة حقيقية: دوس «ردّوا دلوقتي» عشان تبعتها.', true); return; }
     try {
       await post(`/api/sessions/${S.sid}/messages`, { text, kind: 'note', target: 'all', spoken: !!S.spokenNext });
@@ -3017,7 +3156,9 @@ async function sendMessage() {
     return;
   }
   try {
-    await post(`/api/sessions/${S.sid}/messages`, { text, target: S.target, kind: /[?؟]\s*$/.test(text) ? 'question' : 'message', attachments: S.msgAtts, spoken: !!S.spokenNext, reply_to: S.replyTo || null });
+    const nat = nativeFor(text);
+    await post(`/api/sessions/${S.sid}/messages`, { text, target: nat ? 'all' : S.target, kind: /[?؟]\s*$/.test(text) ? 'question' : 'message', attachments: S.msgAtts, spoken: !!S.spokenNext, reply_to: S.replyTo || null, native: nativeFor(text) || undefined });
+    if (nat) { toast(`«${SL.chosen.title}» اتبعتت لـ ${LABEL[SL.chosen.agent]} تشتغل بأداته الأصلية`); SL.chosen = null; }
     S.spokenNext = false; S.replyTo = null;
     if (S.target !== 'all') { toast(`اتبعتت لـ ${LABEL[S.target] || S.target} بس. الرسالة الجاية هتروح للكل.`); S.target = 'all'; }
     clearBox(); S.msgAtts = []; S.nearBottom = true;
@@ -3905,6 +4046,7 @@ document.addEventListener('input', (ev) => {
     el.style.height = 'auto'; el.style.height = Math.min(el.scrollHeight, 220) + 'px';
     el.setAttribute('dir', dirOf(el.value) === 'rtl' ? 'rtl' : 'auto');
     updateMentionPop();
+    updateSlashPop();
     if ($('msgHint')) $('msgHint').textContent = composerHint(); if ($('sendBtn') && !S.hold) $('sendBtn').textContent = sendLabel();
     clearTimeout(dT); dT = setTimeout(saveDraft, 300);
     if (!S.sid) previewRoute();
@@ -3924,6 +4066,12 @@ document.addEventListener('keydown', (ev) => {
   if (!$('pal').hidden && ev.target.id === 'palIn') {
     if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') { ev.preventDefault(); const n = PAL.items.length; if (n) { PAL.idx = (PAL.idx + (ev.key === 'ArrowDown' ? 1 : n - 1)) % n; renderPal(); } return; }
     if (ev.key === 'Enter') { ev.preventDefault(); runPal(PAL.idx); return; }
+  }
+  if (ev.target.id === 'box' && SL.open) {   // the "/" menu
+    const n = SL.rows.length;
+    if ((ev.key === 'ArrowDown' || ev.key === 'ArrowUp') && n) { ev.preventDefault(); SL.idx = (SL.idx + (ev.key === 'ArrowDown' ? 1 : n - 1)) % n; renderSlash(); return; }
+    if ((ev.key === 'Enter' || ev.key === 'Tab') && n && !ev.shiftKey) { ev.preventDefault(); pickSlash(SL.rows[SL.idx]); return; }
+    if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); closeSlash(); return; }
   }
   if (ev.target.id === 'box' && MP.open) {
     if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') { ev.preventDefault(); MP.idx = (MP.idx + (ev.key === 'ArrowDown' ? 1 : MP.items.length - 1)) % MP.items.length; updateMentionPop(); return; }

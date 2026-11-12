@@ -19,8 +19,8 @@ from pathlib import Path
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
 
-from . import (config, health, lifecycle, modehint, models, native, outside, privacy, references, reviews, router, scopes, taskstate,
-               voice)
+from . import (capabilities, config, health, lifecycle, modehint, models, native, outside, privacy, references, reviews, router,
+               scopes, taskstate, voice)
 from .adapters import CallSpec, load_adapter
 from .orchestrator import Manager, collab_request
 from .store import ProposalError, Store
@@ -34,6 +34,7 @@ if not getattr(adapter, "is_fixture", False):   # warm the outside-history list 
     threading.Thread(target=lambda: outside.items(), name="outside-warm", daemon=True).start()
 if not getattr(adapter, "is_fixture", False):
     models.warm()          # agy's model list is slow to fetch: start it now, in the background
+    capabilities.start()   # 12-Nov: the "/" menu: discover skills, commands, plugins, MCP now; re-check every 60 s
 app = FastAPI(title="Agent Studio", docs_url=None, redoc_url=None, openapi_url=None)
 SETTINGS_FILE = config.DATA / "settings.json"
 
@@ -546,6 +547,11 @@ async def create_session(request: Request):
     coord = d.get("coordinator", "auto")
     if mode not in ("auto", "group", "team", "review", "discussion", "direct") or coord not in ("auto", *config.ALL_AGENTS):
         raise HTTPException(400, "invalid mode or coordinator")
+    nat = None
+    if d.get("native"):   # 12-Nov: a new "direct" conversation whose first call runs the chosen native item
+        nat = _native_request(d, req)
+        mode, coord = "direct", nat[0]["agent"]
+        d = {**d, "attachments": nat[4]}
     wanted = [a for a in dict.fromkeys([coord, *router.mentions(req)]) if a in config.OPTIONAL_AGENTS]
     if wanted:   # 10-Nov: DeepSeek and Hermes never in a sensitive or memory-only conversation, and only when turned on
         sens = bool(d.get("sensitive"))
@@ -594,11 +600,21 @@ async def create_session(request: Request):
     if sensitive and retention == "persist" and not d.get("persistence_approved"):
         retention = "ephemeral"
     project = " ".join(str(d.get("project") or "").split())[:60]
+    if nat:
+        st["native_start"] = {k: nat[0].get(k) for k in ("id", "name", "title", "kind", "agent", "status", "token")}
     sid = mgr.create(req, mode, coord, d.get("constraints", ""), d.get("acceptance", ""),
                      check_attachments(d.get("attachments")), st, sensitive, retention, title=title,
-                     confirmed=bool(d.get("confirmed")), start=not project)
+                     confirmed=bool(d.get("confirmed")), start=not project and not nat)
     if project:   # 09-Nov: filed under its project BEFORE the first call, so the project's scope and references apply
         store.set_session_meta(sid, project=project)
+    if nat:       # the first call runs the native item exactly as written, not the "direct" template
+        getattr(mgr, "_pending_start", {}).pop(sid, None)
+        try:
+            mgr.runner(sid).post_native(nat[0], nat[1], nat[3], nat[2], first=True)
+        except ValueError as ex:
+            raise HTTPException(409, str(ex))
+        capabilities.record_use(nat[0]["id"])
+    elif project:
         mgr.begin(sid)
     return {"id": sid}
 
@@ -1064,6 +1080,8 @@ async def post_message(sid: str, request: Request):
         if why:
             raise HTTPException(409, why)
     text = (d.get("text") or "").strip()
+    if d.get("native"):   # 12-Nov: the "/" menu: one call that runs the agent's own skill, command or MCP server
+        return _post_native(sid, d, text)
     if kind == "note":   # hold mode: saved in the conversation, NO agent is called; it goes out with the next real message
         if d.get("attachments"):
             raise HTTPException(400, "attach files to a real message, not to a note")
@@ -1086,6 +1104,79 @@ async def post_message(sid: str, request: Request):
         raise HTTPException(400, "empty message")
     e = mgr.runner(sid).post_user(target, kind, text, d.get("reply_to"), spoken=bool(d.get("spoken")))
     return {"seq": e["seq"]}
+
+
+# ---------------------------------------------------------------- the "/" menu (12-Nov): native skills, commands, MCP
+@app.get("/api/capabilities")
+def get_capabilities(agent: str = "", kind: str = "", q: str = "", context: str = "", category: str = "",
+                     ready: int = 0, limit: int = 60):
+    if len(q) > 200 or len(context) > 4000:
+        raise HTTPException(400, "the search text is too long")
+    if category and category not in capabilities.CATEGORIES:
+        raise HTTPException(400, "unknown category")
+    return capabilities.query(agent, kind, q, context, category, bool(ready), limit)
+
+
+@app.post("/api/capabilities/refresh")
+def refresh_capabilities():
+    snap = capabilities.refresh()
+    return {"ok": True, "total": len(snap["items"]), "generated": snap["generated"], "errors": snap["errors"]}
+
+
+@app.post("/api/capabilities/favorite")
+async def favorite_capability(request: Request):
+    d = await request.json()
+    cid = str(d.get("id") or "")
+    if not capabilities.item(cid):
+        raise HTTPException(404, "that skill or tool is not available any more")
+    return {"favorites": capabilities.set_favorite(cid, bool(d.get("on", True)))}
+
+
+def _native_request(d, text, agent_ok=None):
+    """Resolve {native: {id, args}} -> (item, prompt, allow_mcp, display text, attachments). Refuses (409) an item that
+    is not ready (needs setup / not supported); an unverified one runs and stays labelled."""
+    n = d.get("native")
+    if not isinstance(n, dict):
+        raise HTTPException(400, "native must be {id, args}")
+    it = capabilities.item(str(n.get("id") or ""))
+    if not it:
+        raise HTTPException(404, "that skill or tool is not available any more")
+    ok, why = capabilities.runnable(it)
+    if not ok:
+        raise HTTPException(409, why)
+    if it["agent"] in config.OPTIONAL_AGENTS:
+        why = config.optional_refusal(it["agent"])
+        if why:
+            raise HTTPException(409, why)
+    if agent_ok is not None and not agent_ok(it["agent"]):
+        raise HTTPException(409, f"{config.AGENT_LABEL[it['agent']]} is not a member of this conversation")
+    args = str(n.get("args") if n.get("args") is not None else "").strip()[:20000]
+    atts = check_attachments(d.get("attachments"))
+    if atts:   # the files go with the command as their paths, in Tarek's own words
+        args = (args + "\n\n" if args else "") + "Files: " + "; ".join(str(a.get("path") or a.get("name")) for a in atts)
+    if it["kind"] == "mcp" and not args:
+        raise HTTPException(400, f"write what {config.AGENT_LABEL[it['agent']]} should do with {it['name']}")
+    prompt, allow = capabilities.prompt_for(it, args)
+    return it, prompt, allow, (text or prompt), atts
+
+
+def _post_native(sid, d, text):
+    s = store.session(sid)
+    r = mgr.runner(sid)
+    it, prompt, allow, display, atts = _native_request(d, text, agent_ok=lambda a: a in r.members_now())
+    if atts:
+        b = store.brief(sid)
+        nb = {k: v for k, v in b.items() if k != "version"}
+        nb["attachments"] = (nb.get("attachments") or []) + atts
+        store.put_brief(sid, b["version"] + 1, nb)
+        store.add_event(sid, "source.added", sender="you", meta={"files": [a["name"] for a in atts], "brief_version": b["version"] + 1})
+    try:
+        e = r.post_native(it, prompt, display, allow)
+    except ValueError as ex:
+        raise HTTPException(409, str(ex))
+    capabilities.record_use(it["id"])
+    return {"seq": e["seq"], "native": {"id": it["id"], "agent": it["agent"], "status": it["status"]},
+            "sensitive": bool(s.get("sensitive"))}
 
 
 @app.post("/api/sessions/{sid}/messages/{seq}/withdraw")
