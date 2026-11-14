@@ -32,7 +32,11 @@ ALL_AGENTS = AGENTS + OPTIONAL_AGENTS
 DSH_BIN = Path(os.environ.get("LOCALAPPDATA", str(HOME))) / "Programs" / "dsh" / "node_modules" / "@deepseek-ai" / "dsh" / "lib" / "bin.js"
 DEEPSEEK_KEY_FILE = Path(os.environ.get("LOCALAPPDATA", str(HOME))) / "AgentStudio" / "secrets" / "deepseek.dpapi"
 HERMES_BIN = Path(os.environ.get("LOCALAPPDATA", str(HOME))) / "hermes" / "bin" / "hermes.exe"
-KIMI_BIN = HOME / ".kimi-code" / "bin" / "kimi.exe"
+# 14-Nov-2026: the standalone kimi.exe vanished and Kimi Code was reinstalled from npm (2.6.2); ask_peer.py starts it with
+# node directly, this path only answers "is Kimi installed" and gives its version
+_KIMI_EXE = HOME / ".kimi-code" / "bin" / "kimi.exe"
+_KIMI_NPM = Path(os.environ.get("APPDATA", str(HOME / "AppData" / "Roaming"))) / "npm" / "kimi.cmd"
+KIMI_BIN = _KIMI_EXE if _KIMI_EXE.is_file() or not _KIMI_NPM.is_file() else _KIMI_NPM
 KIMI_KEY_FILE = Path(os.environ.get("LOCALAPPDATA", str(HOME))) / "AgentStudio" / "secrets" / "kimi.dpapi"
 # Tarek, 08-Nov-2026: "احذف خيار ان يكون ... للقراءة فقط - كل الجلسات لديها صلاحيات التنفيذ الكاملة من البداية".
 # Every agent call in every conversation runs with full access; there is no read-only or own-folder choice any more.
