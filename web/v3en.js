@@ -1539,7 +1539,7 @@ function layoutActiveVisitors() {
     const side = v.side || (isRtl ? 'right' : 'left');
     v.side = side;
     v.w = getSideCardWidth(side, gutters);
-    v.h = estH;
+    v.h = v.h || estH;
 
     let targetX = side === 'left' ? Math.round(gutters.left.max - v.w) : Math.round(gutters.right.min);
     if (side === 'left' && targetX < gutters.left.min) targetX = Math.round(gutters.left.min);
@@ -1600,7 +1600,7 @@ function travelVisitor(v) {
   if (isNarrow) return;
 
   const gutters = computeGutters();
-  const estH = 280;
+  const estH = v.h || VISITOR_H;    // real height of this figure and its card (measured after each render)
   const availH = gutters.maxY - gutters.minY;
   if (availH < estH) {
     scheduleVisitorTravel(v);
@@ -1613,7 +1613,7 @@ function travelVisitor(v) {
       x: u.x,
       y: u.y,
       w: u.w || 164,
-      h: u.h || estH,
+      h: u.h || VISITOR_H,
       side: u.side,
     }));
 
@@ -1636,7 +1636,7 @@ function travelVisitor(v) {
 
     const step = Math.max(35, Math.floor((availH - estH) / 4));
     for (let y = gutters.minY + 8; y <= gutters.maxY - estH; y += step) {
-      const collides = otherBoxes.some((b) => boxesOverlap(x, y, w, estH, b.x, b.y, b.w, b.h + 16));
+      const collides = otherBoxes.some((b) => boxesOverlap(x, y - 16, w, estH + 32, b.x, b.y, b.w, b.h));
       if (!collides) {
         const dist = Math.hypot(x - (v.x || 0), y - (v.y || 0));
         spots.push({ side: s, x, y, w, h: estH, dist });
@@ -1739,7 +1739,7 @@ function visitorCapacity() {
   if (SMALL.matches || window.innerWidth < 900) return 1;
   const g = computeGutters();
   const sides = ['left', 'right'].filter((s) => g[s].width >= MIN_GUTTER).length;
-  const perSide = Math.max(1, Math.floor((g.maxY - g.minY + 16) / (VISITOR_H + 16)));
+  const perSide = Math.max(1, Math.min(2, Math.floor((g.maxY - g.minY + 16) / (VISITOR_H + 16))));
   return Math.max(1, Math.min(3, sides * perSide));
 }
 function pumpVisitors() {
@@ -2127,6 +2127,8 @@ function renderCompanion() {
     if (nb && ob && nb.innerHTML !== ob.innerHTML) ob.replaceWith(nb);
   });
 
+  settleVisitors(items);
+
   for (const v of items) {
     if (!v.travelTimer) {
       scheduleVisitorTravel(v);
@@ -2137,6 +2139,45 @@ function renderCompanion() {
         art.dataset.animated = '1';
         animateCompanion(art, v.agent);
       }
+    }
+  }
+}
+
+// 14-Nov (Tarek: two figures on top of each other): cards differ in height, so every render measures each figure
+// with its card and stacks the figures on a side with a gap; one that cannot fit waits in the queue instead
+function settleVisitors(items) {
+  if (SMALL.matches || window.innerWidth < 900) return;
+  const g = computeGutters(), f = paneFrame(), GAP = 16;
+  for (const v of items) {
+    const el = $('visitor-' + v.id);
+    if (el && !el.classList.contains('leaving')) v.h = Math.ceil(el.getBoundingClientRect().height / f.s) || v.h || VISITOR_H;
+  }
+  for (const side of ['left', 'right']) {
+    const col = items.filter((v) => v.side === side && v.y != null).sort((a, b) => a.y - b.y);
+    if (!col.length) continue;
+    const total = col.reduce((n, v) => n + v.h, 0) + GAP * (col.length - 1);
+    if (total > g.maxY - g.minY) {                 // too tall together: the newest goes back to wait
+      const back = col.reduce((a, b) => (a.created > b.created ? a : b));
+      if (back.timer) { clearInterval(back.timer); back.timer = null; }
+      if (back.travelTimer) { clearTimeout(back.travelTimer); back.travelTimer = null; }
+      VISITORS.active = VISITORS.active.filter((x) => x !== back);
+      back.x = back.y = null;
+      VISITORS.queue.unshift(back);
+      $('visitor-' + back.id)?.remove();
+      col.splice(col.indexOf(back), 1);
+    }
+    let y = g.minY;
+    for (const v of col) {
+      v.y = Math.max(v.y, y);
+      y = v.y + v.h + GAP;
+    }
+    const over = y - GAP - g.maxY;                // pushed past the bottom: slide the whole stack up
+    if (over > 0) for (const v of col) v.y = Math.max(g.minY, v.y - over);
+    let y2 = g.minY;
+    for (const v of col) {
+      v.y = Math.max(v.y, y2);
+      y2 = v.y + v.h + GAP;
+      $('visitor-' + v.id)?.style.setProperty('--visitor-y', `${v.y}px`);
     }
   }
 }
