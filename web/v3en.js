@@ -1604,8 +1604,9 @@ function travelVisitor(v) {
     return;
   }
 
-  const otherSide = v.side === 'left' ? 'right' : 'left';
-  const sidesToTry = candidateSides.includes(otherSide) ? [otherSide, v.side] : [v.side];
+  // 14-Nov (Tarek's screenshot): crossing to the other side walked the figure over the answer being read, so it
+  // moves only up and down its own side; it changes side only when its side no longer has room
+  const sidesToTry = candidateSides.includes(v.side) ? [v.side] : candidateSides.slice(0, 1);
   const spots = [];
 
   for (const s of sidesToTry) {
@@ -1741,6 +1742,7 @@ function dismissVisitor(id, saveDismissal = true) {
   const nId = Number(id);
   const idx = VISITORS.active.findIndex((v) => v.id === nId);
   if (idx === -1) return;
+  if ($('visitor-' + nId)?.classList.contains('leaving')) return;   // already on its way out (one click, two handlers)
   const v = VISITORS.active[idx];
   if (saveDismissal && v.eventId) {
     saveDismissedEvent(v.eventId);
@@ -1897,7 +1899,7 @@ function companionEvent(e, restoring = false) {
       eventId,
       priority: isStopped ? 5 : 3,
       agent: o.final_agent || reply?.sender || agent,
-      artifact: isStopped ? null : artifact,
+      artifact: isStopped || currentFinal ? null : artifact,   // the final answer is already on screen: "View result", not a file
       jump: reply?.seq || null,
       final: e.type === 'final.result',
       currentFinal,
@@ -2158,6 +2160,12 @@ function companionClick(t) {
     if (parent?.dataset.id) dismissVisitor(parent.dataset.id, true);
     $('finalCard')?.scrollIntoView({ block: 'start' });
     return true;
+  }
+  if (t.closest('.companion-actions')) {
+    // opening what the figure brought counts as reading it: it leaves, and the page opens the item
+    const host = t.closest('.companion-visitor');
+    if (host?.dataset.id) dismissVisitor(host.dataset.id, true);
+    return false;
   }
   if (t.closest('#companion')) {
     const parent = t.closest('.companion-visitor');
@@ -4474,10 +4482,9 @@ function renderAll() { renderHeader(); renderConv(); if (S.view === 'session' &&
   });
   $('companion')?.addEventListener('click', (e) => {
     const button = e.target.closest('button');
-    if (button) {
-      e.stopPropagation();
-      companionClick(button);
-    }
+    // 14-Nov: stop the click only when the figure handled it itself (close, tip); "Open file", "View result" and
+    // "View activity" are handled by the page, and stopping them here made those buttons do nothing
+    if (button && companionClick(button)) e.stopPropagation();
   });
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
