@@ -1302,6 +1302,8 @@ const VISITORS = {
   tipOpen: new Set(),
 };
 let visitorSeq = 0;
+const VISITOR_H = 280;    // figure plus its card
+const MIN_GUTTER = 170;   // a side narrower than this would push the figure over the text: use the compact peek
 
 function resetCompanion() {
   for (const v of VISITORS.active) {
@@ -1310,6 +1312,7 @@ function resetCompanion() {
   }
   VISITORS.active = [];
   VISITORS.queue = [];
+  if (pumpTimer) { clearTimeout(pumpTimer); pumpTimer = null; }
   VISITORS.live.clear();
   VISITORS.openCompact = false;
   VISITORS.tipOpen.clear();
@@ -1330,6 +1333,17 @@ function companionSummary(reply, outcome) {
   if (outcome?.unresolved?.length) return `فيه نقاط لسه مفتوحة في التسليم (${outcome.unresolved.length}).`;
   const reviewer = outcome?.verification?.by;
   if (outcome?.status === 'verified' && LABEL[reviewer]) return `النتيجة عدّت المراجعة المستقلة من ${LABEL[reviewer]}.`;
+  return '';
+}
+
+function replyLine(reply) {
+  const pr = reply?.body?.peer_result || {};
+  const own = companionSummary(reply, null);
+  if (own) return own;
+  for (const v of [pr.studio_takeaway, pr.summary]) {
+    const line = noteLine(v);
+    if (line) return line.length > 150 ? line.slice(0, 149).replace(/\s+\S*$/, '') + '…' : line;
+  }
   return '';
 }
 
@@ -1367,6 +1381,10 @@ function refreshCompanionText(e) {
         v.artifact = e.body.outcome.final_artifact;
       }
       const reply = e.type === 'agent.message' ? e : S.events.find((x) => x.seq === v.jump);
+      if (v.generic) {
+        const line = replyLine(reply);
+        if (line) { v.text = line; v.generic = false; }
+      }
       v.text = v.text || companionSummary(reply, v.final ? e.body?.outcome : null);
       v.tip = v.tip || egyptianCompanionLine(reply?.body?.peer_result?.studio_tip);
       changed = true;
@@ -1461,8 +1479,22 @@ function layoutActiveVisitors() {
   const gutters = computeGutters();
   const isRtl = document.documentElement.dir === 'rtl';
   const estH = 280;
-  const items = VISITORS.active.slice(0, 3);
+  const cap = visitorCapacity();
+  while (VISITORS.active.length > cap) {      // the space shrank: the newest goes back to wait its turn
+    const back = VISITORS.active.pop();
+    if (back.timer) { clearInterval(back.timer); back.timer = null; }
+    if (back.travelTimer) { clearTimeout(back.travelTimer); back.travelTimer = null; }
+    back.x = back.y = null;
+    VISITORS.queue.unshift(back);
+  }
+  const items = VISITORS.active.slice(0, cap);
   if (!items.length) return;
+  const fits = (s) => gutters[s].width >= MIN_GUTTER;
+  for (const v of items) if (v.side && !fits(v.side)) v.side = null;
+  if (!fits('left') || !fits('right')) {
+    const only = fits('left') ? 'left' : 'right';
+    items.forEach((v) => { v.side = only; });
+  }
 
   // When 2 visitors exist: strictly assign one to each side (no stacking on one side)
   if (items.length === 2) {
@@ -1565,7 +1597,7 @@ function travelVisitor(v) {
       side: u.side,
     }));
 
-  const candidateSides = ['left', 'right'].filter((s) => gutters[s].width >= 120);
+  const candidateSides = ['left', 'right'].filter((s) => gutters[s].width >= MIN_GUTTER);
   if (!candidateSides.length) {
     scheduleVisitorTravel(v);
     return;
@@ -1675,17 +1707,33 @@ function addVisitor(card) {
     ...card,
   };
 
-  const isNarrow = SMALL.matches || window.innerWidth < 900;
-  const maxActive = isNarrow ? 1 : 3;
+  VISITORS.queue.push(visitor);
+  pumpVisitors();
+}
 
-  if (VISITORS.active.length < maxActive) {
-    VISITORS.active.push(visitor);
-    startPoseTimer(visitor);
-    scheduleVisitorTravel(visitor);
-  } else {
-    VISITORS.queue.push(visitor);
-  }
+// One arrival at a time, highest priority first, with a pause so figures never pile in together
+let pumpTimer = null;
+// How many figures fit without touching each other: one per free side, two on a side only when it is tall enough
+function visitorCapacity() {
+  if (SMALL.matches || window.innerWidth < 900) return 1;
+  const g = computeGutters();
+  const sides = ['left', 'right'].filter((s) => g[s].width >= MIN_GUTTER).length;
+  const perSide = Math.max(1, Math.floor((g.maxY - g.minY + 16) / (VISITOR_H + 16)));
+  return Math.max(1, Math.min(3, sides * perSide));
+}
+function pumpVisitors() {
+  if (pumpTimer) return;
+  const maxActive = visitorCapacity();
+  VISITORS.queue = VISITORS.queue.filter((q) => !isDismissedEvent(q.eventId));
+  if (VISITORS.active.length >= maxActive || !VISITORS.queue.length) { renderCompanion(); return; }
+  VISITORS.queue.sort((a, b) => (b.priority || 0) - (a.priority || 0) || a.created - b.created);
+  const i = VISITORS.queue.findIndex((q) => !VISITORS.active.some((x) => x.agent === q.agent));
+  if (i === -1) { renderCompanion(); return; }
+  const next = VISITORS.queue.splice(i, 1)[0];
+  VISITORS.active.push(next);
+  startPoseTimer(next);
   renderCompanion();
+  pumpTimer = setTimeout(() => { pumpTimer = null; pumpVisitors(); }, 1600);
 }
 
 function dismissVisitor(id, saveDismissal = true) {
@@ -1722,17 +1770,7 @@ function dismissVisitor(id, saveDismissal = true) {
 }
 
 function promoteFromQueue() {
-  const isNarrow = SMALL.matches || window.innerWidth < 900;
-  const maxActive = isNarrow ? 1 : 3;
-  while (VISITORS.active.length < maxActive && VISITORS.queue.length > 0) {
-    const next = VISITORS.queue.shift();
-    if (!isDismissedEvent(next.eventId) && !VISITORS.active.some((x) => x.agent === next.agent)) {
-      VISITORS.active.push(next);
-      startPoseTimer(next);
-      scheduleVisitorTravel(next);
-      break;
-    }
-  }
+  pumpVisitors();
 }
 
 function restoreCompanion() {
@@ -1771,6 +1809,21 @@ function companionEvent(e, restoring = false) {
       const eventId = `${S.sid}:${e.task_id || e.seq}:${kind}`;
       addVisitor({ ...base, kind, eventId, text, priority: isFail ? 4 : 1 });
     }
+  } else if (e.type === 'agent.message' && !restoring) {
+    const st = m.status;
+    if (!['completed', 'partial', 'failed', 'blocked', 'timeout'].includes(st)) return;
+    const isFail = !['completed', 'partial'].includes(st);
+    const kind = isFail ? 'alert' : 'summary';
+    const line = isFail ? '' : replyLine(e);
+    addVisitor({
+      ...base,
+      kind,
+      eventId: `${S.sid}:${e.seq}:${kind}`,
+      priority: isFail ? 4 : 1,
+      jump: e.seq,
+      generic: !isFail && !line,
+      text: isFail ? `${LABEL[agent]} ما قدرش يكمّل رده. افتحه عشان تشوف السبب.` : (line || `${LABEL[agent]} خلّص رده.`),
+    });
   } else if (e.type === 'artifact.created' && m.artifact_id && m.name !== 'final_result.md') {
     const kind = 'trick';
     const eventId = `${S.sid}:${m.artifact_id}:${kind}`;
@@ -1851,17 +1904,6 @@ function companionEvent(e, restoring = false) {
       tip,
     });
 
-    if (tip && !isDismissedEvent(`${S.sid}:${e.seq}:trick`)) {
-      addVisitor({
-        ...base,
-        kind: 'trick',
-        eventId: `${S.sid}:${e.seq}:trick`,
-        priority: 2,
-        agent: o.final_agent || reply?.sender || agent,
-        text: tip,
-        tip,
-      });
-    }
   }
 }
 
@@ -1872,6 +1914,7 @@ function checkOutsideNews() {
     if (s.id === S.sid) continue;
     const cleanTtl = cleanTitle(s.title || 'محادثة تانية');
     const agent = s.coordinator && AV_PIC.has(s.coordinator) ? s.coordinator : 'claude';
+    if (!s.updated || Date.now() / 1000 - s.updated > 900) continue;   // older news stays in the lists, not as a visitor
 
     if (s.status === 'awaiting_confirmation') {
       const eventId = `ext:${s.id}:awaiting:${s.updated || s.created}`;
@@ -1946,7 +1989,9 @@ function renderCompanion() {
     return;
   }
 
-  const isNarrow = SMALL.matches || window.innerWidth < 900;
+  const g0 = computeGutters();
+  const isNarrow = SMALL.matches || window.innerWidth < 900 || (g0.left.width < MIN_GUTTER && g0.right.width < MIN_GUTTER);
+  if (pane.classList.contains('compact') !== isNarrow) pane.innerHTML = '';
   pane.classList.toggle('compact', isNarrow);
 
   if (isNarrow) {
@@ -1974,7 +2019,7 @@ function renderCompanion() {
 
   const items = isNarrow ? VISITORS.active.slice(0, 1) : VISITORS.active.slice(0, 3);
 
-  const html = items.map((v) => {
+  const parts = items.map((v) => {
     const isFlyer = v.agent === 'agy' || v.agent === 'deepseek';
     const side = v.side || 'left';
     const cardWidth = v.w || 164;
@@ -2033,9 +2078,32 @@ function renderCompanion() {
         ${tipContent}
       </div>
     </div>`;
-  }).join('');
+  });
 
-  pane.innerHTML = html;
+  const keep = new Set(items.map((v) => 'visitor-' + v.id));
+  for (const el of [...pane.children]) {
+    if (!keep.has(el.id) && !el.classList.contains('leaving')) el.remove();
+  }
+  items.forEach((v, i) => {
+    const tpl = document.createElement('template');
+    tpl.innerHTML = parts[i].trim();
+    const fresh = tpl.content.firstElementChild;
+    const el = $('visitor-' + v.id);
+    if (!el) {
+      fresh.classList.add('entering');
+      fresh.addEventListener('animationend', () => fresh.classList.remove('entering'), { once: true });
+      pane.appendChild(fresh);
+      return;
+    }
+    if (el.classList.contains('leaving')) return;
+    for (const c of ['side-left', 'side-right', 'flyer', 'walker']) el.classList.toggle(c, fresh.classList.contains(c));
+    for (const c of [...el.classList]) if (c.startsWith('kind-')) el.classList.remove(c);
+    el.classList.add('kind-' + v.kind);
+    el.dataset.kind = v.kind;
+    el.setAttribute('style', fresh.getAttribute('style'));
+    const nb = fresh.querySelector('.companion-bubble'), ob = el.querySelector('.companion-bubble');
+    if (nb && ob && nb.innerHTML !== ob.innerHTML) ob.replaceWith(nb);
+  });
 
   for (const v of items) {
     if (!v.travelTimer) {
@@ -2559,7 +2627,11 @@ function renderComposer() {
       ${S.cmore ? cmoreHtml(s) : ''}${S.modePick && canChangeMode(s) ? modePickHtml(s) : ''}</div>
     ${voiceBar()}<div class="chint" id="msgHint">${esc(composerHint())}</div>`;
   const key = S.sid + html.replace(/<textarea[\s\S]*?<\/textarea>/, '').replace(/<span class="sub" id="draftNote">[^<]*<\/span>/, '').replace(/<div class="chint" id="msgHint">[^<]*<\/div>/, '').replace(/id="sendBtn">[^<]*</, 'id="sendBtn"><');
-  if (c.dataset.key === key && $('box')) { const h = $('msgHint'); if (h) h.textContent = composerHint(); const sb = $('sendBtn'); if (sb && !S.hold) sb.textContent = sendLabel(); renderSessPop(); return; }
+  if (c.dataset.key === key && $('box')) {
+    // 14-Nov: the kept box must still follow the state (it said "while they work" after everyone had replied)
+    const ph = /<textarea id="box"[^>]*placeholder="([^"]*)"/.exec(html);
+    if (ph) { const d = document.createElement('textarea'); d.innerHTML = ph[1]; if ($('box').placeholder !== d.value) $('box').placeholder = d.value; }
+    const h = $('msgHint'); if (h) h.textContent = composerHint(); const sb = $('sendBtn'); if (sb && !S.hold) sb.textContent = sendLabel(); renderSessPop(); return; }
   const box = $('box'), focused = !!box && document.activeElement === box, sel = focused ? [box.selectionStart, box.selectionEnd] : null;
   c.innerHTML = html; c.dataset.key = key;
   const nb = $('box');
@@ -4420,6 +4492,7 @@ function renderAll() { renderHeader(); renderConv(); if (S.view === 'session' &&
   const companionLayout = new ResizeObserver(renderCompanion);
   for (const id of ['vSession', 'conv', 'inner']) companionLayout.observe($(id));
   window.addEventListener('resize', renderCompanion, { passive: true });
+  if (window.ResizeObserver && $('conv')) new ResizeObserver(() => { if (VISITORS.active.length) renderCompanion(); }).observe($('conv'));
   if (!SMALL.matches) setSide(pref('side') !== '0');
   S.wsOpen = !NARROW.matches && pref('insp') === '1';
   setView('home');
