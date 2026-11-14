@@ -1434,18 +1434,37 @@ function boxesOverlap(x1, y1, w1, h1, x2, y2, w2, h2) {
   return !(x1 + w1 <= x2 || x2 + w2 <= x1 || y1 + h1 <= y2 || y2 + h2 <= y1);
 }
 
+// 14-Nov: the text-size setting zooms the whole page (html { zoom }), so a measured screen position is not the CSS
+// position a figure needs: at 85 % every figure landed 15 % to the left, over the text. Measure the figure layer's own
+// scale with a probe and convert every rectangle into that layer's coordinates.
+function paneFrame() {
+  // the figure layer is position:fixed at 0,0 under the same zoom as this probe (works while the layer is hidden too)
+  const probe = document.createElement('div');
+  probe.style.cssText = 'position:fixed;left:100px;top:100px;width:0;height:0;visibility:hidden;pointer-events:none';
+  document.body.appendChild(probe);
+  const r = probe.getBoundingClientRect();
+  probe.remove();
+  const s = r.left / 100;
+  return { ox: 0, oy: 0, s: s > 0.2 && s < 5 ? s : 1 };
+}
+function toPane(rect, f) {
+  return { left: (rect.left - f.ox) / f.s, right: (rect.right - f.ox) / f.s, top: (rect.top - f.oy) / f.s, bottom: (rect.bottom - f.oy) / f.s };
+}
+
 function computeGutters() {
+  const f = paneFrame();
+  const vw = window.innerWidth / f.s, vh = window.innerHeight / f.s;
   const conv = $('conv') || document.querySelector('.conv');
   const inner = $('inner') || document.querySelector('.conv-inner');
-  const convRect = conv ? conv.getBoundingClientRect() : { left: 0, right: window.innerWidth, top: 50, bottom: window.innerHeight - 80 };
-  const innerRect = inner ? inner.getBoundingClientRect() : { left: window.innerWidth * 0.25, right: window.innerWidth * 0.75, top: convRect.top, bottom: convRect.bottom };
+  const convRect = conv ? toPane(conv.getBoundingClientRect(), f) : { left: 0, right: vw, top: 50, bottom: vh - 80 };
+  const innerRect = inner ? toPane(inner.getBoundingClientRect(), f) : { left: vw * 0.25, right: vw * 0.75, top: convRect.top, bottom: convRect.bottom };
   const topEl = $('top') || document.querySelector('.top') || document.querySelector('header');
-  const topRect = topEl ? topEl.getBoundingClientRect() : { bottom: 50 };
+  const topRect = topEl ? toPane(topEl.getBoundingClientRect(), f) : { bottom: 50 };
   const composerEl = $('composerWrap') || $('composer') || document.querySelector('.composer');
-  const composerRect = composerEl ? composerEl.getBoundingClientRect() : { top: window.innerHeight - 80 };
+  const composerRect = composerEl ? toPane(composerEl.getBoundingClientRect(), f) : { top: vh - 80 };
 
   const minY = Math.max(convRect.top + 8, topRect.bottom + 8, 64);
-  const maxY = Math.min(convRect.bottom - 16, composerRect.top - 16, window.innerHeight - 80);
+  const maxY = Math.min(convRect.bottom - 16, composerRect.top - 16, vh - 80);
 
   // Free space strictly inside conversation pane, outside reading column (#inner)
   const leftMin = convRect.left + 6;
