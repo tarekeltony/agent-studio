@@ -7,14 +7,18 @@ import json
 import re
 import shutil
 import subprocess
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 import tomllib
 from pathlib import Path
 
 from . import config
 
 NOWIN = 0x08000000
+VERSION_TIMEOUT = 10
 _cache = {"t": 0, "data": None}
+_lock = threading.Lock()       # one snapshot at a time: repeated health polls must not stack CLI probes
 EXES = {"claude": [str(config.HOME / ".local" / "bin" / "claude.exe")],
         "codex": [str(config.HOME / "AppData" / "Roaming" / "npm" / "codex.cmd")],
         "agy": [str(config.HOME / "AppData" / "Local" / "agy" / "bin" / "agy.exe")],
@@ -30,8 +34,10 @@ def exe(agent):
 
 
 def version(path):
+    # stdin closed and a short timeout: some CLIs (Hermes) check for updates on --version and can stall startup
     try:
-        out = subprocess.run([path, "--version"], capture_output=True, text=True, timeout=20, creationflags=NOWIN)
+        out = subprocess.run([path, "--version"], capture_output=True, text=True, timeout=VERSION_TIMEOUT,
+                             stdin=subprocess.DEVNULL, creationflags=NOWIN)
         return (out.stdout or out.stderr).strip().splitlines()[0][:60]
     except Exception as ex:
         return f"unavailable ({type(ex).__name__})"
@@ -82,12 +88,22 @@ def registry(agent):
 def snapshot(force=False):
     if _cache["data"] and not force and time.time() - _cache["t"] < 300:
         return _cache["data"]
+    with _lock:
+        if _cache["data"] and not force and time.time() - _cache["t"] < 300:
+            return _cache["data"]          # another poll finished the snapshot while this one waited
+        return _build()
+
+
+def _build():
     out = {}
+    paths = {a: exe(a) for a in config.AGENTS}
+    with ThreadPoolExecutor(max_workers=len(paths) or 1) as pool:   # probe all CLIs at once, not one after another
+        vers = dict(zip(paths, pool.map(lambda p: version(p) if p else "CLI not found", paths.values())))
     for a in config.AGENTS:
-        p = exe(a)
+        p = paths[a]
         model, src = configured_model(a)
         out[a] = {"agent": a, "label": config.AGENT_LABEL[a], "cli_path": p, "cli_found": bool(p),
-                  "version": version(p) if p else "CLI not found", "model": model, "model_source": src,
+                  "version": vers[a], "model": model, "model_source": src,
                   "environments": {"headless CLI": "connected (used by the studio)" if p else "missing",
                                    "desktop app": "not connected (not used by the studio)",
                                    "web session": "not connected (not used by the studio)"},
