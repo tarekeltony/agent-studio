@@ -313,8 +313,10 @@ def api_check(agent: str):
         raise HTTPException(404)
     tid = f"check-{agent}-{uuid.uuid4().hex[:6]}"
     events = []
+    # 15-Nov: Kimi Code has no headless read-only mode (ask_peer refuses kimi --mode read), and Studio runs Kimi with
+    # full access in every conversation (Tarek), so its connection check uses the same mode it really runs in.
     spec = CallSpec(agent=agent, brief={"objective": "Connection check. Reply with the single word READY. Do not use tools."},
-                    task_id=tid, caller="studio-health", timeout_s=180)
+                    task_id=tid, caller="studio-health", timeout_s=180, perm_mode="full" if agent == "kimi" else "read")
     h = adapter.start(spec, events.append)
     env = h.wait()
     model = next((e.get("model") for e in events if e.get("type") == "runtime.session"), None)
