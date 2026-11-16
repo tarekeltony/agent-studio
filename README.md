@@ -6,13 +6,13 @@
 
 **One desktop workspace where several AI agents work on your task together.**
 
-Claude, Codex, Antigravity (agy), Hermes and Kimi join the same conversation, split the work, review each other
-and hand you one result, on your own machine.
+Claude, Codex, Antigravity (agy), Hermes, Kimi and DeepSeek join the same conversation, split the work, review each
+other and hand you one result, on your own machine.
 
 ![Platform](https://img.shields.io/badge/platform-Windows%2011-0F7C8C)
 ![Python](https://img.shields.io/badge/python-3.14-2B2F33)
 ![Electron](https://img.shields.io/badge/electron-45-2B2F33)
-![Tests](https://img.shields.io/badge/tests-450%2B%20passing-5A7A1E)
+![Tests](https://img.shields.io/badge/tests-495%20passing-5A7A1E)
 ![UI](https://img.shields.io/badge/UI-Arabic%20%2B%20English-0F7C8C)
 ![Status](https://img.shields.io/badge/status-private-lightgrey)
 
@@ -40,6 +40,10 @@ can trust, with every step visible.
 | | |
 |---|---|
 | **A team in one conversation** | Claude, Codex, agy, Hermes and Kimi are members of every conversation; DeepSeek is optional. `@name` talks to one agent. |
+| **Companions** | Each agent appears beside the conversation as its own figure when it has something to tell you (a finished reply, a file, a failure, news from another conversation), then leaves when you close it. |
+| **`/` menu: every agent's skills and tools** | Type `/` to search the skills, commands, plugins and MCP servers of all six agents (filter by agent, kind and category). The chosen item runs natively inside that agent, and anything an agent cannot run is labelled instead of faked. |
+| **Improve request** | One click rewrites your request into a clearer brief before you send it, in a new conversation or in the middle of one. |
+| **Take back a queued message** | A message still waiting for a busy agent can be withdrawn before anyone receives it. |
 | **Ways of working** | Auto, group chat, independent review, discussion, split work, one agent, or "Hermes leads" as coordinator. Switch mid-conversation. |
 | **Live steps in plain words** | Each step an agent takes shows what it does and why, with timers and expected time from past runs. |
 | **Stop and Steer** | Stop any reply or the whole run (the full process tree is contained); steer a running task without ending it. |
@@ -58,13 +62,15 @@ can trust, with every step visible.
 <details>
 <summary><b>More screenshots</b></summary>
 
-| Conversation | Dark mode |
+| Conversation with companions | Dark mode |
 |---|---|
 | ![Conversation](docs/images/conversation-en.png) | ![Dark](docs/images/conversation-dark.png) |
 
-| Arabic interface |
-|---|
-| ![Arabic](docs/images/home-ar.png) |
+| `/` menu: skills and tools of all six agents | Arabic interface |
+|---|---|
+| ![Slash menu](docs/images/slash-menu.png) | ![Arabic](docs/images/home-ar.png) |
+
+<sub>Screenshots use the built-in sample agents (test mode), not real conversations.</sub>
 
 </details>
 
@@ -83,6 +89,7 @@ flowchart LR
     B --> G[agy]
     B --> H[Hermes]
     B --> K[Kimi CLI]
+    B --> Q[DeepSeek]
     S --> D[(SQLite<br/>meta + content)]
 ```
 
@@ -150,7 +157,7 @@ desktop/       Electron shell and installer build
 mobile/        Android app (no Gradle build) and its encrypted link
 i18n/          English translations used by tools/build_en.py
 tools/         English build, feature guard, restore, remote control, phone link
-tests/         450+ tests with fixture agents (no real agent calls)
+tests/         495 tests with fixture agents (no real agent calls)
 eval/          Evaluation tasks and fixtures
 docs/images/   Screenshots
 ```
@@ -184,4 +191,4 @@ Private. All rights reserved. See [LICENSE](LICENSE). An open-source license wil
 
 Built on [FastAPI](https://fastapi.tiangolo.com), [Electron](https://www.electronjs.org),
 [marked](https://marked.js.org), [DOMPurify](https://github.com/cure53/DOMPurify) and [MQTT.js](https://github.com/mqttjs/MQTT.js),
-and on the agent tools themselves: Claude Code, Codex, Antigravity, Hermes and Kimi.
+and on the agent tools themselves: Claude Code, Codex, Antigravity, Hermes, Kimi and DeepSeek.
